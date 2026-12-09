@@ -148,7 +148,7 @@ function App() {
       title = t ? (t.title || t.url || "New tab") : "?";
     }
     return (
-      <View class="flex-row items-center gap-1 max-w-40">
+      <View class="flex-row items-center gap-1 max-w-40" style={{ cursor: "grab" }}>
         <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
       </View>
     );
@@ -162,7 +162,7 @@ function App() {
   };
 
   const renderDragPreview = (tab: DockTab) => (
-    <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
+    <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90" style={{ cursor: "grabbing" }}>
       <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
         {panelTitle(tab.panel)}
       </Text>
@@ -177,8 +177,8 @@ function App() {
       ind.side === "bottom" ? "▼" : "⊕";
     return (
       <View class="flex-1 items-center justify-center">
-        <View class="px-3 py-2 rounded-full bg-primary/80">
-          <Text class="text-lg text-primary-foreground">{arrow}</Text>
+        <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center" style={{ cursor: "grabbing" }}>
+          <Text class="text-base text-primary-foreground">{arrow}</Text>
         </View>
       </View>
     );
