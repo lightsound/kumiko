@@ -97,3 +97,38 @@ sleep直前にJS注入で取得する方式は、injectJavaScriptの戻り値を
 **実装済み・未検証**: タブクリックのfocus-follows-tab / sleep・復活（手動） / 自動sleepタイマー / ⌘T⌘W⌘L⌘F⌘数字 / コピー・ペースト一括 / space切替+駐車グループ / セッション永続化（v4キーで保存中） / ページ内検索バー / スクロール位置保存
 
 **未着手**: pin操作UI / コンテキストメニュー / ダウンロード / nsh packageの.appビルド / 拡張機能置き場の中身 / AIチャット(v0.2)
+
+## 2024-12: vertical-only tabs + custom drag (phase 1+2)
+
+### Browser viewports have no horizontal tab strip
+Model decision (user): tabs live ONLY in the vertical list, Arc-style. The strip is collapsed by
+returning a zero-size view from `renderTab` for `tab:` panels — the bar sizes purely to content,
+so it vanishes. Tool panels keep normal tabs, so their drag rearrangement still works natively.
+`tabBarClass` must carry no vertical padding/border, or a line survives on collapsed bars.
+
+### Node ids must be allocated by the app
+DockArea assigns missing node ids internally but NEVER reports them into the controlled layout
+the app holds (onLayoutChange does not echo programmatic changes). Every `id` was undefined,
+silently breaking group-keyed operations. Fix: `newNodeId()` allocator + `ensureNodeIds` backfill
+at bootstrap; every creation site assigns ids.
+
+### Refs: use the callback form
+`let x!; ref={x}` does not bind. The working pattern is `ref={(r) => { x = r; ... }}`
+(examples/gallery uses it everywhere). Registration side effects belong in the callback.
+
+### measure()/onLayout report NaN width/height (probe technique)
+`ref.measure()` returns valid `pagePosition` but `bounds.width/height` are NaN — even on a plain
+view, even in onLayout (at least on the headless platform). Workaround: a 1x1 invisible probe view
+absolutely pinned at the viewport's bottom-right corner; size = probePos - rootPos.
+Positions are consistently valid.
+
+### Custom drag & drop from the vertical list (replaces strip dragging)
+- Pan gestures fire on mouse drags: `pan={{x,y}}` + `onPanStart/onPanEnd` (exact origin/translation).
+  There is no `onPan` move event — continuous position comes from polling the bound
+  AnimatedValues (`getValue()`, ~30fps), which also drive the preview's transform natively.
+- Hit-testing copies DockArea's own zones (outer 35% horizontally, then vertically; middle joins).
+- Drop applies through layout surgery: `moveTabToGroup` / `moveTabToSplit`.
+- The overlay renders ABOVE webviews without issue (verified on device), with
+  `pointerEvents: "none"` in style (it is a ViewStyle, not a ViewProp).
+- Open watch item: rows capture pans, which may fight vertical scrolling of the tab list.
+  If scrolling suffers, constrain with `panActivation`.

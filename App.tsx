@@ -4,10 +4,10 @@ import { DockArea, type DockAreaLayout, type DockTab, type DockDropIndicator } f
 import { Window } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
-  bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave,
+  bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs, listDrag, dragPanValues } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -19,16 +19,17 @@ export function focusAddressBar(tabId: string) {
 }
 
 function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
-  const group = { type: "tabs", panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
+  const group = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
   return {
-    center: { type: "split", axis: "horizontal", children: [group], sizes: [null] },
+    center: { type: "split", id: newNodeId(), axis: "horizontal", children: [group], sizes: [null] },
     left: {
       layout: {
         type: "split",
         axis: "vertical",
+        id: newNodeId(),
         children: [
-          { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["favorites"], activeIndex: 0 }], sizes: [null] },
-          { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["tabs"], activeIndex: 0 }], sizes: [null] },
+          { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["favorites"], activeIndex: 0 }], sizes: [null] },
+          { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["tabs"], activeIndex: 0 }], sizes: [null] },
         ],
         sizes: [150, null],
       },
@@ -36,7 +37,7 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
       open: true,
     },
     bottom: {
-      layout: { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["extensions"], activeIndex: 0 }], sizes: [null] },
+      layout: { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["extensions"], activeIndex: 0 }], sizes: [null] },
       size: 100,
       open: false,
     },
@@ -146,13 +147,15 @@ function App() {
   const renderTab = (tab: DockTab) => {
     const key = tab.panel;
     const tid = tabIdOf(key);
-    let title = TOOL_TITLES[key] ?? key;
-    if (tid) {
-      const t = tabs()[tid];
-      title = t ? (t.title || t.url || "New tab") : "?";
-    }
+    // browser panels: no horizontal strip — the vertical tab list is the only tab UI.
+    // a zero-size tab collapses the whole bar, which sizes purely to its content.
+    if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+    const title = TOOL_TITLES[key] ?? key;
     return (
-      <View class="flex-row items-center gap-1 max-w-40">
+      <View
+        class={"flex-row items-center gap-1 max-w-40 px-2 py-1 " + (tab.active ? "bg-muted" : "")}
+        style={{ cursor: "default" }}
+      >
         <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
       </View>
     );
@@ -249,14 +252,57 @@ function App() {
         }
       }}
       handleClass="bg-border group-active:bg-primary"
-      tabBarClass="flex-row border-b border-border bg-background"
-      tabClass="px-2 py-1 selected:bg-muted"
+      tabBarClass="flex-row bg-background"
+      tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
       renderDropIndicator={renderDropIndicator}
       renderDragPreview={renderDragPreview}
       renderTab={renderTab}
       renderPanel={renderPanel}
     />
+    </If>
+    {/* vertical-list drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
+    <If when={listDrag() != null}>
+      <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
+        <If when={listDrag()?.target != null}>
+          <View
+            class="absolute border-2 border-primary rounded-lg"
+            style={{
+              left: listDrag()?.target?.rect.x ?? 0,
+              top: listDrag()?.target?.rect.y ?? 0,
+              width: listDrag()?.target?.rect.w ?? 0,
+              height: listDrag()?.target?.rect.h ?? 0,
+              backgroundColor: "rgba(59,130,246,0.15)",
+            }}
+          >
+            <View class="flex-1 items-center justify-center">
+              <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center">
+                <Text class="text-base text-primary-foreground">
+                  {listDrag()?.target?.kind === "left" ? "◀" :
+                   listDrag()?.target?.kind === "right" ? "▶" :
+                   listDrag()?.target?.kind === "top" ? "▲" :
+                   listDrag()?.target?.kind === "bottom" ? "▼" : "⊕"}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </If>
+        <View
+          class="absolute px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90"
+          style={{
+            left: (listDrag()?.ox ?? 0) + 10,
+            top: (listDrag()?.oy ?? 0) - 10,
+            transform: [
+              { translateX: dragPanValues.x ?? 0 },
+              { translateY: dragPanValues.y ?? 0 },
+            ],
+          }}
+        >
+          <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
+            {listDrag()?.title ?? ""}
+          </Text>
+        </View>
+      </View>
     </If>
     </View>
   );

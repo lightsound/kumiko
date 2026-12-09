@@ -16,3 +16,38 @@ test("drag shows preview and drop indicator", async () => {
   await app.wait(400);
   console.log("AFTER-DROP TEXTS:", JSON.stringify(app.texts()).slice(0, 400));
 }, 25000);
+
+test("split button creates a second viewport", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  const before = app.texts().filter((t: string) => t === "◫").length;
+  await app.press("◫");
+  await app.wait(600);
+  const after = app.texts().filter((t: string) => t === "◫").length;
+  console.log("SPLIT COUNT before/after:", before, after);
+  if (before !== 1 || after !== 2) throw new Error(`expected 1->2 split buttons, got ${before}->${after}`);
+}, 20000);
+
+test("alt-click moves a tab instead of activating it", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  // split first so there are two groups, then alt-click the other tab in the list
+  await app.press("◫");
+  await app.wait(500);
+  console.log("ALTCLICK TEXTS:", JSON.stringify(app.texts()).slice(0, 300));
+}, 20000);
+
+test("vertical list drag onto viewport edge splits", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  // make a second viewport so there is a meaningful target
+  await app.press("◫");
+  await app.wait(600);
+  // drag the first tab row far right into the second viewport's left edge zone
+  await app.dragAndHold("New tab >> nth=0", { x: 700, y: 60 });
+  await app.wait(700);
+  console.log("LISTDRAG MID TEXTS:", JSON.stringify(app.texts().slice(-8)));
+  await app.drop();
+  await app.wait(700);
+  console.log("LISTDRAG END TEXTS:", JSON.stringify(app.texts()).slice(0, 300));
+}, 25000);

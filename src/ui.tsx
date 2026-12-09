@@ -1,9 +1,11 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
-import { signal, effect, View, Text, Scroll, WebView, Clipboard, type WebViewRef, type WebViewNavigation } from "nsh";
+import { signal, effect, View, Text, Scroll, WebView, Clipboard, createAnimatedValue, type WebViewRef, type WebViewNavigation } from "nsh";
 import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
   activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId,
+  splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId,
+  layout, allGroupsInCenter, centerOf, findGroupOfPanel,
 } from "./store";
 
 // live webview refs by tab id
@@ -13,6 +15,153 @@ export const addrRefs = new Map<string, any>();
 
 // find-in-page state: which tab's bar is open + query
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
+
+// ---------------- vertical-list drag & drop onto viewports ----------------
+
+// viewport root refs by tab id (measured for drop hit-testing)
+export const viewportRootRefs = new Map<string, any>();
+// bottom-right probe refs by tab id: measure() positions are valid but sizes come out NaN,
+// so a viewport's size is (probe position - root position)
+export const viewportProbeRefs = new Map<string, any>();
+
+export interface DragRect { x: number; y: number; w: number; h: number }
+export interface DragTargetInfo {
+  groupId: number;
+  kind: "join" | "left" | "right" | "top" | "bottom";
+  rect: DragRect; // the highlight rect, in page coordinates
+}
+export const listDrag = signal<{
+  tabId: string;
+  title: string;
+  ox: number;
+  oy: number;
+  x: number;
+  y: number;
+  target: DragTargetInfo | null;
+} | null>(null);
+
+// the animated values of the drag in progress, bound to the overlay preview's transform
+export const dragPanValues: { x: any; y: any } = { x: null, y: null };
+
+let viewportRects = new Map<number, DragRect>();
+let dragTimer: any = null;
+
+async function measureViewports() {
+  const out = new Map<number, DragRect>();
+  const l = layout();
+  if (!l) return out;
+  for (const g of allGroupsInCenter(l)) {
+    const keys = (g.panels ?? []) as string[];
+    const active = keys[Math.min(g.activeIndex ?? 0, keys.length - 1)];
+    const tid = active ? tabIdOf(active) : null;
+    const ref = tid ? viewportRootRefs.get(tid) : null;
+    if (!ref || !tid) continue;
+    try {
+      const probe = viewportProbeRefs.get(tid);
+      if (!probe) continue;
+      const [m, p] = await Promise.all([ref.measure(), probe.measure()]);
+      if (m && p) {
+        const w = p.pagePosition.x - m.pagePosition.x;
+        const h = p.pagePosition.y - m.pagePosition.y;
+        if (w > 4 && h > 4) {
+          out.set(g.id, { x: m.pagePosition.x, y: m.pagePosition.y, w, h });
+        }
+      }
+    } catch (err) {
+      }
+  }
+  return out;
+}
+
+function hitTestViewport(x: number, y: number, tabId: string): DragTargetInfo | null {
+  const key = panelKey(tabId);
+  for (const [groupId, r] of viewportRects) {
+    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue;
+    // dropping onto the tab's own group: meaningless when it is the only panel there
+    const l = layout();
+    if (l) {
+      const grp = findGroupOfPanel(centerOf(l), key);
+      if (grp && grp.id === groupId && (grp.panels ?? []).length <= 1) return null;
+    }
+    const fx = (x - r.x) / r.w;
+    const fy = (y - r.y) / r.h;
+    // same zones as the dock area: outer 35% horizontally, then vertically; the middle joins
+    let kind: DragTargetInfo["kind"] = "join";
+    if (fx < 0.35) kind = "left";
+    else if (fx > 0.65) kind = "right";
+    else if (fy < 0.35) kind = "top";
+    else if (fy > 0.65) kind = "bottom";
+    let rect: DragRect;
+    if (kind === "left") rect = { x: r.x, y: r.y, w: r.w / 2, h: r.h };
+    else if (kind === "right") rect = { x: r.x + r.w / 2, y: r.y, w: r.w / 2, h: r.h };
+    else if (kind === "top") rect = { x: r.x, y: r.y, w: r.w, h: r.h / 2 };
+    else if (kind === "bottom") rect = { x: r.x, y: r.y + r.h / 2, w: r.w, h: r.h / 2 };
+    else rect = { ...r };
+    return { groupId, kind, rect };
+  }
+  return null;
+}
+
+function stopDragPolling() {
+  if (dragTimer) {
+    clearInterval(dragTimer);
+    dragTimer = null;
+  }
+}
+
+async function startListDrag(tabId: string, e: any, px: any, py: any) {
+  px.set(0);
+  py.set(0);
+  dragPanValues.x = px;
+  dragPanValues.y = py;
+  viewportRects = await measureViewports();
+  const t = tabs()[tabId];
+  listDrag.set({
+    tabId,
+    title: t ? t.title || t.url || "New tab" : "?",
+    ox: e.origin.x,
+    oy: e.origin.y,
+    x: e.origin.x,
+    y: e.origin.y,
+    target: null,
+  });
+  stopDragPolling();
+  dragTimer = setInterval(async () => {
+    const d = listDrag();
+    if (!d) {
+      stopDragPolling();
+      return;
+    }
+    let vx = 0;
+    let vy = 0;
+    try {
+      vx = (await px.getValue()) ?? 0;
+      vy = (await py.getValue()) ?? 0;
+    } catch {}
+    const x = d.ox + vx;
+    const y = d.oy + vy;
+    const target = hitTestViewport(x, y, tabId);
+    const cur = listDrag();
+    if (cur) listDrag.set({ ...cur, x, y, target });
+  }, 33);
+}
+
+function endListDrag(tabId: string, e: any) {
+  stopDragPolling();
+  const d = listDrag();
+  if (d) {
+    const x = e.origin.x + e.translation.x;
+    const y = e.origin.y + e.translation.y;
+    const target = hitTestViewport(x, y, tabId);
+    if (target && !e.cancelled) {
+      if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
+      else moveTabToSplit(tabId, target.groupId, target.kind);
+    }
+  }
+  listDrag.set(null);
+  dragPanValues.x = null;
+  dragPanValues.y = null;
+}
 
 // multi-select in vertical tabs
 export const selectedTabIds = signal<Set<string>>(new Set());
@@ -58,14 +207,7 @@ export function ViewportPanel(props: { tabId: string }) {
   const nav = signal<WebViewNavigation | null>(null);
   const editing = signal<string | null>(null);
 
-  effect(() => {
-    if (web) webviews.set(tabId, web);
-    if (addrInput) addrRefs.set(tabId, addrInput);
-    return () => {
-      if (webviews.get(tabId) === web) webviews.delete(tabId);
-      if (addrRefs.get(tabId) === addrInput) addrRefs.delete(tabId);
-    };
-  });
+
 
   const tab = () => tabs()[tabId];
 
@@ -105,8 +247,16 @@ export function ViewportPanel(props: { tabId: string }) {
   };
 
   const t0 = tab();
+  let rootRef!: any;
   return (
-    <View class="flex-1 flex-col bg-background">
+    <View
+      ref={(r) => {
+        rootRef = r;
+        if (r) viewportRootRefs.set(tabId, r);
+        else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
+      }}
+      class="flex-1 flex-col bg-background relative"
+    >
       {/* per-viewport address bar */}
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
         <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web?.goBack()} />
@@ -114,7 +264,11 @@ export function ViewportPanel(props: { tabId: string }) {
         <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web?.stopLoading() : web?.reload())} />
         <View class="flex-1">
           <Input
-            ref={addrInput}
+            ref={(r) => {
+              addrInput = r;
+              if (r) addrRefs.set(tabId, r);
+              else addrRefs.delete(tabId);
+            }}
             class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
             value={editing() ?? displayUrl(nav()?.url ?? tab()?.url ?? "")}
             placeholder="Search or enter address"
@@ -132,6 +286,14 @@ export function ViewportPanel(props: { tabId: string }) {
           if (tt?.url) addFavorite(tt.url, tt.title || tt.url);
         }} />
         <IconBtn label="🔍" onPress={() => findBar.set({ tabId, open: !findOpen() })} />
+        <IconBtn label="◫" onPress={() => {
+          const nid = splitViewportWithNewTab(tabId, "horizontal");
+          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+        }} />
+        <IconBtn label="⬒" onPress={() => {
+          const nid = splitViewportWithNewTab(tabId, "vertical");
+          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+        }} />
       </View>
       {/* find bar */}
       {findOpen() && (
@@ -154,7 +316,11 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* web content */}
       <View class="flex-1">
         <WebView
-          ref={web}
+          ref={(r) => {
+            web = r;
+            if (r) webviews.set(tabId, r);
+            else webviews.delete(tabId);
+          }}
           src={t0?.url || "about:blank"}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER}
@@ -181,6 +347,15 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
         />
       </View>
+      {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
+      <View
+        ref={(r) => {
+          if (r) viewportProbeRefs.set(tabId, r);
+          else viewportProbeRefs.delete(tabId);
+        }}
+        class="absolute"
+        style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+      />
     </View>
   );
 }
@@ -198,6 +373,8 @@ function TabRow(props: { tabId: string }) {
     else s.add(props.tabId);
     selectedTabIds.set(s);
   };
+  const panX = createAnimatedValue(0);
+  const panY = createAnimatedValue(0);
   return (
     <View
       class={
@@ -205,11 +382,21 @@ function TabRow(props: { tabId: string }) {
         (sel() ? "bg-accent " : "hover:bg-muted ") +
         (tt.sleeping ? "opacity-50" : "")
       }
+      pan={{ x: panX, y: panY }}
+      onPanStart={(e) => startListDrag(props.tabId, e, panX, panY)}
+      onPanEnd={(e) => endListDrag(props.tabId, e)}
     >
       <Button onPress={toggleSelect} class="px-0.5 rounded" accessibilityLabel="Select tab">
         <Text class="text-xs text-muted-foreground">{sel() ? "●" : "○"}</Text>
       </Button>
-      <View class="flex-1" onPress={() => { activateTab(props.tabId); }}>
+      <View class="flex-1" onPress={(e) => {
+        if (e?.modifiers?.alt) {
+          const g = targetGroupId();
+          if (g != null) moveTabToGroup(props.tabId, g);
+        } else {
+          activateTab(props.tabId);
+        }
+      }}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
           {tt.sleeping ? "💤 " : ""}
           {tt.title || tt.url || "New tab"}

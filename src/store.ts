@@ -38,6 +38,31 @@ export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) :
 let seq = 1;
 export const newId = () => `${Date.now().toString(36)}-${seq++}`;
 
+// dock node ids: the area keeps ids it is given and only assigns missing ones internally,
+// but those assignments never reach the controlled layout the app holds — so ids are allocated here.
+let nodeSeq = 1;
+export const newNodeId = () => nodeSeq++;
+
+// give every node without an id a fresh one, and move the allocator past the tree's maximum.
+export function ensureNodeIds(l: DockAreaLayout) {
+  let max = 0;
+  const scan = (node: Tree) => {
+    if (!node) return;
+    if (typeof node.id === "number") max = Math.max(max, node.id);
+    if (node.type === "split") for (const c of node.children ?? []) scan(c);
+  };
+  scan((l as any).center);
+  for (const edge of ["left", "right", "bottom"] as const) scan((l as any)[edge]?.layout);
+  if (max >= nodeSeq) nodeSeq = max + 1;
+  const fill = (node: Tree) => {
+    if (!node) return;
+    if (typeof node.id !== "number") node.id = newNodeId();
+    if (node.type === "split") for (const c of node.children ?? []) fill(c);
+  };
+  fill((l as any).center);
+  for (const edge of ["left", "right", "bottom"] as const) fill((l as any)[edge]?.layout);
+}
+
 // ---------- layout tree utilities ----------
 
 export function walkNodes(node: Tree, fn: (n: Tree, parent: Tree | null) => void, parent: Tree | null = null) {
@@ -197,6 +222,7 @@ export async function bootstrap() {
     tabs.set(saved.tabs ?? {});
     spaces.set(saved.spaces);
     activeSpaceId.set(saved.activeSpaceId || saved.spaces[0].id);
+    if (saved.layout) ensureNodeIds(saved.layout);
     layout.set(saved.layout ?? null);
   } else {
     const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
@@ -261,12 +287,12 @@ export function openTabInGroup(tabId: string, groupId: number | null) {
   } else {
     // no usable group: create one in the center, preserving any existing center as a sibling
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    const g: any = { type: "tabs", panels: [key], activeIndex: 0 };
+    const g: any = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
     const cur = (copy as any).center;
     if (cur && allGroupsInCenter(copy).length > 0) {
-      (copy as any).center = { type: "split", axis: "horizontal", children: [g, cur], sizes: [null, null] };
+      (copy as any).center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g, cur], sizes: [null, null] };
     } else {
-      (copy as any).center = { type: "split", axis: "horizontal", children: [g], sizes: [null] };
+      (copy as any).center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g], sizes: [null] };
     }
     layout.set(copy);
   }
@@ -320,6 +346,98 @@ export function wakeTab(id: string) {
   if (!t) return;
   updateTab(id, { sleeping: false });
   openTabInGroup(id, targetGroupId());
+}
+
+
+// insert a fresh group holding `key` beside the group `groupId`, along axis ("horizontal" = left/right, "vertical" = above/below).
+// `after` places the new group after (right/below) or before (left/above) the target.
+// returns the new layout, or null when the group is not in the center.
+export function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, axis: "horizontal" | "vertical", after: boolean = true): DockAreaLayout | null {
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  const newGroup: Tree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
+  let done = false;
+  const visit = (node: Tree, parent: Tree | null, indexInParent: number): void => {
+    if (done || !node) return;
+    if (node.type === "tabs" && node.id === groupId) {
+      const at = indexInParent + (after ? 1 : 0);
+      if (parent && parent.type === "split" && parent.axis === axis) {
+        parent.children.splice(at, 0, newGroup);
+        if (Array.isArray(parent.sizes)) parent.sizes.splice(at, 0, null);
+      } else if (parent) {
+        const wrapper: Tree = after
+          ? { type: "split", id: newNodeId(), axis, children: [node, newGroup], sizes: [null, null] }
+          : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
+        parent.children[indexInParent] = wrapper;
+      } else {
+        (copy as any).center = after
+          ? { type: "split", id: newNodeId(), axis, children: [node, newGroup], sizes: [null, null] }
+          : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
+      }
+      done = true;
+      return;
+    }
+    if (node.type === "split") {
+      (node.children ?? []).forEach((c: Tree, i: number) => visit(c, node, i));
+    }
+  };
+  visit((copy as any).center, null, 0);
+  return done ? copy : null;
+}
+
+// move a tab into a NEW group split off the target group's side ("left" | "right" | "top" | "bottom").
+export function moveTabToSplit(id: string, groupId: number, side: "left" | "right" | "top" | "bottom") {
+  const t = tabs()[id];
+  if (!t) return;
+  const key = panelKey(id);
+  let l = layout();
+  if (!l) return;
+  const cur = findGroupOfPanel(centerOf(l), key);
+  // meaningless when the tab is alone in the target group already
+  if (cur && cur.id === groupId && (cur.panels ?? []).filter((p: string) => p !== key).length === 0) return;
+  if (cur) l = withPanelRemoved(l, key);
+  const axis = side === "left" || side === "right" ? "horizontal" : "vertical";
+  const after = side === "right" || side === "bottom";
+  const next = withGroupSplitBeside(l, groupId, key, axis, after);
+  if (!next) return;
+  layout.set(next);
+  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+  scheduleSave();
+}
+
+// split the viewport showing `tabId`: a fresh empty tab opens in a new group beside it.
+// returns the new tab id, or null when the source group is missing.
+export function splitViewportWithNewTab(tabId: string, axis: "horizontal" | "vertical"): string | null {
+  const l = layout();
+  if (!l) return null;
+  const grp = findGroupOfPanel(centerOf(l), panelKey(tabId));
+  if (!grp) return null;
+  const id = createTab("", { activate: false });
+  const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
+  if (!next) return null;
+  layout.set(next);
+  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+  scheduleSave();
+  return id;
+}
+
+// move a tab into the given group (from another group, or wake+place when sleeping/unplaced), and activate it there.
+export function moveTabToGroup(id: string, groupId: number) {
+  const t = tabs()[id];
+  if (!t) return;
+  const key = panelKey(id);
+  let l = layout();
+  if (!l) return;
+  // already active in that group: nothing to do
+  const cur = findGroupOfPanel(centerOf(l), key);
+  if (cur && cur.id === groupId) {
+    activateTab(id);
+    return;
+  }
+  if (cur) l = withPanelRemoved(l, key);
+  layout.set(withPanelInserted(l, groupId, key));
+  focusedGroupId.set(groupId);
+  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+  scheduleSave();
 }
 
 // clicking a tab in the vertical list: focus-follows-tab
@@ -380,7 +498,7 @@ export function switchSpace(nextId: string) {
       const keys = groupKeys.filter((k) => nextKeys.has(k) && !placed.has(k));
       if (keys.length) {
         keys.forEach((k) => placed.add(k));
-        groups.push({ type: "tabs", panels: keys, activeIndex: 0 });
+        groups.push({ type: "tabs", id: newNodeId(), panels: keys, activeIndex: 0 });
       }
     }
   }
@@ -388,11 +506,11 @@ export function switchSpace(nextId: string) {
   const rest = [...nextKeys].filter((k) => !placed.has(k));
   if (rest.length) {
     if (groups.length) groups[0].panels.push(...rest);
-    else groups.push({ type: "tabs", panels: rest, activeIndex: 0 });
+    else groups.push({ type: "tabs", id: newNodeId(), panels: rest, activeIndex: 0 });
   }
   // parking: everything awake not placed (other spaces' tabs) — invisible panels keep webviews alive
   const parked = [...allAwake].filter((k) => !placed.has(k) && !rest.includes(k));
-  if (parked.length) groups.push({ type: "tabs", panels: parked, activeIndex: 0 });
+  if (parked.length) groups.push({ type: "tabs", id: newNodeId(), panels: parked, activeIndex: 0 });
   // tool panels the user dragged into the center must survive the rebuild
   const strays: string[] = [];
   walkNodes(centerOf(l), (n) => {
@@ -402,11 +520,11 @@ export function switchSpace(nextId: string) {
       }
     }
   });
-  if (strays.length) groups.push({ type: "tabs", panels: strays, activeIndex: 0 });
+  if (strays.length) groups.push({ type: "tabs", id: newNodeId(), panels: strays, activeIndex: 0 });
   // ensure at least one group exists so center never vanishes
-  if (!groups.length) groups.push({ type: "tabs", panels: [], activeIndex: 0 });
+  if (!groups.length) groups.push({ type: "tabs", id: newNodeId(), panels: [], activeIndex: 0 });
 
-  const center: Tree = { type: "split", axis: "horizontal", children: groups, sizes: groups.map(() => null) };
+  const center: Tree = { type: "split", id: newNodeId(), axis: "horizontal", children: groups, sizes: groups.map(() => null) };
 
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   (copy as any).center = center;
