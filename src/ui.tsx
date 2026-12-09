@@ -426,11 +426,13 @@ function TabRow(props: { tabId: string }) {
 export function TabsPanel() {
   const sp = () => spaces().find((s) => s.id === activeSpaceId());
   const pinned = () =>
-    Object.values(tabs()).filter((t) => t.kind === "pinned" && t.spaceId === activeSpaceId());
+    Object.values(tabs())
+      .filter((t) => t.kind === "pinned" && t.spaceId === activeSpaceId())
+      .sort((a, b) => a.order - b.order);
   const normals = () =>
     Object.values(tabs())
       .filter((t) => t.kind === "normal" && t.spaceId === activeSpaceId())
-      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+      .sort((a, b) => a.order - b.order);
   const selCount = () => selectedTabIds().size;
 
   const copySelected = async () => {

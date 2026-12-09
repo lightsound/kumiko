@@ -13,6 +13,8 @@ export interface TabEntity {
   sleeping: boolean;
   scrollY: number;
   lastActiveAt: number;
+  // stable position in the vertical list: never changes on activation, only on explicit reorder
+  order: number;
 }
 
 export interface Space {
@@ -37,6 +39,12 @@ export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) :
 
 let seq = 1;
 export const newId = () => `${Date.now().toString(36)}-${seq++}`;
+
+let orderSeq = 1;
+export const newOrder = () => orderSeq++;
+export function seedOrderSeq() {
+  for (const t of Object.values(tabs())) if ((t.order ?? 0) >= orderSeq) orderSeq = t.order + 1;
+}
 
 // dock node ids: the area keeps ids it is given and only assigns missing ones internally,
 // but those assignments never reach the controlled layout the app holds — so ids are allocated here.
@@ -219,7 +227,18 @@ export async function bootstrap() {
   const saved = await loadState();
   console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
   if (saved && saved.spaces?.length) {
-    tabs.set(saved.tabs ?? {});
+    const loaded = saved.tabs ?? {};
+    {
+      const entries = Object.values(loaded).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.lastActiveAt - b.lastActiveAt);
+      let needs = false;
+      for (const t of entries) if (typeof t.order !== "number") needs = true;
+      if (needs) {
+        let i = 1;
+        for (const t of entries) t.order = i++;
+      }
+    }
+    tabs.set(loaded);
+    seedOrderSeq();
     spaces.set(saved.spaces);
     activeSpaceId.set(saved.activeSpaceId || saved.spaces[0].id);
     if (saved.layout) ensureNodeIds(saved.layout);
@@ -245,7 +264,7 @@ function seedFavorites(spaceId: string) {
   const m: Record<string, TabEntity> = {};
   for (const [url, title] of seeds) {
     const id = newId();
-    m[id] = { id, url, title, kind: "favorite", spaceId, sleeping: true, scrollY: 0, lastActiveAt: 0 };
+    m[id] = { id, url, title, kind: "favorite", spaceId, sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder() };
   }
   tabs.set(m);
 }
@@ -312,6 +331,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     sleeping: false,
     scrollY: 0,
     lastActiveAt: Date.now(),
+    order: newOrder(),
   };
   tabs.set({ ...tabs(), [id]: ent });
   if (opts.activate !== false) {
@@ -551,7 +571,7 @@ export function addFavorite(url: string, title: string) {
   }
   const id = newId();
   const ent: TabEntity = {
-    id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0,
+    id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(),
   };
   tabs.set({ ...tabs(), [id]: ent });
   scheduleSave();
