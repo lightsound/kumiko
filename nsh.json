@@ -1,0 +1,11 @@
+{
+  "name": "kumiko",
+  "id": "com.example.kumiko",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "kumiko-native": {
+      "path": "ext/kumiko-native"
+    }
+  }
+}

@@ -1,0 +1,222 @@
+// kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
+import { mount, signal, effect, View, Text, keymap } from "nsh";
+import { DockArea, type DockAreaLayout, type DockTab } from "nsh/base";
+import { Window } from "nsh/desktop";
+import {
+  tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
+  bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave,
+  panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
+} from "./src/store";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs } from "./src/ui";
+
+export function focusAddressBar(tabId: string) {
+  const r = addrRefs.get(tabId);
+  try { r?.focus?.(); } catch {}
+}
+
+function defaultLayout(): DockAreaLayout {
+  return {
+    center: { type: "tabs", panels: [], activeIndex: 0 },
+    left: {
+      layout: {
+        type: "split",
+        axis: "vertical",
+        children: [
+          { type: "tabs", panels: ["favorites"], activeIndex: 0 },
+          { type: "tabs", panels: ["tabs"], activeIndex: 0 },
+        ],
+        sizes: [140, null],
+      },
+      size: 230,
+      open: true,
+    },
+    bottom: {
+      layout: { type: "tabs", panels: ["extensions"], activeIndex: 0 },
+      size: 100,
+      open: false,
+    },
+  } as any;
+}
+
+// active browser tab id of the focused viewport group
+export function focusedActiveTabId(): string | null {
+  const l = layout();
+  if (!l) return null;
+  const groups = allGroupsInCenter(l);
+  const fg = focusedGroupId();
+  const g = groups.find((x) => x.id === fg) ?? groups.find((x) => (x.panels ?? []).some((k: string) => tabIdOf(k)));
+  if (!g) return null;
+  const keys = (g.panels ?? []) as string[];
+  const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
+  return keys[idx] ? tabIdOf(keys[idx]) : null;
+}
+
+function closeActiveOrSleep() {
+  const id = focusedActiveTabId();
+  if (!id) return;
+  const t = tabs()[id];
+  if (!t) return;
+  if (t.kind === "normal") closeTab(id);
+  else sleepTab(id); // pinned/favorites: sleep instead of close
+}
+
+function nthTab(n: number) {
+  const l = layout();
+  if (!l) return;
+  const groups = allGroupsInCenter(l);
+  const fg = focusedGroupId();
+  const g = groups.find((x) => x.id === fg) ?? groups[0];
+  if (!g) return;
+  const keys = ((g.panels ?? []) as string[]).filter((k) => tabIdOf(k));
+  const key = keys[n - 1] ?? (n === 9 ? keys[keys.length - 1] : null);
+  if (!key) return;
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  const apply = (node: any) => {
+    if (!node) return;
+    if (node.type === "tabs" && node.id === g.id) {
+      const i = (node.panels ?? []).indexOf(key);
+      if (i >= 0) node.activeIndex = i;
+    }
+    if (node.type === "split") for (const c of node.children ?? []) apply(c);
+  };
+  apply((copy as any).center);
+  layout.set(copy);
+}
+
+const TOOL_TITLES: Record<string, string> = {
+  tabs: "Tabs",
+  favorites: "Favorites",
+  extensions: "Extensions",
+};
+
+function App() {
+  effect(() => {
+    if (!booted()) return;
+    if (!layout()) {
+      layout.set(defaultLayout());
+      // first run: open one fresh tab
+      const hasAny = Object.keys(tabs()).length > 0;
+      if (!hasAny) {
+        setTimeout(() => createTab(""), 50);
+      }
+    }
+    scheduleSave();
+  });
+
+  keymap.bind({
+    "mod+t": () => createTab(""),
+    "mod+w": () => closeActiveOrSleep(),
+    "mod+l": () => {
+      const id = focusedActiveTabId();
+      if (id) focusAddressBar(id);
+    },
+    "mod+f": () => {
+      const id = focusedActiveTabId();
+      if (id) findBar.set({ tabId: id, open: true });
+    },
+    "mod+1": () => nthTab(1),
+    "mod+2": () => nthTab(2),
+    "mod+3": () => nthTab(3),
+    "mod+4": () => nthTab(4),
+    "mod+5": () => nthTab(5),
+    "mod+6": () => nthTab(6),
+    "mod+7": () => nthTab(7),
+    "mod+8": () => nthTab(8),
+    "mod+9": () => nthTab(9),
+  }, { scope: "app" } as any);
+
+  const renderPanel = (panel: { id: string }) => {
+    const key = panel.id;
+    const tid = tabIdOf(key);
+    if (tid) return <ViewportPanel tabId={tid} />;
+    if (key === "tabs") return <TabsPanel />;
+    if (key === "favorites") return <FavoritesPanel />;
+    if (key === "extensions") return <ExtensionsPanel />;
+    return <Text class="p-4 text-foreground">{key}</Text>;
+  };
+
+  const renderTab = (tab: DockTab) => {
+    const key = tab.panel;
+    const tid = tabIdOf(key);
+    let title = TOOL_TITLES[key] ?? key;
+    if (tid) {
+      const t = tabs()[tid];
+      title = t ? (t.title || t.url || "New tab") : "?";
+    }
+    return (
+      <View class="flex-row items-center gap-1 max-w-40">
+        <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
+      </View>
+    );
+  };
+
+  const l = layout();
+  if (!booted() || !l) {
+    return (
+      <View class="flex-1 items-center justify-center bg-background">
+        <Text class="text-muted-foreground">kumiko starting…</Text>
+      </View>
+    );
+  }
+
+  return (
+    <DockArea
+      class="size-full bg-background"
+      layout={l}
+      panels={panelsOptions()}
+      onLayoutChange={(e) => {
+        layout.set(e.layout);
+        scheduleSave();
+      }}
+      onPanelActiveChange={({ panel, active }) => {
+        if (!active) return;
+        const tid = tabIdOf(panel);
+        if (tid) {
+          updateTab(tid, { lastActiveAt: Date.now() });
+          const ll = layout();
+          if (ll) {
+            for (const g of allGroupsInCenter(ll)) {
+              if ((g.panels ?? []).includes(panel)) {
+                focusedGroupId.set(g.id);
+                break;
+              }
+            }
+          }
+        }
+      }}
+      onPanelRemove={({ panel }) => {
+        const tid = tabIdOf(panel);
+        if (!tid) return;
+        const t = tabs()[tid];
+        // if we removed it for sleep, the entity is already marked sleeping — keep it.
+        // otherwise the user closed it via the dock UI: delete the entity (normal tabs only).
+        if (t && !t.sleeping) {
+          if (t.kind === "normal") {
+            const m = { ...tabs() };
+            delete m[tid];
+            tabsSignal.set(m);
+            scheduleSave();
+          } else {
+            // pinned/favorite removed by user gesture: treat as sleep
+            updateTab(tid, { sleeping: true });
+          }
+        }
+      }}
+      handleClass="bg-border group-active:bg-primary"
+      tabBarClass="flex-row border-b border-border bg-background"
+      tabClass="px-2 py-1 selected:bg-muted"
+      renderTab={renderTab}
+      renderPanel={renderPanel}
+    />
+  );
+}
+
+bootstrap().then(() => {
+  startAutoSleep();
+});
+
+mount(() => (
+  <Window id="main" title="kumiko">
+    <App />
+  </Window>
+));

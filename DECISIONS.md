@@ -1,0 +1,71 @@
+# DECISIONS.md — kumiko 設計判断記録
+
+各判断は「複数案を比較し、長期的に最良と考えたもの」を記録。夜間自律作業中に下した判断を含む。
+
+## D1. space切替時にwebviewを殺さない方式: 「駐車グループ」方式
+
+**問題**: DockAreaはレイアウトから外れたパネルのコンテンツ(webview)を破棄する。space切替でビューポート構成を入れ替えると、全ページが破壊されてしまう。
+
+**案**:
+- (a) 切替時に全タブを破棄し状態保存して復元 — 実装は簡単だが、切替のたびに全ページリロード。フォーム入力・JS状態も消える。却下
+- (b) 全spaceのsubtreeを1本のツリーに同居させvisible切替 — ドラッグ操作がsubtreeを跨ぐとcanonicalizeが地獄。却下
+- (c) **採用**: 覚醒タブのパネルは常にレイアウト内に居続ける。非カレントspaceのパネルは`visible:false`の「駐車グループ」にまとめる。切替時はレイアウトツリーを「現在spaceのarrangement + 駐車グループ」で**毎回新規生成**する。ツリー手術ではなく生成なので単純かつ決定論的。パネルはレイアウト内に居続けるためwebviewは生存する
+
+**トレードオフ**: arrangementテンプレートは「viewportグループのリスト+各グループのタブ順」に平坦化して保存。入れ子スプリットの軸・サイズはv0.1では失われる(横並び均等分割に再構成される)。視覚的な配置の完全な保存は将来の課題
+
+## D2. お気に入りはspace切替時に「ついてくる」
+
+**問題**: お気に入りは全space共通の同一インスタンスという要件。space Aのビューポートに開いたお気に入りは、space Bに切り替えるとどうあるべきか。
+
+**案**:
+- (a) 開いていたspaceに留まる(駐車される) — だが「全space共通」の実感とズレる。別spaceでタイルをクリックした時に「どこかにある」状態になり混乱
+- (b) **採用**: 覚醒しているお気に入りは切替時にカレントspaceのarrangementに含めて再配置される=ユーザについてくる。常駐タブという意味論と整合。「どのspaceにいてもお気に入りはそこにある」
+
+## D3. アドレスバーは非制御+editing signal のハイブリッド
+
+NSHのInputは`key`プロパティを持たない(リストはListコンポーネントのkeyExtractorで管理)。URL表示の更新はcontrolledな`value`と`editing`signalで行う: タイプ中はeditingが優先、ナビゲーション完了でeditingをnullにリセットして実URL表示に戻る。タイプ中の再レンダリング上書きを避けるため
+
+## D4. WebViewは常時レンダリング・命令的ナビゲーション
+
+**問題**: url==""の新規タブでWebViewを条件付きレンダリングすると、初回ナビゲーション時にwebviewが存在せずloadも効かない。また`src`をリアクティブにすると「ページ内遷移→entity更新→src変更→リロード」のループ危険がある。
+
+**採用**: WebViewは常時レンダリングし、初期srcはマウント時のurl(なければabout:blank)で固定。以後のナビゲーションは`web.load()`で命令的に行い、`src`は更新しない。ページ内遷移は`onNavigationStateChange`でentityに同期するのみ
+
+## D5. タブの複数選択は明示的な○/●トグルボタン
+
+`onPress`イベントが修飾キー(⌘click)を報告するか未検証。検証コストを避け、各タブ行に選択トグルボタンを置く方式にした。macOS流仪の⌘clickは後日検証して追加する
+
+## D6. ページ内検索は`window.find()`駆動(v0.1)
+
+WKWebViewネイティブの`findInteraction`(macOS 13+)は正規の解だが、nshmのRustクレートで独自NSViewを登録する必要があり工数が大きい。`window.find()`はWebKitがサポートしinjectJavaScriptで駆動できる。v0.1は後者。既知の制限: ハイライトの見た目がブラウザ標準と異なる場合がある、iframe内は検索されない、shadow DOM未対応。将来native crateで置き換える
+
+## D7. スクロール位置は常時レポート方式
+
+sleep直前にJS注入で取得する方式は、injectJavaScriptの戻り値を受け取れない可能性とタイミング競合がある。代わりに`injectedJavaScript`でスクロールリスナー(400ms throttle)を仕掛け、`window.nsh.postMessage`で常時entityに記録する。コストは軽微。復活時はonLoad後に`window.scrollTo`を注入
+
+## D8. 検索エンジンはGoogle直書き(v0.1)
+
+アドレスバーにURLでない文字列が入力された場合`google.com/search?q=`に流す。設定化は将来。DuckDuckGo等への変更は1行で可能な構造
+
+## D9. v0.1から除外/後回しにしたもの(夜間判断)
+
+- **スナップショットサムネイル**: WKWebViewスナップショットAPIはnative crateが必要。sleep表示は💤テキストで代用。native crate着手時に実装
+- **ダウンロードの捕捉**: NSH WebViewのダウンロード挙動は未検証。WKWebViewデフォルトではdownload delegateがないとナビゲーション扱いになる可能性。要検証issue化
+- **コンテキストメニュー**: WebView上の右クリックをフックするAPIの有無が未確認。要検証issue化
+- **自動sleepの音声/カメラ除外**: NSHにメディア状態APIはない。v0.1は「各グループで表示中のタブはsleepしない」「pinned/favoriteは対象外」のみ。音声再生中タブの誤sleepは既知の制限
+- **⌘Wでのpinned**: pinnedは閉じられないので⌘Wはsleepにフォールバック
+
+## D10. ドッキング領域の構造的制約は入れない方針に修正
+
+検討時は「ブラウザパネルはcenter限定、ツールはdocks限定」のcanonicalize案があったが、実装して分かった通り駐車グループ方式ではcenter内に駐車グループも同居する。ツールパネルをcenterにドラッグした場合の扱いは**現状未制約**(space切替でcenterが再生成されるとツールパネルがcenterから消える=レイアウトから外れてしまう！)。→ これはバグ級の既知問題。修正方針: space切替のcenter再生成時に、center内のツールパネルを検出して退避し再配置する(ISSUE-001)
+
+## 既知の問題(ISSUES)
+
+- ISSUE-001: ツールパネル(tabs/favorites/extensions)をcenterにドラッグ後にspace切替すると、center再生成でツールパネルがレイアウトから消失する。再生成時にツールパネルを退避・復元する必要あり
+- ISSUE-002: ダウンロードの挙動未検証
+- ISSUE-003: 右クリックコンテキストメニュー未実装(フックAPIの確認から)
+- ISSUE-004: pinned化のUIがない(タブをpin/unpinする操作が現状ない)。データモデルは対応済み
+- ISSUE-005: arrangement復元は横並び均等のみ(入れ子split・サイズ非保存)
+- ISSUE-006: 音声再生中タブも自動sleepしてしまう
+- ISSUE-007: 複数ウィンドウ未対応(v0.3以降の予定通り)
+- ISSUE-008: ⌘digitは「フォーカス中グループのn番目」だが、フォーカス追跡が甘い場合別グループに効く可能性
