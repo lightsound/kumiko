@@ -8,6 +8,10 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs } from "./src/ui";
+import { signal as signal2 } from "nsh";
+
+// true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
+export const dockDragging = signal2(false);
 
 export function focusAddressBar(tabId: string) {
   const r = addrRefs.get(tabId);
@@ -148,7 +152,7 @@ function App() {
       title = t ? (t.title || t.url || "New tab") : "?";
     }
     return (
-      <View class="flex-row items-center gap-1 max-w-40" style={{ cursor: "grab" }}>
+      <View class="flex-row items-center gap-1 max-w-40">
         <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
       </View>
     );
@@ -161,13 +165,21 @@ function App() {
     return t ? (t.title || t.url || "New tab") : "?";
   };
 
-  const renderDragPreview = (tab: DockTab) => (
-    <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90" style={{ cursor: "grabbing" }}>
-      <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
-        {panelTitle(tab.panel)}
-      </Text>
-    </View>
-  );
+  const renderDragPreview = (tab: DockTab) => {
+    effect(() => {
+      dockDragging.set(true);
+      return () => {
+        dockDragging.set(false);
+      };
+    });
+    return (
+      <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
+        <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
+          {panelTitle(tab.panel)}
+        </Text>
+      </View>
+    );
+  };
 
   const renderDropIndicator = (ind: DockDropIndicator) => {
     const arrow =
@@ -185,6 +197,7 @@ function App() {
   };
 
   return (
+    <View class="size-full" style={{ cursor: dockDragging() ? "grabbing" : "default" }}>
     <If
       when={booted() && !!layout()}
       else={
@@ -245,6 +258,7 @@ function App() {
       renderPanel={renderPanel}
     />
     </If>
+    </View>
   );
 }
 
