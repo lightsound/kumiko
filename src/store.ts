@@ -15,6 +15,8 @@ export interface TabEntity {
   lastActiveAt: number;
   // stable position in the vertical list: never changes on activation, only on explicit reorder
   order: number;
+  // the page's icon URL, reported by the injected script; "" when unknown
+  favicon: string;
 }
 
 export interface Space {
@@ -264,7 +266,7 @@ function seedFavorites(spaceId: string) {
   const m: Record<string, TabEntity> = {};
   for (const [url, title] of seeds) {
     const id = newId();
-    m[id] = { id, url, title, kind: "favorite", spaceId, sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder() };
+    m[id] = { id, url, title, kind: "favorite", spaceId, sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "" };
   }
   tabs.set(m);
 }
@@ -332,6 +334,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     scrollY: 0,
     lastActiveAt: Date.now(),
     order: newOrder(),
+    favicon: "",
   };
   tabs.set({ ...tabs(), [id]: ent });
   if (opts.activate !== false) {
@@ -489,6 +492,39 @@ export function activateTab(id: string) {
   }
 }
 
+
+// open urls as new tabs inserted right below `afterId`'s position in the list order
+// (or at the end when afterId is null). urls must already be validated. returns the last id.
+export function createTabsBelow(urls: string[], afterId: string | null): string | null {
+  if (!urls.length) return null;
+  const at = afterId ? tabs()[afterId] : null;
+  let order = at ? at.order : 0;
+  if (!at) {
+    for (const t of Object.values(tabs())) order = Math.max(order, t.order);
+  }
+  const step = 0.001; // fractional insertion keeps every other order untouched
+  let last: string | null = null;
+  urls.forEach((u, i) => {
+    const id = newId();
+    const ent: TabEntity = {
+      id, url: u, title: "", kind: "normal", spaceId: activeSpaceId(),
+      sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
+      order: at ? order + step * (i + 1) : order + 1 + i,
+      favicon: "",
+    };
+    tabs.set({ ...tabs(), [id]: ent });
+    last = id;
+  });
+  if (last) openTabInGroup(last, targetGroupId());
+  scheduleSave();
+  return last;
+}
+
+// lines of a clipboard text that are web urls; anything else is rejected
+export function urlsOfClipboardText(text: string): string[] {
+  return text.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^https?:\/\/\S+$/.test(s));
+}
+
 // ---------- spaces ----------
 
 export function switchSpace(nextId: string) {
@@ -571,7 +607,7 @@ export function addFavorite(url: string, title: string) {
   }
   const id = newId();
   const ent: TabEntity = {
-    id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(),
+    id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "",
   };
   tabs.set({ ...tabs(), [id]: ent });
   scheduleSave();

@@ -1,11 +1,12 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
-import { signal, effect, View, Text, Scroll, WebView, Clipboard, createAnimatedValue, type WebViewRef, type WebViewNavigation } from "nsh";
+import { signal, effect, View, Text, Scroll, WebView, Image, Clipboard, createAnimatedValue, type WebViewRef, type WebViewNavigation } from "nsh";
+import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
   activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId,
   splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId,
-  layout, allGroupsInCenter, centerOf, findGroupOfPanel,
+  layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
 } from "./store";
 
 // live webview refs by tab id
@@ -196,6 +197,16 @@ const SCROLL_REPORTER = `
       try { window.nsh.postMessage(JSON.stringify({ type: 'scroll', y: window.scrollY })); } catch (e) {}
     }, 400);
   }, { passive: true });
+  var reportIcon = function(){
+    try {
+      var el = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+      var href = el ? el.href : '/favicon.ico';
+      var u = new URL(href, location.href).href;
+      window.nsh.postMessage(JSON.stringify({ type: 'favicon', url: u }));
+    } catch (e) {}
+  };
+  if (document.readyState === 'complete') reportIcon();
+  else window.addEventListener('load', reportIcon);
 })();
 `;
 
@@ -349,6 +360,9 @@ export function ViewportPanel(props: { tabId: string }) {
               if (m?.type === "scroll" && typeof m.y === "number") {
                 const tt = tab();
                 if (tt && Math.abs((tt.scrollY ?? 0) - m.y) > 4) updateTab(tabId, { scrollY: m.y });
+              } else if (m?.type === "favicon" && typeof m.url === "string") {
+                const tt = tab();
+                if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
               }
             } catch {}
           }}
@@ -382,10 +396,41 @@ function TabRow(props: { tabId: string }) {
   };
   const panX = createAnimatedValue(0);
   const panY = createAnimatedValue(0);
+
+  const copySelection = async () => {
+    const ids = selectedTabIds();
+    const list = ids.size && ids.has(props.tabId) ? [...ids] : [props.tabId];
+    const text = list.map((id) => tabs()[id]?.url).filter(Boolean).join("\n");
+    if (text) await Clipboard.writeText(text);
+  };
+
+  const pasteBelow = async () => {
+    const text = await Clipboard.readText();
+    if (!text) return;
+    const urls = urlsOfClipboardText(text);
+    if (urls.length) createTabsBelow(urls, props.tabId);
+  };
+
+  const openMenu = (e: any) => {
+    // a right-clicked row joins the selection when none is
+    if (!selectedTabIds().has(props.tabId) && selectedTabIds().size === 0) {
+      selectedTabIds.set(new Set([props.tabId]));
+    }
+    const n = Math.max(1, selectedTabIds().size);
+    Menu.popup([
+      { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: copySelection },
+      { label: "Paste below", onSelect: pasteBelow },
+      { type: "separator" },
+      tt.kind === "normal"
+        ? { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) }
+        : { label: "Sleep", onSelect: () => sleepTab(props.tabId) },
+    ], e?.pagePosition);
+  };
+
   return (
     <View
       class={
-        "flex-row items-center gap-1 px-2 py-1 rounded " +
+        "flex-row items-center gap-1.5 px-2 py-1 rounded " +
         (sel() ? "bg-accent " : "hover:bg-muted ") +
         (tt.sleeping ? "opacity-50" : "")
       }
@@ -393,15 +438,21 @@ function TabRow(props: { tabId: string }) {
       pan={{ x: panX, y: panY }}
       onPanStart={(e) => startListDrag(props.tabId, e, panX, panY)}
       onPanEnd={(e) => endListDrag(props.tabId, e)}
+      onContextMenu={openMenu}
     >
-      <Button onPress={toggleSelect} class="px-0.5 rounded" accessibilityLabel="Select tab">
-        <Text class="text-xs text-muted-foreground">{sel() ? "●" : "○"}</Text>
-      </Button>
+      {tt.favicon ? (
+        <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
+      ) : (
+        <View style={{ width: 14, height: 14 }} />
+      )}
       <View class="flex-1" onPress={(e) => {
-        if (e?.modifiers?.alt) {
+        if (e?.modifiers?.shift) {
+          toggleSelect();
+        } else if (e?.modifiers?.alt) {
           const g = targetGroupId();
           if (g != null) moveTabToGroup(props.tabId, g);
         } else {
+          selectedTabIds.set(new Set());
           activateTab(props.tabId);
         }
       }}>
@@ -435,27 +486,9 @@ export function TabsPanel() {
       .sort((a, b) => a.order - b.order);
   const selCount = () => selectedTabIds().size;
 
-  const copySelected = async () => {
-    const ids = selectedTabIds();
-    const list = ids.size ? [...ids] : Object.keys(tabs()).filter((id) => tabs()[id]?.spaceId === activeSpaceId() && tabs()[id]?.kind === "normal");
-    const text = list.map((id) => tabs()[id]?.url).filter(Boolean).join("\n");
-    if (text) await Clipboard.writeText(text);
-  };
-
   const sleepSelected = () => {
     for (const id of selectedTabIds()) sleepTab(id);
     selectedTabIds.set(new Set());
-  };
-
-  const pasteOpen = async () => {
-    const text = await Clipboard.readText();
-    if (!text) return;
-    const urls = text.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^https?:\/\/\S+$/.test(s));
-    for (const u of urls) createTab(u, { activate: false });
-    if (urls.length) {
-      const last = Object.values(tabs()).filter((t) => urls.includes(t.url)).pop();
-      if (last) activateTab(last.id);
-    }
   };
 
   return (
@@ -475,11 +508,24 @@ export function TabsPanel() {
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border">
         <IconBtn label="＋" onPress={() => createTab("")} />
         <IconBtn label="💤" onPress={sleepSelected} />
-        <IconBtn label="Copy" onPress={copySelected} />
-        <IconBtn label="Paste" onPress={pasteOpen} />
-        {selCount() > 0 && <Text class="text-xs text-muted-foreground">{selCount()}</Text>}
+        {selCount() > 0 && <Text class="text-xs text-muted-foreground">{selCount()} selected</Text>}
       </View>
-      <Scroll class="flex-1">
+      <Scroll
+        class="flex-1"
+        onContextMenu={(e) => {
+          Menu.popup([
+            {
+              label: "Paste",
+              onSelect: async () => {
+                const text = await Clipboard.readText();
+                if (!text) return;
+                const urls = urlsOfClipboardText(text);
+                if (urls.length) createTabsBelow(urls, null);
+              },
+            },
+          ], e?.pagePosition);
+        }}
+      >
         <View class="flex-col gap-0.5 p-1">
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
