@@ -40,8 +40,11 @@ export const listDrag = signal<{
   target: DragTargetInfo | null;
 } | null>(null);
 
-// the animated values of the drag in progress, bound to the overlay preview's transform
+// derived animated nodes of the drag in progress (raw pan value minus its baseline at drag
+// start: pan values keep their final translation after a drop, so binding them directly drifts
+// the preview further with every drag), bound to the overlay preview's transform
 export const dragPanValues: { x: any; y: any } = { x: null, y: null };
+let dragBase = { x: 0, y: 0 };
 
 let viewportRects = new Map<number, DragRect>();
 let dragTimer: any = null;
@@ -110,10 +113,14 @@ function stopDragPolling() {
 }
 
 async function startListDrag(tabId: string, e: any, px: any, py: any) {
-  px.set(0);
-  py.set(0);
-  dragPanValues.x = px;
-  dragPanValues.y = py;
+  let bx = 0;
+  let by = 0;
+  try {
+    [bx, by] = await Promise.all([px.getValue(), py.getValue()]);
+  } catch {}
+  dragBase = { x: bx, y: by };
+  dragPanValues.x = px.sub(bx);
+  dragPanValues.y = py.sub(by);
   viewportRects = await measureViewports();
   const t = tabs()[tabId];
   listDrag.set({
@@ -135,8 +142,8 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
     let vx = 0;
     let vy = 0;
     try {
-      vx = (await px.getValue()) ?? 0;
-      vy = (await py.getValue()) ?? 0;
+      vx = ((await px.getValue()) ?? 0) - dragBase.x;
+      vy = ((await py.getValue()) ?? 0) - dragBase.y;
     } catch {}
     const x = d.ox + vx;
     const y = d.oy + vy;
@@ -382,6 +389,7 @@ function TabRow(props: { tabId: string }) {
         (sel() ? "bg-accent " : "hover:bg-muted ") +
         (tt.sleeping ? "opacity-50" : "")
       }
+      style={{ cursor: "default" }}
       pan={{ x: panX, y: panY }}
       onPanStart={(e) => startListDrag(props.tabId, e, panX, panY)}
       onPanEnd={(e) => endListDrag(props.tabId, e)}

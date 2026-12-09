@@ -261,6 +261,11 @@ function App() {
       renderPanel={renderPanel}
     />
     </If>
+    {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
+        boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
+    <If when={dockDragging() || listDrag() != null}>
+      <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
+    </If>
     {/* vertical-list drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
     <If when={listDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
