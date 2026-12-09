@@ -155,7 +155,7 @@ export function awakeKeysOfSpace(spaceId: string): Set<string> {
 
 // ---------- persistence ----------
 
-const SAVE_KEY = "kumiko-state-v1";
+const SAVE_KEY = "kumiko-state-v4";
 
 interface Persisted {
   tabs: Record<string, TabEntity>;
@@ -190,7 +190,9 @@ export async function loadState(): Promise<Persisted | null> {
 }
 
 export async function bootstrap() {
+  console.log("bootstrap: start");
   const saved = await loadState();
+  console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
   if (saved && saved.spaces?.length) {
     tabs.set(saved.tabs ?? {});
     spaces.set(saved.spaces);
@@ -204,6 +206,7 @@ export async function bootstrap() {
     layout.set(null); // App builds the default layout
   }
   booted.set(true);
+  console.log("bootstrap: booted");
 }
 
 function seedFavorites(spaceId: string) {
@@ -263,10 +266,9 @@ export function openTabInGroup(tabId: string, groupId: number | null) {
     if (cur && allGroupsInCenter(copy).length > 0) {
       (copy as any).center = { type: "split", axis: "horizontal", children: [g, cur], sizes: [null, null] };
     } else {
-      (copy as any).center = g;
+      (copy as any).center = { type: "split", axis: "horizontal", children: [g], sizes: [null] };
     }
     layout.set(copy);
-    // group id unknown until the area assigns one; focusedGroupId stays, next activation fixes it
   }
   updateTab(tabId, { sleeping: false, lastActiveAt: Date.now() });
   scheduleSave();
@@ -287,8 +289,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
   };
   tabs.set({ ...tabs(), [id]: ent });
   if (opts.activate !== false) {
-    const g = targetGroupId();
-    if (g != null) openTabInGroup(id, g);
+    openTabInGroup(id, targetGroupId());
   }
   scheduleSave();
   return id;
@@ -318,8 +319,7 @@ export function wakeTab(id: string) {
   const t = tabs()[id];
   if (!t) return;
   updateTab(id, { sleeping: false });
-  const g = targetGroupId();
-  if (g != null) openTabInGroup(id, g);
+  openTabInGroup(id, targetGroupId());
 }
 
 // clicking a tab in the vertical list: focus-follows-tab
@@ -347,8 +347,7 @@ export function activateTab(id: string) {
     updateTab(id, { lastActiveAt: Date.now() });
   } else {
     // awake but not placed (edge case): place into target group
-    const g = targetGroupId();
-    if (g != null) openTabInGroup(id, g);
+    openTabInGroup(id, targetGroupId());
   }
 }
 
@@ -407,10 +406,7 @@ export function switchSpace(nextId: string) {
   // ensure at least one group exists so center never vanishes
   if (!groups.length) groups.push({ type: "tabs", panels: [], activeIndex: 0 });
 
-  const center: Tree =
-    groups.length === 1
-      ? groups[0]
-      : { type: "split", axis: "horizontal", children: groups, sizes: groups.map(() => null) };
+  const center: Tree = { type: "split", axis: "horizontal", children: groups, sizes: groups.map(() => null) };
 
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   (copy as any).center = center;

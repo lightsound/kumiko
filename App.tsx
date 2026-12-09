@@ -14,24 +14,25 @@ export function focusAddressBar(tabId: string) {
   try { r?.focus?.(); } catch {}
 }
 
-function defaultLayout(): DockAreaLayout {
+function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
+  const group = { type: "tabs", panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
   return {
-    center: { type: "tabs", panels: [], activeIndex: 0 },
+    center: { type: "split", axis: "horizontal", children: [group], sizes: [null] },
     left: {
       layout: {
         type: "split",
         axis: "vertical",
         children: [
-          { type: "tabs", panels: ["favorites"], activeIndex: 0 },
-          { type: "tabs", panels: ["tabs"], activeIndex: 0 },
+          { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["favorites"], activeIndex: 0 }], sizes: [null] },
+          { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["tabs"], activeIndex: 0 }], sizes: [null] },
         ],
-        sizes: [140, null],
+        sizes: [150, null],
       },
       size: 230,
       open: true,
     },
     bottom: {
-      layout: { type: "tabs", panels: ["extensions"], activeIndex: 0 },
+      layout: { type: "split", axis: "horizontal", children: [{ type: "tabs", panels: ["extensions"], activeIndex: 0 }], sizes: [null] },
       size: 100,
       open: false,
     },
@@ -93,11 +94,14 @@ function App() {
   effect(() => {
     if (!booted()) return;
     if (!layout()) {
-      layout.set(defaultLayout());
-      // first run: open one fresh tab
-      const hasAny = Object.keys(tabs()).length > 0;
-      if (!hasAny) {
-        setTimeout(() => createTab(""), 50);
+      // first run: build the layout with a fresh tab already inside (favorites don't count — they start asleep)
+      const hasNormal = Object.values(tabs()).some((t) => t.kind !== "favorite");
+      if (!hasNormal) {
+        const id = createTab("", { activate: false });
+        layout.set(defaultLayout(panelKey(id)));
+        updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+      } else {
+        layout.set(defaultLayout(null));
       }
     }
     scheduleSave();
@@ -150,19 +154,18 @@ function App() {
     );
   };
 
-  const l = layout();
-  if (!booted() || !l) {
-    return (
-      <View class="flex-1 items-center justify-center bg-background">
-        <Text class="text-muted-foreground">kumiko starting…</Text>
-      </View>
-    );
-  }
-
   return (
+    <If
+      when={booted() && !!layout()}
+      else={
+        <View class="flex-1 items-center justify-center bg-background">
+          <Text class="text-muted-foreground">kumiko starting…</Text>
+        </View>
+      }
+    >
     <DockArea
       class="size-full bg-background"
-      layout={l}
+      layout={layout()}
       panels={panelsOptions()}
       onLayoutChange={(e) => {
         layout.set(e.layout);
@@ -208,6 +211,7 @@ function App() {
       renderTab={renderTab}
       renderPanel={renderPanel}
     />
+    </If>
   );
 }
 

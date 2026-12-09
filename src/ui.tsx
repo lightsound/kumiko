@@ -17,6 +17,10 @@ export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: 
 // multi-select in vertical tabs
 export const selectedTabIds = signal<Set<string>>(new Set());
 
+export function displayUrl(url: string): string {
+  return url.startsWith("about:") ? "" : url;
+}
+
 export function normalizeUrl(input: string): string {
   const s = input.trim();
   if (!s) return "";
@@ -112,8 +116,9 @@ export function ViewportPanel(props: { tabId: string }) {
           <Input
             ref={addrInput}
             class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
-            value={editing() ?? nav()?.url ?? tab()?.url ?? ""}
+            value={editing() ?? displayUrl(nav()?.url ?? tab()?.url ?? "")}
             placeholder="Search or enter address"
+            testID="addr"
             selectTextOnFocus
             autoCorrect={false}
             autoCapitalize="none"
