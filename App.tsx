@@ -1,6 +1,6 @@
 // kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
 import { mount, signal, effect, View, Text, keymap } from "nsh";
-import { DockArea, type DockAreaLayout, type DockTab } from "nsh/base";
+import { DockArea, type DockAreaLayout, type DockTab, type DockDropIndicator } from "nsh/base";
 import { Window } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
@@ -154,6 +154,36 @@ function App() {
     );
   };
 
+  const panelTitle = (key: string): string => {
+    const tid = tabIdOf(key);
+    if (!tid) return TOOL_TITLES[key] ?? key;
+    const t = tabs()[tid];
+    return t ? (t.title || t.url || "New tab") : "?";
+  };
+
+  const renderDragPreview = (tab: DockTab) => (
+    <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
+      <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
+        {panelTitle(tab.panel)}
+      </Text>
+    </View>
+  );
+
+  const renderDropIndicator = (ind: DockDropIndicator) => {
+    const arrow =
+      ind.side === "left" ? "◀" :
+      ind.side === "right" ? "▶" :
+      ind.side === "top" ? "▲" :
+      ind.side === "bottom" ? "▼" : "⊕";
+    return (
+      <View class="flex-1 items-center justify-center">
+        <View class="px-3 py-2 rounded-full bg-primary/80">
+          <Text class="text-lg text-primary-foreground">{arrow}</Text>
+        </View>
+      </View>
+    );
+  };
+
   return (
     <If
       when={booted() && !!layout()}
@@ -208,6 +238,9 @@ function App() {
       handleClass="bg-border group-active:bg-primary"
       tabBarClass="flex-row border-b border-border bg-background"
       tabClass="px-2 py-1 selected:bg-muted"
+      dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
+      renderDropIndicator={renderDropIndicator}
+      renderDragPreview={renderDragPreview}
       renderTab={renderTab}
       renderPanel={renderPanel}
     />

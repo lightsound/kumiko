@@ -1,16 +1,18 @@
-import { test, open, expect } from "nsh/test";
+import { test, open } from "nsh/test";
 
-test("navigate via address bar", async () => {
-  const app = await open("./App.tsx");
+test("wide window shows docks", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);
-  await app.type("id:addr", "example.com");
-  await app.submit("id:addr");
-  await app.wait(3000);
-  console.log("TEXTS:", JSON.stringify(app.texts()).slice(0, 400));
-}, 25000);
-
-test("new tab via shortcut button, sleep, wake", async () => {
-  const app = await open("./App.tsx");
-  await app.wait(1200);
-  console.log("boot TEXTS:", JSON.stringify(app.texts()).slice(0, 300));
+  console.log("WIDE TEXTS:", JSON.stringify(app.texts()).slice(0, 600));
 }, 20000);
+
+test("drag shows preview and drop indicator", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  await app.dragAndHold("Favorites", { x: 300, y: 100 });
+  await app.wait(400);
+  console.log("MID-DRAG TEXTS:", JSON.stringify(app.texts()).slice(0, 700));
+  await app.drop();
+  await app.wait(400);
+  console.log("AFTER-DROP TEXTS:", JSON.stringify(app.texts()).slice(0, 400));
+}, 25000);
