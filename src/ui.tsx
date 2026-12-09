@@ -411,15 +411,17 @@ function TabRow(props: { tabId: string }) {
     if (urls.length) createTabsBelow(urls, props.tabId);
   };
 
-  const openMenu = (e: any) => {
+  const openMenu = async (e: any) => {
     // a right-clicked row joins the selection when none is
     if (!selectedTabIds().has(props.tabId) && selectedTabIds().size === 0) {
       selectedTabIds.set(new Set([props.tabId]));
     }
     const n = Math.max(1, selectedTabIds().size);
+    const clip = (await Clipboard.readText()) ?? "";
+    const pasteCount = urlsOfClipboardText(clip).length;
     Menu.popup([
       { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: copySelection },
-      { label: "Paste below", onSelect: pasteBelow },
+      { label: "Paste Copied URLs Below", disabled: pasteCount === 0, onSelect: pasteBelow },
       { type: "separator" },
       tt.kind === "normal"
         ? { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) }
@@ -512,14 +514,15 @@ export function TabsPanel() {
       </View>
       <Scroll
         class="flex-1"
-        onContextMenu={(e) => {
+        onContextMenu={async (e) => {
+          const clip = (await Clipboard.readText()) ?? "";
+          const pasteCount = urlsOfClipboardText(clip).length;
           Menu.popup([
             {
-              label: "Paste",
+              label: "Paste Copied URLs",
+              disabled: pasteCount === 0,
               onSelect: async () => {
-                const text = await Clipboard.readText();
-                if (!text) return;
-                const urls = urlsOfClipboardText(text);
+                const urls = urlsOfClipboardText(clip);
                 if (urls.length) createTabsBelow(urls, null);
               },
             },
