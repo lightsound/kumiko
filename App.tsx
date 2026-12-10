@@ -220,12 +220,20 @@ function topLeftPanelKey(): string | null {
       <View
         class="flex-1 flex-col"
         style={{ backgroundColor: "#ccd5e0", position: "relative" }}
+        onTouchStart={() => {
+          if (!tid) return;
+          const l = layout();
+          if (!l) return;
+          for (const g of allGroupsInCenter(l)) {
+            if ((g.panels ?? []).includes(key)) { focusedGroupId.set(g.id); break; }
+          }
+        }}
       >
         {inner}
         <If when={focused()}>
           <View
             style={{
-              position: "absolute", top: -16, left: 4, right: 4, bottom: 4,
+              position: "absolute", top: -15, left: 1, right: 1, bottom: 1,
               borderRadius: 10, borderWidth: 2, borderColor: "#3b82f6",
               pointerEvents: "none",
             }}

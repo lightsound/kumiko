@@ -13,8 +13,9 @@ import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
 // the placeholder gap for an incoming tab, rendered as the row it would
 // become: icon and title, ghosted — no refs, no gestures
-function PhantomRow() {
+function PhantomRow(props: { sourceId?: string }) {
   const dt = () => {
+    if (props.sourceId) return tabs()[props.sourceId];
     const d = listDrag();
     return d ? tabs()[d.tabId] : null;
   };
@@ -215,13 +216,13 @@ export function TabsPanel() {
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
               {previewOrder(pinned(), "pinned").map((t) => (
-                t.__phantom ? <PhantomRow /> : <TabRow tabId={t.id} />
+                t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} />
               ))}
               <View class="h-px bg-border my-1" />
             </View>
           )}
           {previewOrder(normals(), "normal").map((t) => (
-            t.__phantom ? <PhantomRow /> : <TabRow tabId={t.id} />
+            t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} />
           ))}
         </View>
       </Scroll>

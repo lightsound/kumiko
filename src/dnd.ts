@@ -380,7 +380,7 @@ export function previewOrder(rows: any[], section: string): any[] {
   if (!inside) {
     // outsiders pointing into this section: one phantom slot per mover
     // previews where they would land, pushing the stationary rows aside
-    const phantoms = [...movers].map((id) => ({ id: `__phantom_${id}`, __phantom: true }));
+    const phantoms = [...movers].map((id) => ({ id: `__phantom_${id}`, __phantom: true, sourceId: id }));
     return [...stationary.slice(0, idx), ...phantoms, ...stationary.slice(idx)];
   }
   return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];
