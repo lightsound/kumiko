@@ -472,6 +472,15 @@ const FIND_BOOTSTRAP = `
       var old = document.getElementById('kumiko-find-mask');
       if (old) old.remove();
     }
+    function paint() {
+      // mask-only mode: the holes reveal the matches, no text highlight
+      try {
+        if (window.CSS && CSS.highlights) {
+          CSS.highlights.delete('kumiko-find');
+          CSS.highlights.delete('kumiko-find-current');
+        }
+      } catch (e) {}
+    }
     function report() {
       try { window.nsh.postMessage(JSON.stringify({ type: 'findcount', count: ranges.length, pos: ranges.length ? idx + 1 : 0 })); } catch (e) {}
     }
