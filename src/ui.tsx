@@ -670,7 +670,20 @@ export function TabsPanel() {
     const count = rows.filter((x) => !movers.has(x.id)).length;
     return count === r.index;
   };
-  const DropLine = () => <View class="h-0.5 mx-1 rounded-full bg-primary" />;
+  const lastRowId = (section: string) => {
+    const rows = section === "pinned" ? pinned() : normals();
+    return rows.length ? rows[rows.length - 1].id : null;
+  };
+  // absolutely positioned so it never pushes rows around: it paints in the gap
+  const DropLine = (props: { at: "top" | "bottom" }) => (
+    <View
+      class="bg-primary"
+      style={{
+        position: "absolute", left: 4, right: 4, height: 2, borderRadius: 1,
+        ...(props.at === "top" ? { top: -2 } : { bottom: -2 }),
+      }}
+    />
+  );
 
   return (
     <View class="flex-1 flex-col bg-background">
@@ -712,22 +725,22 @@ export function TabsPanel() {
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
               {pinned().map((t) => (
-                <View class="flex-col gap-0.5">
-                  {lineBefore("pinned", t.id) && <DropLine />}
+                <View class="flex-col" style={{ position: "relative" }}>
+                  {lineBefore("pinned", t.id) && <DropLine at="top" />}
                   <TabRow tabId={t.id} />
+                  {lineAtEnd("pinned") && lastRowId("pinned") === t.id && <DropLine at="bottom" />}
                 </View>
               ))}
-              {lineAtEnd("pinned") && <DropLine />}
               <View class="h-px bg-border my-1" />
             </View>
           )}
           {normals().map((t) => (
-            <View class="flex-col gap-0.5">
-              {lineBefore("normal", t.id) && <DropLine />}
+            <View class="flex-col" style={{ position: "relative" }}>
+              {lineBefore("normal", t.id) && <DropLine at="top" />}
               <TabRow tabId={t.id} />
+              {lineAtEnd("normal") && lastRowId("normal") === t.id && <DropLine at="bottom" />}
             </View>
           ))}
-          {lineAtEnd("normal") && <DropLine />}
         </View>
       </Scroll>
     </View>
