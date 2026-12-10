@@ -491,7 +491,13 @@ export function ViewportPanel(props: { tabId: string }) {
       </View>
       {/* find bar */}
       {findOpen() && (
-        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted">
+        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"] as any}>
+          <Text
+            class="text-xs text-muted-foreground px-1"
+            style={{ fontVariant: ["tabular-nums"], width: 44, opacity: findQuery() ? 1 : 0.35 }}
+          >
+            {findQuery() ? (findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`) : "–/–"}
+          </Text>
           <View class="flex-1">
             <Input
               class="h-6 px-2 text-sm rounded bg-background text-foreground"
@@ -508,11 +514,6 @@ export function ViewportPanel(props: { tabId: string }) {
               onSubmit={() => stepFind(1)}
             />
           </View>
-          {findQuery() && (
-            <Text class="text-xs text-muted-foreground px-1" style={{ fontVariant: ["tabular-nums"] }}>
-              {findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`}
-            </Text>
-          )}
           <IconBtn label="✕" onPress={() => findBar.set({ tabId: null, open: false })} />
         </View>
       )}
@@ -831,9 +832,12 @@ export function FavoritesPanel() {
       <Scroll class="max-h-40">
         <View class="flex-row flex-wrap gap-1 p-2">
           {favs().map((t) => (
-            <Button onPress={() => activateTab(t.id)} class="flex-col items-center w-14 py-1 rounded hover:bg-muted" accessibilityLabel={t.title || t.url}>
-              <Text class="text-lg">{stateOf(t) === "⚪" ? "⚪" : stateOf(t) === "💤" ? "💤" : "🟢"}</Text>
-              <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{t.title || hostOf(t.url)}</Text>
+            <Button onPress={() => activateTab(t.id)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={t.title || t.url}>
+              {t.favicon ? (
+                <Image src={t.favicon} style={{ width: 20, height: 20, borderRadius: 4 }} />
+              ) : (
+                <Text class="text-lg">{stateOf(t) === "⚪" ? "⚪" : stateOf(t) === "💤" ? "💤" : "🟢"}</Text>
+              )}
             </Button>
           ))}
         </View>
