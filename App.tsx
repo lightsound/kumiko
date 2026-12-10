@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs, listDrag, dragPanValues } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -195,6 +195,14 @@ function App() {
     "mod+f": () => {
       const id = focusedActiveTabId();
       if (id) findBar.set({ tabId: id, open: true });
+    },
+    // the find input keeps editing keys but neither of these edits, so they reach the map
+    "escape": () => {
+      if (findBar().open) findBar.set({ tabId: null, open: false });
+    },
+    "shift+enter": () => {
+      const st = findBar();
+      if (st.open && st.tabId) findSteppers.get(st.tabId)?.(-1);
     },
     "mod+1": () => nthTab(1),
     "mod+2": () => nthTab(2),

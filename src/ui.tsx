@@ -16,6 +16,8 @@ export const addrRefs = new Map<string, any>();
 
 // find-in-page state: which tab's bar is open + query
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
+// each viewport registers its finder so shortcuts can drive it from outside
+export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
 
 // ---------------- vertical-list drag & drop onto viewports ----------------
 
@@ -113,6 +115,14 @@ function hitTestReorder(x: number, y: number, tabId: string): { section: string;
   const stationary = dragRowMetrics.filter((r) => !movers.has(r.id));
   let index = 0;
   for (const r of stationary) if (y > r.mid) index++;
+  // dropping back home changes nothing, so the line stays hidden there:
+  // home is where the stationary rows before the first mover already sit
+  let home = 0;
+  for (const r of dragRowMetrics) {
+    if (movers.has(r.id)) break;
+    home++;
+  }
+  if (index === home) return null;
   return { section: t.kind, index };
 }
 
@@ -397,13 +407,35 @@ export function ViewportPanel(props: { tabId: string }) {
   const findOpen = () => findBar().open && findBar().tabId === tabId;
   const findQuery = signal("");
 
-  const doFind = () => {
+  const findCount = signal(0);
+  const findPos = signal(0);
+  const countAndReport = (q: string) => {
+    try {
+      const js = `(function(){try{var t=document.body?document.body.innerText:"";var q=${JSON.stringify(q)}.toLowerCase();var n=0,i=0;if(q){while((i=t.toLowerCase().indexOf(q,i))>=0){n++;i+=q.length;}}window.nsh.postMessage(JSON.stringify({type:'findcount',count:n}));}catch(e){}})();`;
+      web?.injectJavaScript(js);
+    } catch {}
+  };
+  const doFind = (backwards = false) => {
     const q = findQuery();
     if (!q) return;
     try {
-      web?.injectJavaScript(`window.find(${JSON.stringify(q)}, false, false, true, false, true, false);`);
+      web?.injectJavaScript(`window.find(${JSON.stringify(q)}, false, ${backwards ? "true" : "false"}, true, false, true, false);`);
+      countAndReport(q);
     } catch {}
   };
+  const stepFind = (dir: 1 | -1) => {
+    const q = findQuery();
+    if (!q) return;
+    doFind(dir < 0);
+    const n = findCount();
+    if (n > 0) {
+      let p = findPos() + dir;
+      if (p > n) p = 1;
+      if (p < 1) p = n;
+      findPos.set(p);
+    }
+  };
+  findSteppers.set(tabId, stepFind);
 
   const t0 = tab();
   let rootRef!: any;
@@ -467,11 +499,20 @@ export function ViewportPanel(props: { tabId: string }) {
               autoFocus
               defaultValue=""
               submitBehavior="submit"
-              onChange={(e) => findQuery.set(e.value)}
-              onSubmit={() => doFind()}
+              onChange={(e) => {
+                findQuery.set(e.value);
+                findPos.set(0);
+                if (e.value) countAndReport(e.value);
+                else findCount.set(0);
+              }}
+              onSubmit={() => stepFind(1)}
             />
           </View>
-          <IconBtn label="Next" onPress={doFind} />
+          {findQuery() && (
+            <Text class="text-xs text-muted-foreground px-1" style={{ fontVariant: ["tabular-nums"] }}>
+              {findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`}
+            </Text>
+          )}
           <IconBtn label="✕" onPress={() => findBar.set({ tabId: null, open: false })} />
         </View>
       )}
@@ -507,6 +548,8 @@ export function ViewportPanel(props: { tabId: string }) {
               } else if (m?.type === "favicon" && typeof m.url === "string") {
                 const tt = tab();
                 if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
+              } else if (m?.type === "findcount" && typeof m.count === "number") {
+                findCount.set(m.count);
               }
             } catch {}
           }}
@@ -704,7 +747,7 @@ export function TabsPanel() {
       class="bg-primary"
       style={{
         position: "absolute", left: 4, right: 4, height: 2, borderRadius: 1,
-        ...(props.at === "top" ? { top: -2 } : { bottom: -2 }),
+        ...(props.at === "top" ? { top: -1 } : { bottom: -1 }),
       }}
     />
   );
