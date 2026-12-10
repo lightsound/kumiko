@@ -201,10 +201,12 @@ function App() {
 
   // the favorites slot is as tall as its content: rows of the wrap grid plus
   // the island's own padding, recomputed as favorites come and go
+  let lastFitCount = -1;
   effect(() => {
     const l = layout();
     if (!l) return;
     const count = Object.values(tabs()).filter((t) => t.kind === "favorite").length;
+    if (count === lastFitCount) return;
     const lights = topLeftPanelKey() === "favorites";
     const stripH = (lights ? 30 : 12) + 4;
     const measured = favIslandH();
@@ -220,6 +222,7 @@ function App() {
     const cs: any = (copy as any).left?.layout;
     if (cs?.type === "split" && Array.isArray(cs.sizes) && cs.sizes.length >= 2) {
       cs.sizes[0] = want;
+      lastFitCount = count;
       layout.set(copy);
     }
   });

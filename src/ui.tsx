@@ -1109,9 +1109,9 @@ export function TabsPanel() {
   );
 
   return (
-    <View class="flex-1 flex-col bg-background" style={{ marginLeft: 4, marginRight: 4, marginBottom: 4, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}>
+    <View class="flex-1 flex-col bg-background" style={{ marginLeft: 4, marginRight: 4, marginBottom: 4, paddingLeft: 4, paddingRight: 4, paddingBottom: 12, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}>
       {/* spaces */}
-      <View class="flex-row flex-wrap items-center gap-1 px-2 py-2">
+      <View class="flex-row flex-wrap items-center gap-1 px-2 py-1">
         {spaces().map((s) => (
           <Button onPress={() => switchSpace(s.id)} class={"px-1.5 py-0.5 rounded " + (s.id === activeSpaceId() ? "bg-accent" : "hover:bg-muted")} accessibilityLabel={s.name}>
             <Text class="text-base">{s.icon}</Text>
@@ -1249,12 +1249,12 @@ export function FavoritesPanel() {
   const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order);
   return (
     <View
-      class="flex-col bg-background"
+      class="flex-1 flex-col bg-background"
       style={{ position: "relative", marginLeft: 4, marginRight: 4, marginBottom: 4, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">
-        <View class="flex-row flex-wrap gap-1 p-2">
+        <View class="flex-row flex-wrap gap-1 px-3 pb-3 pt-1">
           {favs().map((t, i) => (
             <FavItem tabId={t.id} index={i} />
           ))}
