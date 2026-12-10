@@ -203,6 +203,7 @@ function App() {
     const left: any = (l as any).left?.layout;
     const split = left?.type === "split" ? left : null;
     if (!split || !Array.isArray(split.sizes) || split.sizes.length < 2) return;
+    console.log("FAVHEIGHT count", count, "want", want, "current", split.sizes?.[0]);
     if (Math.abs((split.sizes[0] ?? 0) - want) < 4) return;
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
     const cs: any = (copy as any).left?.layout;
@@ -263,6 +264,31 @@ function topLeftPanelKey(): string | null {
   return keys[Math.min(node.activeIndex ?? 0, keys.length - 1)] ?? null;
 }
 
+  // islands geometry, single source: the gap unit is 8; margins are halves
+  const panelWidths = signal2({} as Record<string, number>);
+  const panelProbeRefs = new Map<string, { root: any; probe: any }>();
+  effect(() => {
+    const t = setInterval(() => {
+      let changed = false;
+      const next: Record<string, number> = { ...panelWidths() };
+      for (const [key, refs] of panelProbeRefs) {
+        if (!refs.root || !refs.probe) continue;
+        Promise.all([refs.root.measure(), refs.probe.measure()]).then(([a, b]) => {
+          const ax = a?.pagePosition?.x, bx = b?.pagePosition?.x;
+          if (typeof ax === "number" && typeof bx === "number" && isFinite(ax) && isFinite(bx)) {
+            const w = Math.round(bx - ax);
+            if (w > 40 && Math.abs((next[key] ?? 0) - w) > 2) {
+              next[key] = w;
+              changed = true;
+            }
+          }
+        }).catch(() => {});
+      }
+      setTimeout(() => { if (changed) panelWidths.set({ ...next }); }, 50);
+    }, 400);
+    return () => clearInterval(t);
+  });
+
   // islands: every panel floats on a muted canvas, so each rounded surface
   // reads as its own area (the jetbrains islands separation)
   const renderPanel = (panel: { id: string }) => {
@@ -274,7 +300,27 @@ function topLeftPanelKey(): string | null {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
-    return <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0" }}>{inner}</View>;
+    return (
+      <View
+        class="flex-1 flex-col"
+        style={{ backgroundColor: "#ccd5e0", position: "relative" }}
+        ref={(r) => {
+          const e = panelProbeRefs.get(key) ?? { root: null, probe: null };
+          e.root = r;
+          panelProbeRefs.set(key, e);
+        }}
+      >
+        {inner}
+        <View
+          ref={(r) => {
+            const e = panelProbeRefs.get(key) ?? { root: null, probe: null };
+            e.probe = r;
+            panelProbeRefs.set(key, e);
+          }}
+          style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+        />
+      </View>
+    );
   };
 
   const renderTab = (tab: DockTab) => {
@@ -288,10 +334,12 @@ function topLeftPanelKey(): string | null {
     // whatever panel sits at the left dock's top grows to clear the lights
     if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
     const underLights = tab.panel === topLeftPanelKey();
+    const w = (panelWidths()[tab.panel] ?? 240) - 8;
     return (
       <View
         style={{
-          height: underLights ? 30 : 12, width: 4000,
+          height: underLights ? 30 : 12,
+          width: Math.max(80, w),
           marginLeft: 4, marginTop: 4,
           borderTopLeftRadius: 10, borderTopRightRadius: 10,
           backgroundColor: "#ffffff",
