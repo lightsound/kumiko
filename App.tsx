@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -522,12 +522,8 @@ function topLeftPanelKey(): string | null {
         <View
           class="absolute px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90"
           style={{
-            left: (listDrag()?.ox ?? 0) + 10,
-            top: (listDrag()?.oy ?? 0) - 10,
-            transform: [
-              { translateX: dragPanValues.x ?? 0 },
-              { translateY: dragPanValues.y ?? 0 },
-            ],
+            left: (listDrag()?.x ?? 0) + 10,
+            top: (listDrag()?.y ?? 0) - 10,
           }}
         >
           <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
