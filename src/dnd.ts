@@ -280,7 +280,6 @@ async function startListDrag(tabId: string, g: any) {
   favoritesRect = await measureFavorites();
   await measureFavItems();
   const t = tabs()[tabId];
-  moveListDragLogged = false;
   dragPos.set({ x: g.moveX, y: g.moveY });
   listDrag.set({
     tabId,
@@ -291,7 +290,6 @@ async function startListDrag(tabId: string, g: any) {
 }
 
 function moveListDrag(tabId: string, g: any) {
-  if (!moveListDragLogged) { moveListDragLogged = true; console.log("DRAG first move, metrics", dragRowMetrics.length, "span", JSON.stringify(dragRowsSpan)); }
   const cur = listDrag();
   if (!cur) return;
   const x = g.moveX;
@@ -307,20 +305,17 @@ function moveListDrag(tabId: string, g: any) {
 
 function endListDrag(tabId: string, g: any) {
   const d = listDrag();
-  console.log("DROP endListDrag", tabId, "x", g.moveX, "y", g.moveY, "hasState", !!d, "metrics", dragRowMetrics.length, "span", JSON.stringify(dragRowsSpan));
   if (d) {
     const x = dragPos().x;
     const y = dragPos().y;
     const favReorder = hitTestFavReorder(x, y, tabId);
     const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
-    console.log("DROP target", JSON.stringify(target));
     if (target) {
       if (target.kind === "favorite") convertToFavorite(tabId);
       else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else {
       const reorder = favReorder ?? hitTestReorder(x, y, tabId);
-      console.log("DROP reorder", JSON.stringify(reorder));
       if (reorder) {
         if (reorder.section === "favorite") {
           if (tabs()[tabId]?.kind === "favorite") reorderFavorites([tabId], reorder.index);
@@ -340,7 +335,6 @@ function endListDrag(tabId: string, g: any) {
   listDrag.set(null);
 }
 
-let moveListDragLogged = false;
 // the row the finger started on, reported by each row's touchstart — read by
 // the container's responder when the gesture actually moves
 export const dragTouchRow: { current: string | null } = { current: null };
@@ -377,9 +371,14 @@ export function previewOrder(rows: any[], section: string): any[] {
   const d = listDrag();
   if (!d?.reorder || d.reorder.section !== section) return rows;
   const movers = dragMovers(d);
-  if (![...movers].some((id) => rows.some((r) => r.id === id))) return rows;
+  const inside = [...movers].some((id) => rows.some((r) => r.id === id));
   const stationary = rows.filter((r) => !movers.has(r.id));
   const moving = rows.filter((r) => movers.has(r.id));
   const idx = Math.max(0, Math.min(stationary.length, d.reorder.index));
+  if (!inside) {
+    // an outsider pointing into this section: the phantom slot previews where
+    // it would land, pushing the stationary rows aside
+    return [...stationary.slice(0, idx), { id: "__phantom__", __phantom: true }, ...stationary.slice(idx)];
+  }
   return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];
 }

@@ -1,5 +1,5 @@
 // kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
-import { mount, signal, effect, View, Text, keymap } from "nsh";
+import { mount, signal, effect, View, Text, Image, keymap } from "nsh";
 import { DockArea, type DockAreaLayout, type DockTab, type DockDropIndicator } from "nsh/base";
 import { Window, Menu } from "nsh/desktop";
 import {
@@ -224,7 +224,6 @@ function topLeftPanelKey(): string | null {
           } catch {}
         }
         if (changed) {
-          console.log("GEO widths", JSON.stringify(next));
           panelWidths.set(next);
         }
         await new Promise((r) => setTimeout(r, 300));
@@ -269,6 +268,32 @@ function topLeftPanelKey(): string | null {
     );
   };
 
+
+// the drag follower's icon: the page's favicon, its host's /favicon.ico
+// convention, or a letter — mirroring the favorites grid, minus the title
+function DragIcon(props: { tabId: string }) {
+  const t = () => tabsSignal()[props.tabId];
+  const src = () => {
+    const x = t();
+    if (!x) return "";
+    if (x.favicon) return x.favicon;
+    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
+  };
+  const letter = () => {
+    const x = t();
+    if (!x) return "?";
+    try { return new URL(x.url).hostname.replace(/^www\./, "").charAt(0).toUpperCase() || "?"; } catch { return "?"; }
+  };
+  if (!src()) {
+    return (
+      <View class="items-center justify-center bg-muted" style={{ width: 20, height: 20, borderRadius: 4 }}>
+        <Text class="text-xs text-muted-foreground">{letter()}</Text>
+      </View>
+    );
+  }
+  return <Image src={src()} style={{ width: 20, height: 20, borderRadius: 4 }} />;
+}
+
   const renderTab = (tab: DockTab) => {
     const key = tab.panel;
     const tid = tabIdOf(key);
@@ -288,7 +313,7 @@ function topLeftPanelKey(): string | null {
             height: 4,
             width: Math.max(24, (panelWidths()[key] ?? 240) - 8),
             marginLeft: 4, marginTop: 4,
-            borderTopLeftRadius: 10, borderTopRightRadius: 10,
+            borderTopLeftRadius: 2, borderTopRightRadius: 2,
             backgroundColor: "#ffffff",
           }}
         />
@@ -442,6 +467,17 @@ function topLeftPanelKey(): string | null {
             </View>
           </View>
         </If>
+        <View
+          class="absolute items-center justify-center rounded-md bg-popover border border-border"
+          style={{
+            left: dragPos().x + 12,
+            top: dragPos().y - 24,
+            width: 28, height: 28,
+            pointerEvents: "none",
+          }}
+        >
+          <DragIcon tabId={listDrag()?.tabId ?? ""} />
+        </View>
       </View>
     </If>
     </View>

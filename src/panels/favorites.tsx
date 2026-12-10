@@ -62,7 +62,9 @@ export function FavoritesPanel() {
       <Scroll class="max-h-40">
         <View class="flex-row flex-wrap gap-1 px-3 pb-3 pt-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridResponder.panHandlers}>
           {favs().map((t, i) => (
-            <FavItem tabId={t.id} index={i} />
+            t.__phantom
+              ? <View style={{ width: 36, height: 28, borderRadius: 6, backgroundColor: "rgba(0,0,0,0.08)" }} />
+              : <FavItem tabId={t.id} index={i} />
           ))}
         </View>
       </Scroll>
