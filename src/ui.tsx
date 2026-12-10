@@ -19,6 +19,7 @@ export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: 
 // each viewport registers its finder so shortcuts can drive it from outside
 export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
 let unbindFindKeys: (() => void) | null = null;
+let findScanTimer: any = null;
 
 // ---------------- vertical-list drag & drop onto viewports ----------------
 
@@ -410,7 +411,7 @@ function normalizeUrl(input: string): string {
 const FIND_BOOTSTRAP = `
 (function(){
   if (!window.__kumikoFind) {
-    var ranges = [], idx = 0;
+    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0;
     function ensureStyle() {
       if (document.getElementById('kumiko-find-style')) return;
       var st = document.createElement('style');
@@ -427,7 +428,7 @@ const FIND_BOOTSTRAP = `
       // fill the holes back in
       var dw = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
       var dh = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-      var sx = window.scrollX || 0, sy = window.scrollY || 0;
+      var sx = cacheSx, sy = cacheSy;
       var NS = 'http://www.w3.org/2000/svg';
       var svg = document.createElementNS(NS, 'svg');
       svg.id = 'kumiko-find-mask';
@@ -443,8 +444,8 @@ const FIND_BOOTSTRAP = `
       full.setAttribute('fill', '#fff');
       mask.appendChild(full);
       var holes = 0;
-      for (var i = 0; i < ranges.length && holes < 200; i++) {
-        var rects = ranges[i].getClientRects();
+      for (var i = 0; i < rectCache.length && holes < 200; i++) {
+        var rects = rectCache[i];
         for (var j = 0; j < rects.length && holes < 200; j++) {
           var rc = rects[j];
           if (rc.width < 1 || rc.height < 1) continue;
@@ -468,9 +469,11 @@ const FIND_BOOTSTRAP = `
       dim.setAttribute('mask', 'url(#kumiko-find-holes)');
       svg.appendChild(dim);
       // ordinal badges over the holes, painted after the dim so they sit on
-      // top: the current match is orange, the rest a quiet dark grey
-      for (var bi = 0; bi < ranges.length && bi < 200; bi++) {
-        var br = ranges[bi].getClientRects();
+      // top: the current match is orange, the rest a quiet dark grey. the
+      // rects come from the scan-time cache: re-reading them here forced a
+      // layout pass per badge on every step
+      for (var bi = 0; bi < rectCache.length && bi < 200; bi++) {
+        var br = rectCache[bi];
         if (!br.length || br[0].width < 1) continue;
         var cur = bi === idx;
         var label = String(bi + 1);
@@ -566,6 +569,15 @@ const FIND_BOOTSTRAP = `
             pos += q.length;
           }
         }
+        // freeze every match's geometry once: the stepping repaints read this
+        // instead of forcing layout with live getClientRects calls
+        rectCache = [];
+        cacheSx = window.scrollX || 0; cacheSy = window.scrollY || 0;
+        for (var ci = 0; ci < ranges.length; ci++) {
+          var crs = ranges[ci].getClientRects(), arr = [];
+          for (var cj = 0; cj < crs.length; cj++) arr.push(crs[cj]);
+          rectCache.push(arr);
+        }
         if (ranges.length) { setCurrent(0); showMask(); } else { paint(); clearMask(); }
         report();
       },
@@ -581,7 +593,7 @@ const FIND_BOOTSTRAP = `
             CSS.highlights.delete('kumiko-find-current');
           }
         } catch (e) {}
-        ranges = []; idx = 0;
+        ranges = []; idx = 0; rectCache = [];
         clearMask();
       }
     };
@@ -683,6 +695,12 @@ export function ViewportPanel(props: { tabId: string }) {
   let wasOpen = false;
   effect(() => {
     const open = findBar().open && findBar().tabId === tabId;
+    if (!wasOpen && open) {
+      findQuery.set("");
+      findCount.set(0);
+      findPos.set(0);
+      clearFind();
+    }
     if (wasOpen && !open) clearFind();
     wasOpen = open;
   });
@@ -697,6 +715,7 @@ export function ViewportPanel(props: { tabId: string }) {
         else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
       }}
       class="flex-1 flex-col bg-background relative"
+      style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}
     >
       {/* per-viewport address bar */}
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
@@ -771,7 +790,8 @@ export function ViewportPanel(props: { tabId: string }) {
               submitBehavior="submit"
               onChange={(e) => {
                 findQuery.set(e.value);
-                doFind();
+                if (findScanTimer) clearTimeout(findScanTimer);
+                findScanTimer = setTimeout(doFind, 150);
               }}
               onSubmit={() => (findPos() === 0 ? doFind() : stepFind(1))}
               onKeyPress={(e) => {
@@ -818,8 +838,8 @@ export function ViewportPanel(props: { tabId: string }) {
           <IconBtn label="✕" onPress={() => { clearFind(); findBar.set({ tabId: null, open: false }); }} />
         </View>
       )}
-      {/* web content — islands experiment: does the native webview clip to rounded corners? */}
-      <View class="flex-1" style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}>
+      {/* web content */}
+      <View class="flex-1">
         <WebView
           ref={(r) => {
             web = r;
