@@ -255,6 +255,15 @@ function hitTestFavReorder(x: number, y: number, tabId: string): { section: stri
     if (dy < -10) index++;
     else if (Math.abs(dy) <= 10 && m.midX < x) index++;
   }
+  // dropping back home changes nothing, so no line there: home is the count of
+  // items before the dragged one's current position (itself excluded)
+  const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
+  let home = 0;
+  for (const row of rows) {
+    if (row.id === tabId) break;
+    home++;
+  }
+  if (index === home) return null;
   return { section: "favorite", index };
 }
 
@@ -326,9 +335,12 @@ function endListDrag(tabId: string, e: any) {
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else if (!e.cancelled) {
       const reorder = hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
+      console.log("FAVDROP", tabId, "xy", Math.round(x), Math.round(y), "reorder", JSON.stringify(reorder), "favMetrics", favMetrics.length, "cancelled", e.cancelled);
       if (reorder) {
         if (reorder.section === "favorite") {
+          console.log("FAVDROP applying reorderFavorites", reorder.index);
           reorderFavorites([tabId], reorder.index);
+          console.log("FAVDROP orders now", JSON.stringify(Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order).map((x) => x.id.slice(0, 6) + "=" + x.order)));
         } else if (tabs()[tabId]?.kind === "favorite") {
           convertToNormal(tabId, reorder.index);
         } else {
