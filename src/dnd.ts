@@ -1,0 +1,357 @@
+// the drag & drop engine: PanResponder-driven row drags, viewport/favorites
+// hit-testing, and the shifting-placeholder reorder model. rows never move with
+// the pointer — the list renders in its would-be order and the overlay carries
+// the dragged row, so nothing can ghost.
+import { signal, PanResponder } from "nsh";
+import {
+  tabs, activeSpaceId, layout, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
+  moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites,
+} from "./store";
+import { selectedTabIds } from "./uistate";
+
+// viewport root refs by tab id (measured for drop hit-testing)
+export const viewportRootRefs = new Map<string, any>();
+// bottom-right probe refs by tab id: measure() positions are valid but sizes come out NaN,
+// so a viewport's size is (probe position - root position)
+export const viewportProbeRefs = new Map<string, any>();
+// favorites panel root + probe: dropping a row on it favorites the tab
+export const favoritesRootRef: { current: any } = { current: null };
+export const favoritesProbeRef: { current: any } = { current: null };
+export const favoritesIslandRoot = favoritesRootRef;
+export const favoritesIslandProbe = favoritesProbeRef;
+
+export interface DragRect { x: number; y: number; w: number; h: number }
+export interface DragTargetInfo {
+  groupId: number;
+  kind: "join" | "left" | "right" | "top" | "bottom" | "favorite";
+  rect: DragRect; // the highlight rect, in page coordinates
+}
+export const listDrag = signal<{
+  tabId: string;
+  title: string;
+  ox: number;
+  oy: number;
+  x: number;
+  y: number;
+  target: DragTargetInfo | null;
+  reorder: { section: string; index: number } | null;
+} | null>(null);
+
+// rows register their refs so a drag can measure where every row sits
+export const rowRefs = new Map<string, any>();
+export const favRefs = new Map<string, any>();
+
+// the rows a drag would move: the dragged row's whole selection when it is
+// selected, constrained to its own section, else the row alone
+export function dragMovers(d: { tabId: string }): Set<string> {
+  const t = tabs()[d.tabId];
+  if (!t) return new Set([d.tabId]);
+  const sel = selectedTabIds();
+  if (sel.has(d.tabId) && sel.size > 1) {
+    const out = new Set<string>();
+    for (const x of Object.values(tabs())) {
+      if (sel.has(x.id) && x.kind === t.kind && x.spaceId === t.spaceId) out.add(x.id);
+    }
+    return out;
+  }
+  return new Set([d.tabId]);
+}
+
+// measured row positions of the dragged row's section, captured at drag start
+let dragRowMetrics: { id: string; top: number; mid: number }[] = [];
+let dragRowsSpan = { top: 0, bottom: 0 };
+let dragMinViewportX = Infinity;
+
+async function measureRows(tabId: string) {
+  const t = tabs()[tabId];
+  if (!t) return;
+  const kind = t.kind;
+  const targetKind = kind === "favorite" ? "normal" : kind;
+  const rows = Object.values(tabs())
+    .filter((x) => x.kind === targetKind && x.spaceId === activeSpaceId())
+    .sort((a, b) => a.order - b.order);
+  const ms = await Promise.all(
+    rows.map((r) => {
+      const ref = rowRefs.get(r.id);
+      if (!ref) return Promise.resolve(null);
+      try { return ref.measure(); } catch { return Promise.resolve(null); }
+    })
+  );
+  const tops: { id: string; top: number }[] = [];
+  rows.forEach((r, i) => {
+    const m = ms[i];
+    if (m && m.pagePosition && isFinite(m.pagePosition.y)) tops.push({ id: r.id, top: m.pagePosition.y });
+  });
+  // row pitch from the first positive gap (rows are uniform), 30 as fallback
+  let pitch = 30;
+  for (let i = 1; i < tops.length; i++) {
+    const d = tops[i].top - tops[i - 1].top;
+    if (d > 8) { pitch = d; break; }
+  }
+  dragRowMetrics = tops.map((r) => ({ ...r, mid: r.top + pitch / 2 }));
+  dragRowsSpan = {
+    top: tops.length ? tops[0].top - 8 : 0,
+    bottom: tops.length ? tops[tops.length - 1].top + pitch + 8 : 0,
+  };
+}
+
+// insertion index over the stationary rows of the section, pure arithmetic:
+// rows are uniform height and the list's origin never moves during a drag, so
+// the index is a function of the pointer alone — valid even while the preview
+// reorders the rows live. null when the pointer is outside the list's territory
+function hitTestReorder(x: number, y: number, tabId: string): { section: string; index: number } | null {
+  if (!dragRowMetrics.length) return null;
+  if (isFinite(dragMinViewportX) && x >= dragMinViewportX - 2) return null;
+  if (y < dragRowsSpan.top || y > dragRowsSpan.bottom) return null;
+  const t = tabs()[tabId];
+  if (!t) return null;
+  const movers = dragMovers({ tabId });
+  const top0 = Math.min(...dragRowMetrics.map((r) => r.top));
+  const pitch = dragRowMetrics.length > 1 ? dragRowMetrics[1].mid - dragRowMetrics[0].mid : 30;
+  const stationaryCount = dragRowMetrics.filter((r) => !movers.has(r.id)).length;
+  const index = Math.max(0, Math.min(stationaryCount, Math.floor((y - top0) / pitch + 0.5)));
+  // dropping back home changes nothing, so the preview stays out of it:
+  // home is where the stationary rows before the first mover already sit
+  if (t.kind !== "favorite") {
+    let home = 0;
+    for (const r of dragRowMetrics) {
+      if (movers.has(r.id)) break;
+      home++;
+    }
+    if (index === home) return null;
+    return { section: t.kind, index };
+  }
+  return { section: "normal", index };
+}
+
+let viewportRects = new Map<number, DragRect>();
+
+async function measureViewports() {
+  const out = new Map<number, DragRect>();
+  const l = layout();
+  if (!l) return out;
+  for (const g of allGroupsInCenter(l)) {
+    const keys = (g.panels ?? []) as string[];
+    const active = keys[Math.min(g.activeIndex ?? 0, keys.length - 1)];
+    const tid = active ? tabIdOf(active) : null;
+    const ref = tid ? viewportRootRefs.get(tid) : null;
+    if (!ref || !tid) continue;
+    try {
+      const probe = viewportProbeRefs.get(tid);
+      if (!probe) continue;
+      const [m, p] = await Promise.all([ref.measure(), probe.measure()]);
+      if (m && p) {
+        const w = p.pagePosition.x - m.pagePosition.x;
+        const h = p.pagePosition.y - m.pagePosition.y;
+        if (w > 4 && h > 4) {
+          out.set(g.id, { x: m.pagePosition.x, y: m.pagePosition.y, w, h });
+        }
+      }
+    } catch (err) {
+      }
+  }
+  return out;
+}
+
+function hitTestViewport(x: number, y: number, tabId: string): DragTargetInfo | null {
+  const key = panelKey(tabId);
+  for (const [groupId, r] of viewportRects) {
+    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue;
+    // dropping onto the tab's own group: meaningless when it is the only panel there
+    const l = layout();
+    if (l) {
+      const grp = findGroupOfPanel(centerOf(l), key);
+      if (grp && grp.id === groupId && (grp.panels ?? []).length <= 1) return null;
+    }
+    const fx = (x - r.x) / r.w;
+    const fy = (y - r.y) / r.h;
+    // same zones as the dock area: outer 35% horizontally, then vertically; the middle joins
+    let kind: DragTargetInfo["kind"] = "join";
+    if (fx < 0.35) kind = "left";
+    else if (fx > 0.65) kind = "right";
+    else if (fy < 0.35) kind = "top";
+    else if (fy > 0.65) kind = "bottom";
+    let rect: DragRect;
+    if (kind === "left") rect = { x: r.x, y: r.y, w: r.w / 2, h: r.h };
+    else if (kind === "right") rect = { x: r.x + r.w / 2, y: r.y, w: r.w / 2, h: r.h };
+    else if (kind === "top") rect = { x: r.x, y: r.y, w: r.w, h: r.h / 2 };
+    else if (kind === "bottom") rect = { x: r.x, y: r.y + r.h / 2, w: r.w, h: r.h / 2 };
+    else rect = { ...r };
+    return { groupId, kind, rect };
+  }
+  return null;
+}
+
+async function measureFavorites(): Promise<DragRect | null> {
+  const root = favoritesRootRef.current;
+  const probe = favoritesProbeRef.current;
+  if (!root || !probe) return null;
+  try {
+    const [m, p] = await Promise.all([root.measure(), probe.measure()]);
+    if (!m || !p) return null;
+    const w = p.pagePosition.x - m.pagePosition.x;
+    const h = p.pagePosition.y - m.pagePosition.y;
+    if (w > 4 && h > 4) return { x: m.pagePosition.x, y: m.pagePosition.y, w, h };
+  } catch {}
+  return null;
+}
+
+let favoritesRect: DragRect | null = null;
+
+function hitTestFavorites(x: number, y: number, tabId: string): DragTargetInfo | null {
+  if (!favoritesRect) return null;
+  const r = favoritesRect;
+  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
+  if (tabs()[tabId]?.kind !== "normal") return null;
+  return { groupId: -1, kind: "favorite", rect: { ...r } };
+}
+
+let favMetrics: { id: string; x: number; y: number; midX: number; midY: number }[] = [];
+
+async function measureFavItems() {
+  const favs = Object.values(tabs())
+    .filter((x) => x.kind === "favorite")
+    .sort((a, b) => a.order - b.order);
+  const ms = await Promise.all(
+    favs.map((f) => {
+      const ref = favRefs.get(f.id);
+      if (!ref) return Promise.resolve(null);
+      try { return ref.measure(); } catch { return Promise.resolve(null); }
+    })
+  );
+  const pts: { id: string; x: number; y: number }[] = [];
+  favs.forEach((f, i) => {
+    const m = ms[i];
+    if (m && m.pagePosition && isFinite(m.pagePosition.x)) pts.push({ id: f.id, x: m.pagePosition.x, y: m.pagePosition.y });
+  });
+  favMetrics = pts.map((p) => ({ ...p, midX: p.x + 18, midY: p.y + 14 }));
+  // grid geometry for the arithmetic hit-test: origin, pitches and column
+  // count are invariant during a drag, so they are captured once here
+  if (pts.length) {
+    const left = Math.min(...pts.map((p) => p.x));
+    const top = Math.min(...pts.map((p) => p.y));
+    const xs = [...new Set(pts.map((p) => Math.round(p.x)))].sort((a, b) => a - b);
+    const ys = [...new Set(pts.map((p) => Math.round(p.y)))].sort((a, b) => a - b);
+    let colPitch = 40;
+    for (let i = 1; i < xs.length; i++) colPitch = Math.min(colPitch, xs[i] - xs[i - 1]);
+    let rowPitch = 32;
+    for (let i = 1; i < ys.length; i++) rowPitch = Math.min(rowPitch, ys[i] - ys[i - 1]);
+    const firstRowY = Math.round(pts[0].y);
+    const cols = Math.max(1, pts.filter((p) => Math.round(p.y) === firstRowY).length);
+    favGeo = { left, top, colPitch, rowPitch, cols };
+  }
+}
+
+let favGeo = { left: 0, top: 0, colPitch: 40, rowPitch: 32, cols: 1 };
+
+// insertion index in the wrap grid, pure arithmetic: the grid origin, pitches
+// and column count were captured at drag start and never change mid-drag, so
+// the pointer maps straight to a cell — valid while the preview reorders live
+function hitTestFavReorder(x: number, y: number, tabId: string): { section: string; index: number } | null {
+  if (!favoritesRect || !favMetrics.length) return null;
+  const r = favoritesRect;
+  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
+  if (tabs()[tabId]?.kind !== "favorite") return null;
+  const stationaryCount = favMetrics.filter((m) => m.id !== tabId).length;
+  const row = Math.max(0, Math.floor((y - favGeo.top) / favGeo.rowPitch + 0.5));
+  const col = Math.max(0, Math.min(favGeo.cols, Math.floor((x - favGeo.left) / favGeo.colPitch + 0.5)));
+  const index = Math.max(0, Math.min(stationaryCount, row * favGeo.cols + col));
+  // dropping back home changes nothing, so the preview stays out of it
+  const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
+  let home = 0;
+  for (const row2 of rows) {
+    if (row2.id === tabId) break;
+    home++;
+  }
+  if (index === home) return null;
+  return { section: "favorite", index };
+}
+
+// the drag engine: PanResponder events drive every update — no polling, no pan
+// values, no visual translation of the row itself. the row views never move
+// with the pointer; the preview reordering and the floating overlay do all the
+// visual work, which is why nothing can ghost or be left behind
+async function startListDrag(tabId: string, g: any) {
+  viewportRects = await measureViewports();
+  dragMinViewportX = Infinity;
+  for (const r of viewportRects.values()) dragMinViewportX = Math.min(dragMinViewportX, r.x);
+  await measureRows(tabId);
+  favoritesRect = await measureFavorites();
+  await measureFavItems();
+  const t = tabs()[tabId];
+  listDrag.set({
+    tabId,
+    title: t ? t.title || t.url || "New tab" : "?",
+    ox: g.x0,
+    oy: g.y0,
+    x: g.moveX,
+    y: g.moveY,
+    target: null,
+    reorder: null,
+  });
+}
+
+function moveListDrag(tabId: string, g: any) {
+  const cur = listDrag();
+  if (!cur) return;
+  const x = g.moveX;
+  const y = g.moveY;
+  const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
+  const reorder = target ? null : hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
+  listDrag.set({ ...cur, x, y, target, reorder });
+}
+
+function endListDrag(tabId: string, g: any) {
+  const d = listDrag();
+  if (d) {
+    const x = g.moveX;
+    const y = g.moveY;
+    const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
+    if (target) {
+      if (target.kind === "favorite") convertToFavorite(tabId);
+      else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
+      else moveTabToSplit(tabId, target.groupId, target.kind);
+    } else {
+      const reorder = hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
+      if (reorder) {
+        if (reorder.section === "favorite") {
+          reorderFavorites([tabId], reorder.index);
+        } else if (tabs()[tabId]?.kind === "favorite") {
+          convertToNormal(tabId, reorder.index);
+        } else {
+          const movers = dragMovers({ tabId });
+          reorderRowsWithinSection(
+            Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
+            reorder.index
+          );
+        }
+      }
+    }
+  }
+  listDrag.set(null);
+}
+
+// a row's pan responder: claims the gesture once the touch moves a few points
+// (plain clicks never trigger it), then streams positions into the drag engine
+export function rowPanResponder(tabId: string) {
+  return PanResponder.create({
+    onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
+    onPanResponderGrant: (_e, g) => { void startListDrag(tabId, g); },
+    onPanResponderMove: (_e, g) => moveListDrag(tabId, g),
+    onPanResponderRelease: (_e, g) => endListDrag(tabId, g),
+    onPanResponderTerminate: () => listDrag.set(null),
+  });
+}
+// rows in their would-be order while a drag hovers a reorder: the movers leave
+// their spots and reinsert at the insertion index, so every row physically
+// shifts around the gap — the placeholder is the rows themselves
+export function previewOrder(rows: any[], section: string): any[] {
+  const d = listDrag();
+  if (!d?.reorder || d.reorder.section !== section) return rows;
+  const movers = dragMovers(d);
+  if (![...movers].some((id) => rows.some((r) => r.id === id))) return rows;
+  const stationary = rows.filter((r) => !movers.has(r.id));
+  const moving = rows.filter((r) => movers.has(r.id));
+  const idx = Math.max(0, Math.min(stationary.length, d.reorder.index));
+  return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];
+}
