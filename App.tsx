@@ -144,6 +144,17 @@ function App() {
           { role: "copy" },
           { role: "paste" },
           { role: "selectAll" },
+          { type: "separator" },
+          {
+            label: "Find…",
+            shortcut: "mod+f",
+            disabled: !focusedTabKey(),
+            onSelect: () => {
+              const key = focusedTabKey();
+              const id = key ? tabIdOf(key) : null;
+              if (id) findBar.set({ tabId: id, open: true });
+            },
+          },
         ],
       },
       {
@@ -348,7 +359,8 @@ function App() {
                   {listDrag()?.target?.kind === "left" ? "◀" :
                    listDrag()?.target?.kind === "right" ? "▶" :
                    listDrag()?.target?.kind === "top" ? "▲" :
-                   listDrag()?.target?.kind === "bottom" ? "▼" : "⊕"}
+                   listDrag()?.target?.kind === "bottom" ? "▼" :
+                   listDrag()?.target?.kind === "favorite" ? "★" : "⊕"}
                 </Text>
               </View>
             </View>

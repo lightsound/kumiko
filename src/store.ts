@@ -698,6 +698,24 @@ export function createSpace(name: string, icon: string) {
 
 // ---------- favorites ----------
 
+// turn a live tab into a favorite: it leaves its viewport and goes to sleep
+// in the favorites panel. a favorite of the same url already existing swallows it.
+export function convertToFavorite(id: string) {
+  const t = tabs()[id];
+  if (!t || t.kind !== "normal") return;
+  const dup = Object.values(tabs()).find((x) => x.kind === "favorite" && x.url === t.url);
+  const l = layout();
+  if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  if (dup) {
+    const m = { ...tabs() };
+    delete m[id];
+    tabs.set(m);
+  } else {
+    updateTab(id, { kind: "favorite", sleeping: true } as any);
+  }
+  scheduleSave();
+}
+
 export function addFavorite(url: string, title: string) {
   // dedupe by url
   for (const t of Object.values(tabs())) {

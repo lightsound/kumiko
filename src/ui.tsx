@@ -4,7 +4,7 @@ import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
-  activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId,
+  activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId, convertToFavorite,
   splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup, reorderRowsWithinSection,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
 } from "./store";
@@ -24,11 +24,14 @@ export const viewportRootRefs = new Map<string, any>();
 // bottom-right probe refs by tab id: measure() positions are valid but sizes come out NaN,
 // so a viewport's size is (probe position - root position)
 export const viewportProbeRefs = new Map<string, any>();
+// favorites panel root + probe: dropping a row on it favorites the tab
+export const favoritesRootRef: { current: any } = { current: null };
+export const favoritesProbeRef: { current: any } = { current: null };
 
 export interface DragRect { x: number; y: number; w: number; h: number }
 export interface DragTargetInfo {
   groupId: number;
-  kind: "join" | "left" | "right" | "top" | "bottom";
+  kind: "join" | "left" | "right" | "top" | "bottom" | "favorite";
   rect: DragRect; // the highlight rect, in page coordinates
 }
 export const listDrag = signal<{
@@ -178,6 +181,30 @@ function hitTestViewport(x: number, y: number, tabId: string): DragTargetInfo | 
   return null;
 }
 
+async function measureFavorites(): Promise<DragRect | null> {
+  const root = favoritesRootRef.current;
+  const probe = favoritesProbeRef.current;
+  if (!root || !probe) return null;
+  try {
+    const [m, p] = await Promise.all([root.measure(), probe.measure()]);
+    if (!m || !p) return null;
+    const w = p.pagePosition.x - m.pagePosition.x;
+    const h = p.pagePosition.y - m.pagePosition.y;
+    if (w > 4 && h > 4) return { x: m.pagePosition.x, y: m.pagePosition.y, w, h };
+  } catch {}
+  return null;
+}
+
+let favoritesRect: DragRect | null = null;
+
+function hitTestFavorites(x: number, y: number, tabId: string): DragTargetInfo | null {
+  if (!favoritesRect) return null;
+  const r = favoritesRect;
+  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
+  if (tabs()[tabId]?.kind !== "normal") return null;
+  return { groupId: -1, kind: "favorite", rect: { ...r } };
+}
+
 function stopDragPolling() {
   if (dragTimer) {
     clearInterval(dragTimer);
@@ -198,6 +225,7 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
   dragMinViewportX = Infinity;
   for (const r of viewportRects.values()) dragMinViewportX = Math.min(dragMinViewportX, r.x);
   await measureRows(tabId);
+  favoritesRect = await measureFavorites();
   const t = tabs()[tabId];
   listDrag.set({
     tabId,
@@ -224,7 +252,7 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
     } catch {}
     const x = d.ox + vx;
     const y = d.oy + vy;
-    const target = hitTestViewport(x, y, tabId);
+    const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
     const reorder = target ? null : hitTestReorder(x, y, tabId);
     const cur = listDrag();
     if (cur) listDrag.set({ ...cur, x, y, target, reorder });
@@ -237,9 +265,10 @@ function endListDrag(tabId: string, e: any) {
   if (d) {
     const x = e.origin.x + e.translation.x;
     const y = e.origin.y + e.translation.y;
-    const target = hitTestViewport(x, y, tabId);
+    const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
     if (target && !e.cancelled) {
-      if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
+      if (target.kind === "favorite") convertToFavorite(tabId);
+      else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else if (!e.cancelled) {
       const reorder = hitTestReorder(x, y, tabId);
@@ -411,11 +440,6 @@ export function ViewportPanel(props: { tabId: string }) {
             onSubmit={(e) => submit(e.text)}
           />
         </View>
-        <IconBtn label="☆" onPress={() => {
-          const tt = tab();
-          if (tt?.url) addFavorite(tt.url, tt.title || tt.url);
-        }} />
-        <IconBtn label="🔍" onPress={() => findBar.set({ tabId, open: !findOpen() })} />
         {(() => { const l = layout(); return l && allGroupsInCenter(l).length > 1; })() && (
           <IconBtn label="⧉" onPress={() => {
             const l = layout();
@@ -756,7 +780,11 @@ export function FavoritesPanel() {
     return "🟢";
   };
   return (
-    <View class="flex-col bg-background">
+    <View
+      class="flex-col bg-background"
+      style={{ position: "relative" }}
+      ref={(r) => { favoritesRootRef.current = r; }}
+    >
       <Scroll class="max-h-40">
         <View class="flex-row flex-wrap gap-1 p-2">
           {favs().map((t) => (
@@ -767,6 +795,11 @@ export function FavoritesPanel() {
           ))}
         </View>
       </Scroll>
+      <View
+        ref={(r) => { favoritesProbeRef.current = r; }}
+        class="absolute"
+        style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+      />
     </View>
   );
 }
