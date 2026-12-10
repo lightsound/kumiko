@@ -368,13 +368,11 @@ function topLeftPanelKey(): string | null {
     // own top padding, but the dock's panel drag starts from it. the strip of
     // whatever panel sits at the left dock's top grows to clear the lights
     if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
-    const underLights = tab.panel === topLeftPanelKey();
-    const w = (panelWidths()[tab.panel] ?? 240) - 8;
     return (
       <View
         style={{
-          height: underLights ? 30 : 12,
-          width: Math.max(80, w),
+          height: tab.panel === topLeftPanelKey() ? 30 : 12,
+          width: Math.max(80, (panelWidths()[tab.panel] ?? 240) - 8),
           marginLeft: 4, marginTop: 4,
           borderTopLeftRadius: 10, borderTopRightRadius: 10,
           backgroundColor: "#ffffff",
