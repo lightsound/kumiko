@@ -225,7 +225,7 @@ function topLeftPanelKey(): string | null {
         <If when={focused()}>
           <View
             style={{
-              position: "absolute", top: 4, left: 4, right: 4, bottom: 4,
+              position: "absolute", top: -16, left: 4, right: 4, bottom: 4,
               borderRadius: 10, borderWidth: 2, borderColor: "#3b82f6",
               pointerEvents: "none",
             }}

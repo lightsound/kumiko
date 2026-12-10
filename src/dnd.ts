@@ -378,9 +378,10 @@ export function previewOrder(rows: any[], section: string): any[] {
   const moving = rows.filter((r) => movers.has(r.id));
   const idx = Math.max(0, Math.min(stationary.length, d.reorder.index));
   if (!inside) {
-    // an outsider pointing into this section: the phantom slot previews where
-    // it would land, pushing the stationary rows aside
-    return [...stationary.slice(0, idx), { id: "__phantom__", __phantom: true }, ...stationary.slice(idx)];
+    // outsiders pointing into this section: one phantom slot per mover
+    // previews where they would land, pushing the stationary rows aside
+    const phantoms = [...movers].map((id) => ({ id: `__phantom_${id}`, __phantom: true }));
+    return [...stationary.slice(0, idx), ...phantoms, ...stationary.slice(idx)];
   }
   return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];
 }

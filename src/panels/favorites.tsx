@@ -43,7 +43,7 @@ function FavItem(props: { tabId: string; index: number }) {
       onTouchStart={() => { dragTouchRow.current = props.tabId; }}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ width: 64, height: 56 }} accessibilityLabel={tt()?.title || tt()?.url || ""}>
+      <Button onPress={() => activateTab(props.tabId)} class="flex-1 flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ minWidth: 56, height: 56 }} accessibilityLabel={tt()?.title || tt()?.url || ""}>
         <View style={{ transform: [{ scale: 1.4 }] }}>
           <FavIcon tab={tt()} />
         </View>
@@ -61,11 +61,11 @@ export function FavoritesPanel() {
       style={{ position: "relative", overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
-      <Scroll class="max-h-40">
+      <Scroll class="flex-1">
         <View class="flex-row flex-wrap gap-2 px-3 pb-3 pt-2" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridResponder.panHandlers}>
           {favs().map((t, i) => (
             t.__phantom
-              ? <View class="items-center justify-center opacity-50 rounded-xl bg-muted" style={{ width: 64, height: 56 }}>
+              ? <View class="flex-1 items-center justify-center opacity-50 rounded-xl bg-muted" style={{ minWidth: 56, height: 56 }}>
                   <FavIcon tab={tabs()[listDrag()?.tabId ?? ""]} />
                 </View>
               : <FavItem tabId={t.id} index={i} />
