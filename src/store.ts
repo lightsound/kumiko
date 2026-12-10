@@ -441,6 +441,51 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
 }
 
 // move a tab into a NEW group split off the target group's side ("left" | "right" | "top" | "bottom").
+// favorites reorder among themselves only; the panel shows them across spaces
+export function reorderFavorites(moverIds: string[], insertIndex: number) {
+  if (!moverIds.length) return;
+  const moverSet = new Set(moverIds);
+  const rowsAll = Object.values(tabs())
+    .filter((t) => t.kind === "favorite")
+    .sort((a, b) => a.order - b.order);
+  const stationary = rowsAll.filter((t) => !moverSet.has(t.id));
+  const movers = rowsAll.filter((t) => moverSet.has(t.id));
+  const idx = Math.max(0, Math.min(insertIndex, stationary.length));
+  const prev = stationary[idx - 1]?.order;
+  const next = stationary[idx]?.order;
+  const STEP = 0.001;
+  movers.forEach((m, i) => {
+    let order: number;
+    if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
+    else if (prev != null) order = prev + STEP * (i + 1);
+    else if (next != null) order = next - STEP * (movers.length - i);
+    else return;
+    if (order !== m.order) updateTab(m.id, { order });
+  });
+  scheduleSave();
+}
+
+// a favorite dragged back into the vertical list becomes a normal tab at that
+// position, awake in the focused viewport
+export function convertToNormal(id: string, insertIndex: number) {
+  const t = tabs()[id];
+  if (!t || t.kind !== "favorite") return;
+  const normalsAll = Object.values(tabs())
+    .filter((x) => x.kind === "normal" && x.spaceId === activeSpaceId())
+    .sort((a, b) => a.order - b.order);
+  const idx = Math.max(0, Math.min(insertIndex, normalsAll.length));
+  const prev = normalsAll[idx - 1]?.order;
+  const next = normalsAll[idx]?.order;
+  let order: number;
+  if (prev != null && next != null) order = (prev + next) / 2;
+  else if (prev != null) order = prev + 0.001;
+  else if (next != null) order = next - 0.001;
+  else order = 1;
+  updateTab(id, { kind: "normal", sleeping: false, spaceId: activeSpaceId(), order, lastActiveAt: Date.now() } as any);
+  openTabInGroup(id, targetGroupId());
+  scheduleSave();
+}
+
 // remove empty tab groups and single-child splits, bottom-up
 function pruneTree(node: any): any {
   if (!node) return null;

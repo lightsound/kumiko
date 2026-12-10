@@ -6,7 +6,7 @@ import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
   activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, convertToFavorite,
   splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup, reorderRowsWithinSection,
-  layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
+  layout, allGroupsInCenter, centerOf, findGroupOfPanel, reorderFavorites, convertToNormal, createTabsBelow, urlsOfClipboardText,
 } from "./store";
 
 // live webview refs by tab id
@@ -49,6 +49,7 @@ export const listDrag = signal<{
 
 // rows register their refs so a drag can measure where every row sits
 const rowRefs = new Map<string, any>();
+const favRefs = new Map<string, any>();
 
 // the rows a drag would move: the dragged row's whole selection when it is
 // selected, constrained to its own section, else the row alone
@@ -75,8 +76,9 @@ async function measureRows(tabId: string) {
   const t = tabs()[tabId];
   if (!t) return;
   const kind = t.kind;
+  const targetKind = kind === "favorite" ? "normal" : kind;
   const rows = Object.values(tabs())
-    .filter((x) => x.kind === kind && x.spaceId === activeSpaceId())
+    .filter((x) => x.kind === targetKind && x.spaceId === activeSpaceId())
     .sort((a, b) => a.order - b.order);
   const ms = await Promise.all(
     rows.map((r) => {
@@ -117,13 +119,16 @@ function hitTestReorder(x: number, y: number, tabId: string): { section: string;
   for (const r of stationary) if (y > r.mid) index++;
   // dropping back home changes nothing, so the line stays hidden there:
   // home is where the stationary rows before the first mover already sit
-  let home = 0;
-  for (const r of dragRowMetrics) {
-    if (movers.has(r.id)) break;
-    home++;
+  if (t.kind !== "favorite") {
+    let home = 0;
+    for (const r of dragRowMetrics) {
+      if (movers.has(r.id)) break;
+      home++;
+    }
+    if (index === home) return null;
+    return { section: t.kind, index };
   }
-  if (index === home) return null;
-  return { section: t.kind, index };
+  return { section: "normal", index };
 }
 
 // derived animated nodes of the drag in progress (raw pan value minus its baseline at drag
@@ -215,6 +220,44 @@ function hitTestFavorites(x: number, y: number, tabId: string): DragTargetInfo |
   return { groupId: -1, kind: "favorite", rect: { ...r } };
 }
 
+let favMetrics: { id: string; x: number; y: number; midX: number; midY: number }[] = [];
+
+async function measureFavItems() {
+  const favs = Object.values(tabs())
+    .filter((x) => x.kind === "favorite")
+    .sort((a, b) => a.order - b.order);
+  const ms = await Promise.all(
+    favs.map((f) => {
+      const ref = favRefs.get(f.id);
+      if (!ref) return Promise.resolve(null);
+      try { return ref.measure(); } catch { return Promise.resolve(null); }
+    })
+  );
+  const pts: { id: string; x: number; y: number }[] = [];
+  favs.forEach((f, i) => {
+    const m = ms[i];
+    if (m && m.pagePosition && isFinite(m.pagePosition.x)) pts.push({ id: f.id, x: m.pagePosition.x, y: m.pagePosition.y });
+  });
+  favMetrics = pts.map((p) => ({ ...p, midX: p.x + 18, midY: p.y + 14 }));
+}
+
+// insertion index in the wrap grid: items in rows above the pointer, plus
+// same-row items left of it, count as before (the dragged item excluded)
+function hitTestFavReorder(x: number, y: number, tabId: string): { section: string; index: number } | null {
+  if (!favoritesRect || !favMetrics.length) return null;
+  const r = favoritesRect;
+  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
+  if (tabs()[tabId]?.kind !== "favorite") return null;
+  let index = 0;
+  for (const m of favMetrics) {
+    if (m.id === tabId) continue;
+    const dy = m.midY - y;
+    if (dy < -10) index++;
+    else if (Math.abs(dy) <= 10 && m.midX < x) index++;
+  }
+  return { section: "favorite", index };
+}
+
 function stopDragPolling() {
   if (dragTimer) {
     clearInterval(dragTimer);
@@ -236,6 +279,7 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
   for (const r of viewportRects.values()) dragMinViewportX = Math.min(dragMinViewportX, r.x);
   await measureRows(tabId);
   favoritesRect = await measureFavorites();
+  await measureFavItems();
   const t = tabs()[tabId];
   listDrag.set({
     tabId,
@@ -263,7 +307,7 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
     const x = d.ox + vx;
     const y = d.oy + vy;
     const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
-    const reorder = target ? null : hitTestReorder(x, y, tabId);
+    const reorder = target ? null : hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
     const cur = listDrag();
     if (cur) listDrag.set({ ...cur, x, y, target, reorder });
   }, 33);
@@ -281,13 +325,19 @@ function endListDrag(tabId: string, e: any) {
       else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else if (!e.cancelled) {
-      const reorder = hitTestReorder(x, y, tabId);
+      const reorder = hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
       if (reorder) {
-        const movers = dragMovers({ tabId });
-        reorderRowsWithinSection(
-          Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
-          reorder.index
-        );
+        if (reorder.section === "favorite") {
+          reorderFavorites([tabId], reorder.index);
+        } else if (tabs()[tabId]?.kind === "favorite") {
+          convertToNormal(tabId, reorder.index);
+        } else {
+          const movers = dragMovers({ tabId });
+          reorderRowsWithinSection(
+            Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
+            reorder.index
+          );
+        }
       }
     }
   }
@@ -534,6 +584,18 @@ export function ViewportPanel(props: { tabId: string }) {
                 if (e.key === "Escape") findBar.set({ tabId: null, open: false });
               }}
             />
+            {/* invisible mirror of the query: its layout measures trailing whitespace too,
+                which the input's own content size trims (the count then overlapped the text) */}
+            <Text
+              class="text-sm"
+              style={{ position: "absolute", left: 0, top: -100, opacity: 0, pointerEvents: "none" }}
+              onTextLayout={(e) => {
+                const w = e.lines[0]?.bounds?.size?.width;
+                if (typeof w === "number" && isFinite(w)) findTextW.set(w);
+              }}
+            >
+              {findQuery() || " "}
+            </Text>
             {findQuery() && (
               <Text
                 class="text-xs text-muted-foreground"
@@ -799,11 +861,6 @@ export function TabsPanel() {
           <Text class="text-sm text-muted-foreground">+</Text>
         </Button>
       </View>
-      {/* actions row */}
-      <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border">
-        <IconBtn label="＋" onPress={() => createTab("")} />
-        {selCount() > 0 && <Text class="text-xs text-muted-foreground">{selCount()} selected</Text>}
-      </View>
       <Scroll
         class="flex-1"
         onContextMenu={async (e) => {
@@ -874,6 +931,61 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
+// insertion-line helpers for the favorites grid, mirroring the vertical list's
+function favLineBefore(rowId: string): boolean {
+  const d = listDrag();
+  const r = d?.reorder;
+  if (!d || !r || r.section !== "favorite") return false;
+  const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
+  let si = 0;
+  for (const row of rows) {
+    if (row.id === rowId) break;
+    if (row.id !== d.tabId) si++;
+  }
+  return si === r.index;
+}
+function favLineAtEnd(): boolean {
+  const d = listDrag();
+  const r = d?.reorder;
+  if (!d || !r || r.section !== "favorite") return false;
+  const count = Object.values(tabs()).filter((x) => x.kind === "favorite" && x.id !== d.tabId).length;
+  return count === r.index;
+}
+
+function FavItem(props: { tabId: string; index: number }) {
+  const tt = () => tabs()[props.tabId];
+  const t0 = tt();
+  const panX = createAnimatedValue(0);
+  const panY = createAnimatedValue(0);
+  const lastId = () => {
+    const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
+    return rows.length ? rows[rows.length - 1].id : null;
+  };
+  return (
+    <View style={{ position: "relative" }}>
+      {favLineBefore(props.tabId) && (
+        <View class="bg-primary" style={{ position: "absolute", top: 0, bottom: 0, left: -2, width: 2, borderRadius: 1 }} />
+      )}
+      {favLineAtEnd() && lastId() === props.tabId && (
+        <View class="bg-primary" style={{ position: "absolute", top: 0, bottom: 0, right: -2, width: 2, borderRadius: 1 }} />
+      )}
+      <View
+        pan={{ x: panX, y: panY }}
+        onPanStart={(e) => startListDrag(props.tabId, e, panX, panY)}
+        onPanEnd={(e) => endListDrag(props.tabId, e)}
+        ref={(r) => {
+          if (r) favRefs.set(props.tabId, r);
+          else favRefs.delete(props.tabId);
+        }}
+      >
+        <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={t0?.title || t0?.url || ""}>
+          <FavIcon tab={t0} />
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 export function FavoritesPanel() {
   const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite");
   return (
@@ -884,10 +996,8 @@ export function FavoritesPanel() {
     >
       <Scroll class="max-h-40">
         <View class="flex-row flex-wrap gap-1 p-2">
-          {favs().map((t) => (
-            <Button onPress={() => activateTab(t.id)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={t.title || t.url}>
-              <FavIcon tab={t} />
-            </Button>
+          {favs().map((t, i) => (
+            <FavItem tabId={t.id} index={i} />
           ))}
         </View>
       </Scroll>
