@@ -5,7 +5,7 @@ import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
   activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId,
-  splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId,
+  splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
 } from "./store";
 
@@ -330,6 +330,14 @@ export function ViewportPanel(props: { tabId: string }) {
           if (tt?.url) addFavorite(tt.url, tt.title || tt.url);
         }} />
         <IconBtn label="🔍" onPress={() => findBar.set({ tabId, open: !findOpen() })} />
+        {(() => { const l = layout(); return l && allGroupsInCenter(l).length > 1; })() && (
+          <IconBtn label="⧉" onPress={() => {
+            const l = layout();
+            if (!l) return;
+            const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
+            if (g) unsplitGroup(g.id as number);
+          }} />
+        )}
         <IconBtn label="◫" onPress={() => {
           const nid = splitViewportWithNewTab(tabId, "horizontal");
           if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
@@ -461,11 +469,18 @@ function TabRow(props: { tabId: string }) {
   };
 
   const hovered = signal(false);
+  // on screen in some viewport right now (each split group has one active panel)
+  const onScreen = () => {
+    const l = layout();
+    if (!l) return false;
+    const key = panelKey(props.tabId);
+    return allGroupsInCenter(l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
+  };
   return (
     <View
       class={
         "flex-row items-center gap-1.5 px-2 py-1 rounded " +
-        (sel() ? "bg-primary/20 " : "hover:bg-muted ") +
+        (sel() ? "bg-primary/20 " : onScreen() ? "bg-primary/10 " : "hover:bg-muted ") +
         (tt.sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}

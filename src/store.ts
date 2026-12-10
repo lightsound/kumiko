@@ -441,6 +441,43 @@ export function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: st
 }
 
 // move a tab into a NEW group split off the target group's side ("left" | "right" | "top" | "bottom").
+// remove empty tab groups and single-child splits, bottom-up
+function pruneTree(node: any): any {
+  if (!node) return null;
+  if (node.type === "tabs") return (node.panels ?? []).length ? node : null;
+  if (node.type === "split") {
+    const kids = (node.children ?? []).map(pruneTree).filter(Boolean);
+    if (!kids.length) return null;
+    if (kids.length === 1) return kids[0];
+    node.children = kids;
+    node.sizes = kids.map((_: any, i: number) => node.sizes?.[i] ?? null);
+    return node;
+  }
+  return node;
+}
+
+// merge every panel of `sourceId` into the first other center group, then
+// collapse the emptied group out of the tree — the inverse of splitting.
+export function unsplitGroup(sourceId: number): boolean {
+  const l = layout();
+  if (!l) return false;
+  const groups = allGroupsInCenter(l);
+  const source = groups.find((g) => g.id === sourceId);
+  const target = groups.find((g) => g.id !== sourceId);
+  if (!source || !target) return false;
+  let next: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  for (const key of [...(source.panels ?? [])]) {
+    next = withPanelRemoved(next, key);
+    next = withPanelInserted(next, target.id as number, key);
+  }
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(next));
+  (copy as any).center = pruneTree((copy as any).center);
+  layout.set(copy);
+  focusedGroupId.set(target.id as number);
+  scheduleSave();
+  return true;
+}
+
 export function moveTabToSplit(id: string, groupId: number, side: "left" | "right" | "top" | "bottom") {
   const t = tabs()[id];
   if (!t) return;
