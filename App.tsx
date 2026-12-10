@@ -307,11 +307,20 @@ function DragIcon(props: { tabId: string }) {
       // one continuous strip per panel: only the first segment renders, the
       // rest collapse — per-segment copies would gap like the early tool strips
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+      const stripWidth = () => {
+        const ws = panelWidths();
+        if (ws[key] != null) return Math.max(24, ws[key] - 8);
+        const grp = findGroupOfPanel(centerOf(layout()), key) as any;
+        for (const k of (grp?.panels ?? [])) {
+          if (ws[k] != null) return Math.max(24, ws[k] - 8);
+        }
+        return 232;
+      };
       return (
         <View
           style={{
             height: 4,
-            width: Math.max(24, (panelWidths()[key] ?? 240) - 8),
+            width: stripWidth(),
             marginLeft: 4, marginTop: 4,
             borderTopLeftRadius: 2, borderTopRightRadius: 2,
             backgroundColor: "#ffffff",
@@ -470,8 +479,8 @@ function DragIcon(props: { tabId: string }) {
         <View
           class="absolute items-center justify-center rounded-md bg-popover border border-border"
           style={{
-            left: dragPos().x + 12,
-            top: dragPos().y - 24,
+            left: dragPos().x + 3,
+            top: dragPos().y + 3,
             width: 28, height: 28,
             pointerEvents: "none",
           }}
