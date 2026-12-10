@@ -1,0 +1,207 @@
+// the vertical tabs panel: spaces row, pinned/normal sections, row interactions.
+import { signal, View, Text, Scroll, Image, Clipboard } from "nsh";
+import { Menu } from "nsh/desktop";
+import { Button } from "nsh/base";
+import {
+  tabs, spaces, activeSpaceId, activateTab, closeTab, sleepTab,
+  switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
+  layout, panelKey, allGroupsInCenter,
+} from "../store";
+import { rowPanResponder, dragMovers, listDrag, previewOrder, rowRefs } from "../dnd";
+import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
+
+function TabRow(props: { tabId: string }) {
+  const t = () => tabs()[props.tabId];
+  const tt = t();
+  if (!tt) return <View />;
+  const sel = () => selectedTabIds().has(props.tabId);
+  const toggleSelect = () => {
+    const s = new Set(selectedTabIds());
+    if (s.has(props.tabId)) s.delete(props.tabId);
+    else s.add(props.tabId);
+    selectedTabIds.set(s);
+  };
+  const responder = rowPanResponder(props.tabId);
+  // rows the drag would move render dimmed in the preview: they stay in the
+  // list as the placeholder gap, the floating overlay carries the real one
+  const dimmed = () => {
+    const d = listDrag();
+    if (!d) return false;
+    return dragMovers(d).has(props.tabId);
+  };
+
+  const copySelection = async () => {
+    const ids = selectedTabIds();
+    const list = ids.size && ids.has(props.tabId) ? [...ids] : [props.tabId];
+    const text = list.map((id) => tabs()[id]?.url).filter(Boolean).join("\n");
+    if (text) await Clipboard.writeText(text);
+  };
+
+  const pasteBelow = async () => {
+    const text = await Clipboard.readText();
+    if (!text) return;
+    const urls = urlsOfClipboardText(text);
+    if (urls.length) createTabsBelow(urls, props.tabId);
+  };
+
+  const openMenu = async (e: any) => {
+    // a right-clicked row joins the selection when none is
+    if (!selectedTabIds().has(props.tabId) && selectedTabIds().size === 0) {
+      selectedTabIds.set(new Set([props.tabId]));
+    }
+    const n = Math.max(1, selectedTabIds().size);
+    const clip = (await Clipboard.readText()) ?? "";
+    const pasteCount = urlsOfClipboardText(clip).length;
+    Menu.popup([
+      { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: copySelection },
+      { label: "Paste Copied URLs Below", disabled: pasteCount === 0, onSelect: pasteBelow },
+      { type: "separator" },
+      ...(tt.kind === "normal"
+        ? [
+            n > 1
+              ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of selectedTabIds()) sleepTab(id); selectedTabIds.set(new Set()); } }
+              : { label: "Sleep", onSelect: () => sleepTab(props.tabId) },
+            { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) },
+          ]
+        : [{ label: "Sleep", onSelect: () => sleepTab(props.tabId) }]),
+    ], e?.pagePosition);
+  };
+
+  const hovered = signal(false);
+  // on screen in some viewport right now (each split group has one active panel)
+  const onScreen = () => {
+    const l = layout();
+    if (!l) return false;
+    const key = panelKey(props.tabId);
+    return allGroupsInCenter(l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
+  };
+  return (
+    <View
+      class={
+        "flex-row items-center gap-1.5 px-2 py-1 rounded " +
+        (sel() ? "bg-primary/20 " : onScreen() ? "bg-primary/10 " : "hover:bg-muted ") +
+        (dimmed() ? "opacity-30 " : tt.sleeping ? "opacity-50" : "")
+      }
+      style={{ cursor: "default" }}
+      {...responder.panHandlers}
+      onContextMenu={openMenu}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
+      ref={(r) => {
+        if (r) rowRefs.set(props.tabId, r);
+        else rowRefs.delete(props.tabId);
+      }}
+    >
+      {tt.favicon ? (
+        <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
+      ) : (
+        <View style={{ width: 14, height: 14 }} />
+      )}
+      <View class="flex-1" onPress={(e) => {
+        if (e?.modifiers?.shift) {
+          selectRangeTo(props.tabId);
+        } else if (e?.modifiers?.platform) {
+          toggleSelect();
+          selectionAnchor.set(props.tabId);
+        } else if (e?.modifiers?.alt) {
+          const g = targetGroupId();
+          if (g != null) moveTabToGroup(props.tabId, g);
+        } else {
+          selectedTabIds.set(new Set());
+          selectionAnchor.set(props.tabId);
+          activateTab(props.tabId);
+        }
+      }}>
+        <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+          {tt.sleeping ? "💤 " : ""}
+          {tt.title || tt.url || "New tab"}
+        </Text>
+      </View>
+      {tt.kind === "normal" && hovered() && (
+        <Button
+          onPress={() => sleepTab(props.tabId)}
+          class="px-1 rounded hover:bg-background"
+          accessibilityLabel="Sleep tab"
+        >
+          <Text class="text-xs text-muted-foreground">💤</Text>
+        </Button>
+      )}
+      {tt.kind === "normal" && hovered() && (
+        <Button
+          onPress={() => closeTab(props.tabId)}
+          class="px-1 rounded hover:bg-background"
+          accessibilityLabel="Close tab"
+        >
+          <Text class="text-xs text-muted-foreground">×</Text>
+        </Button>
+      )}
+    </View>
+  );
+}
+
+export function TabsPanel() {
+  const sp = () => spaces().find((s) => s.id === activeSpaceId());
+  const pinned = () =>
+    Object.values(tabs())
+      .filter((t) => t.kind === "pinned" && t.spaceId === activeSpaceId())
+      .sort((a, b) => a.order - b.order);
+  const normals = () =>
+    Object.values(tabs())
+      .filter((t) => t.kind === "normal" && t.spaceId === activeSpaceId())
+      .sort((a, b) => a.order - b.order);
+  const selCount = () => selectedTabIds().size;
+
+  const sleepSelected = () => {
+    for (const id of selectedTabIds()) sleepTab(id);
+    selectedTabIds.set(new Set());
+  };
+
+  return (
+    <View class="flex-1 flex-col bg-background" style={{ marginLeft: 4, marginRight: 4, marginBottom: 4, paddingLeft: 4, paddingRight: 4, paddingBottom: 12, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}>
+      {/* spaces */}
+      <View class="flex-row flex-wrap items-center gap-1 px-2 py-1">
+        {spaces().map((s) => (
+          <Button onPress={() => switchSpace(s.id)} class={"px-1.5 py-0.5 rounded " + (s.id === activeSpaceId() ? "bg-accent" : "hover:bg-muted")} accessibilityLabel={s.name}>
+            <Text class="text-base">{s.icon}</Text>
+          </Button>
+        ))}
+        <Button onPress={() => createSpace(`Space ${spaces().length + 1}`, "✨")} class="px-1.5 py-0.5 rounded hover:bg-muted" accessibilityLabel="New space">
+          <Text class="text-sm text-muted-foreground">+</Text>
+        </Button>
+      </View>
+      <Scroll
+        class="flex-1"
+        onContextMenu={async (e) => {
+          const clip = (await Clipboard.readText()) ?? "";
+          const pasteCount = urlsOfClipboardText(clip).length;
+          Menu.popup([
+            {
+              label: "Paste Copied URLs",
+              disabled: pasteCount === 0,
+              onSelect: async () => {
+                const urls = urlsOfClipboardText(clip);
+                if (urls.length) createTabsBelow(urls, null);
+              },
+            },
+          ], e?.pagePosition);
+        }}
+      >
+        <View class="flex-col gap-0.5 p-1">
+          {pinned().length > 0 && (
+            <View class="flex-col gap-0.5">
+              <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
+              {previewOrder(pinned(), "pinned").map((t) => (
+                <TabRow tabId={t.id} />
+              ))}
+              <View class="h-px bg-border my-1" />
+            </View>
+          )}
+          {previewOrder(normals(), "normal").map((t) => (
+            <TabRow tabId={t.id} />
+          ))}
+        </View>
+      </Scroll>
+    </View>
+  );
+}
+
