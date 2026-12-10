@@ -492,13 +492,7 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* find bar */}
       {findOpen() && (
         <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"] as any}>
-          <Text
-            class="text-xs text-muted-foreground px-1"
-            style={{ fontVariant: ["tabular-nums"], width: 44, opacity: findQuery() ? 1 : 0.35 }}
-          >
-            {findQuery() ? (findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`) : "–/–"}
-          </Text>
-          <View class="flex-1">
+          <View class="flex-1" style={{ position: "relative" }}>
             <Input
               class="h-6 px-2 text-sm rounded bg-background text-foreground"
               placeholder="Find in page"
@@ -512,7 +506,19 @@ export function ViewportPanel(props: { tabId: string }) {
                 else findCount.set(0);
               }}
               onSubmit={() => stepFind(1)}
+              onKeyPress={(e) => {
+                // a bare escape in a field reaches key_press before AppKit spends it on blur
+                if (e.key === "Escape") findBar.set({ tabId: null, open: false });
+              }}
             />
+            {findQuery() && (
+              <Text
+                class="text-xs text-muted-foreground"
+                style={{ position: "absolute", right: 8, top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none" }}
+              >
+                {findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`}
+              </Text>
+            )}
           </View>
           <IconBtn label="✕" onPress={() => findBar.set({ tabId: null, open: false })} />
         </View>
@@ -819,10 +825,6 @@ export function TabsPanel() {
 
 export function FavoritesPanel() {
   const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite");
-  const stateOf = (t: any) => {
-    if (t.sleeping) return t.lastActiveAt ? "💤" : "⚪";
-    return "🟢";
-  };
   return (
     <View
       class="flex-col bg-background"
@@ -836,7 +838,9 @@ export function FavoritesPanel() {
               {t.favicon ? (
                 <Image src={t.favicon} style={{ width: 20, height: 20, borderRadius: 4 }} />
               ) : (
-                <Text class="text-lg">{stateOf(t) === "⚪" ? "⚪" : stateOf(t) === "💤" ? "💤" : "🟢"}</Text>
+                <View class="items-center justify-center bg-muted" style={{ width: 20, height: 20, borderRadius: 4 }}>
+                  <Text class="text-xs text-muted-foreground">{(hostOf(t.url) || "?").replace(/^www\./, "").charAt(0).toUpperCase()}</Text>
+                </View>
               )}
             </Button>
           ))}
