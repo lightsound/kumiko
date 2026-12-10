@@ -409,6 +409,9 @@ export function ViewportPanel(props: { tabId: string }) {
 
   const findCount = signal(0);
   const findPos = signal(0);
+  const findTextW = signal(0);
+  const findFieldW = signal(240);
+  let findFieldRef: any = null;
   const countAndReport = (q: string) => {
     try {
       const js = `(function(){try{var t=document.body?document.body.innerText:"";var q=${JSON.stringify(q)}.toLowerCase();var n=0,i=0;if(q){while((i=t.toLowerCase().indexOf(q,i))>=0){n++;i+=q.length;}}window.nsh.postMessage(JSON.stringify({type:'findcount',count:n}));}catch(e){}})();`;
@@ -492,10 +495,30 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* find bar */}
       {findOpen() && (
         <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"] as any}>
-          <View class="flex-1" style={{ position: "relative" }}>
+          <View
+            class="flex-1"
+            style={{ position: "relative" }}
+            ref={(r) => { findFieldRef = r; }}
+          >
+            <View
+              ref={(r) => {
+                if (!r) return;
+                setTimeout(async () => {
+                  try {
+                    const [m, p] = await Promise.all([findFieldRef?.measure(), r.measure()]);
+                    if (m && p) {
+                      const w = p.pagePosition.x - m.pagePosition.x;
+                      if (w > 40) findFieldW.set(w);
+                    }
+                  } catch {}
+                }, 60);
+              }}
+              style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+            />
             <Input
               class="h-6 px-2 text-sm rounded bg-background text-foreground"
               placeholder="Find in page"
+              onContentSizeChange={(e) => findTextW.set(e.size.width)}
               autoFocus
               defaultValue=""
               submitBehavior="submit"
@@ -514,7 +537,11 @@ export function ViewportPanel(props: { tabId: string }) {
             {findQuery() && (
               <Text
                 class="text-xs text-muted-foreground"
-                style={{ position: "absolute", right: 8, top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none" }}
+                style={{
+                  position: "absolute",
+                  left: Math.min(10 + findTextW() + 6, findFieldW() - 44),
+                  top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none",
+                }}
               >
                 {findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`}
               </Text>
@@ -823,6 +850,30 @@ export function TabsPanel() {
 
 // ---------------- favorites panel ----------------
 
+// favicon for a favorite: the harvested one, else the host's /favicon.ico
+// convention, else a letter tile once even that fails to load
+function FavIcon(props: { tab: any }) {
+  const failed = signal(false);
+  const src = () => {
+    if (props.tab.favicon) return props.tab.favicon;
+    try { return new URL(props.tab.url).origin + "/favicon.ico"; } catch { return ""; }
+  };
+  if (failed() || !src()) {
+    return (
+      <View class="items-center justify-center bg-muted" style={{ width: 20, height: 20, borderRadius: 4 }}>
+        <Text class="text-xs text-muted-foreground">{(hostOf(props.tab.url) || "?").replace(/^www\./, "").charAt(0).toUpperCase()}</Text>
+      </View>
+    );
+  }
+  return (
+    <Image
+      src={src()}
+      style={{ width: 20, height: 20, borderRadius: 4 }}
+      onError={() => failed.set(true)}
+    />
+  );
+}
+
 export function FavoritesPanel() {
   const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite");
   return (
@@ -835,13 +886,7 @@ export function FavoritesPanel() {
         <View class="flex-row flex-wrap gap-1 p-2">
           {favs().map((t) => (
             <Button onPress={() => activateTab(t.id)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={t.title || t.url}>
-              {t.favicon ? (
-                <Image src={t.favicon} style={{ width: 20, height: 20, borderRadius: 4 }} />
-              ) : (
-                <View class="items-center justify-center bg-muted" style={{ width: 20, height: 20, borderRadius: 4 }}>
-                  <Text class="text-xs text-muted-foreground">{(hostOf(t.url) || "?").replace(/^www\./, "").charAt(0).toUpperCase()}</Text>
-                </View>
-              )}
+              <FavIcon tab={t} />
             </Button>
           ))}
         </View>

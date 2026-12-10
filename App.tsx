@@ -196,6 +196,11 @@ function App() {
       const id = focusedActiveTabId();
       if (id) findBar.set({ tabId: id, open: true });
     },
+    "mod+r": () => {
+      const id = focusedActiveTabId();
+      const web = id ? webviews.get(id) : null;
+      try { web?.reload(); } catch {}
+    },
     // the find input keeps editing keys but neither of these edits, so they reach the map
     "escape": () => {
       if (findBar().open) findBar.set({ tabId: null, open: false });
