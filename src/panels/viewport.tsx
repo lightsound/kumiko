@@ -377,7 +377,7 @@ export function ViewportPanel(props: { tabId: string }) {
         else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
       }}
       class="flex-1 flex-col bg-background relative"
-      style={{ margin: 4, borderRadius: 10, overflow: "hidden" }}
+      style={{ margin: 4, marginTop: 0, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}
     >
       {/* per-viewport address bar */}
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">

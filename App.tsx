@@ -5,7 +5,7 @@ import { Window, Menu } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
   bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
-  panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
+  panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPos, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
@@ -278,7 +278,21 @@ function topLeftPanelKey(): string | null {
     // tool panels get a slim transparent grab strip: it reads as the panel's
     // own top padding, but the dock's panel drag starts from it. the strip of
     // whatever panel sits at the left dock's top grows to clear the lights
-    if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+    if (tid) {
+      const grp = findGroupOfPanel(centerOf(layout()), key);
+      const groupSize = Math.max(1, ((grp as any)?.panels ?? [key]).length);
+      return (
+        <View
+          style={{
+            height: 4,
+            width: Math.max(24, ((panelWidths()[key] ?? 240) - 8) / groupSize),
+            marginLeft: 4, marginTop: 4,
+            borderTopLeftRadius: 10, borderTopRightRadius: 10,
+            backgroundColor: "#ffffff",
+          }}
+        />
+      );
+    }
     return (
       <View
         style={{
