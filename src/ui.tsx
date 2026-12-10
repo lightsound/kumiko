@@ -746,7 +746,7 @@ export function ViewportPanel(props: { tabId: string }) {
         else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
       }}
       class="flex-1 flex-col bg-background relative"
-      style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}
+      style={{ margin: 4, borderRadius: 10, overflow: "hidden" }}
     >
       {/* per-viewport address bar */}
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
@@ -1107,9 +1107,9 @@ export function TabsPanel() {
   );
 
   return (
-    <View class="flex-1 flex-col bg-background" style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}>
+    <View class="flex-1 flex-col bg-background" style={{ margin: 4, borderRadius: 10, overflow: "hidden" }}>
       {/* spaces */}
-      <View class="flex-row flex-wrap items-center gap-1 px-2 py-2 border-b border-border">
+      <View class="flex-row flex-wrap items-center gap-1 px-2 py-2">
         {spaces().map((s) => (
           <Button onPress={() => switchSpace(s.id)} class={"px-1.5 py-0.5 rounded " + (s.id === activeSpaceId() ? "bg-accent" : "hover:bg-muted")} accessibilityLabel={s.name}>
             <Text class="text-base">{s.icon}</Text>
@@ -1248,7 +1248,7 @@ export function FavoritesPanel() {
   return (
     <View
       class="flex-col bg-background"
-      style={{ position: "relative", margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}
+      style={{ position: "relative", margin: 4, borderRadius: 10, overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">
