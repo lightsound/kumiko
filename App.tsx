@@ -19,12 +19,14 @@ function focusAddressBar(tabId: string) {
   try { r?.focus?.(); } catch {}
 }
 
-// favorites slot height for n items in the left dock: rows of ~40px cells in
-// a 230pt dock, plus the island's padding and margins
-function favoritesSlotHeight(count: number): number {
-  const cols = 5;
+// favorites slot height: columns derived from the measured panel width (40px
+// cell pitch, 24px of horizontal chrome), row pitch 32, plus the strip above
+// and the island's padding and margins
+function favoritesSlotHeight(count: number, panelWidth: number, underLights: boolean): number {
+  const cols = Math.max(1, Math.floor((panelWidth - 24) / 40));
   const rows = Math.max(1, Math.ceil(Math.max(1, count) / cols));
-  return rows * 40 + 24;
+  const strip = (underLights ? 30 : 12) + 4;
+  return strip + rows * 32 + 28;
 }
 
 function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
@@ -193,13 +195,16 @@ function App() {
     scheduleSave();
   });
 
+  const panelWidths = signal2({} as Record<string, number>);
+  const panelProbeRefs = new Map<string, { root: any; probe: any }>();
+
   // the favorites slot is as tall as its content: rows of the wrap grid plus
   // the island's own padding, recomputed as favorites come and go
   effect(() => {
     const l = layout();
     if (!l) return;
     const count = Object.values(tabs()).filter((t) => t.kind === "favorite").length;
-    const want = favoritesSlotHeight(count);
+    const want = favoritesSlotHeight(count, panelWidths()["favorites"] ?? 230, topLeftPanelKey() === "favorites");
     const left: any = (l as any).left?.layout;
     const split = left?.type === "split" ? left : null;
     if (!split || !Array.isArray(split.sizes) || split.sizes.length < 2) return;
@@ -265,8 +270,6 @@ function topLeftPanelKey(): string | null {
 }
 
   // islands geometry, single source: the gap unit is 8; margins are halves
-  const panelWidths = signal2({} as Record<string, number>);
-  const panelProbeRefs = new Map<string, { root: any; probe: any }>();
   effect(() => {
     const t = setInterval(() => {
       let changed = false;
