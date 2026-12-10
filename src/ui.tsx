@@ -1107,7 +1107,7 @@ export function TabsPanel() {
   );
 
   return (
-    <View class="flex-1 flex-col bg-background" style={{ margin: 4, borderRadius: 10, overflow: "hidden" }}>
+    <View class="flex-1 flex-col bg-background" style={{ marginLeft: 4, marginRight: 4, marginBottom: 4, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}>
       {/* spaces */}
       <View class="flex-row flex-wrap items-center gap-1 px-2 py-2">
         {spaces().map((s) => (
@@ -1248,7 +1248,7 @@ export function FavoritesPanel() {
   return (
     <View
       class="flex-col bg-background"
-      style={{ position: "relative", margin: 4, borderRadius: 10, overflow: "hidden" }}
+      style={{ position: "relative", marginLeft: 4, marginRight: 4, marginBottom: 4, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">

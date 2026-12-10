@@ -288,7 +288,17 @@ function topLeftPanelKey(): string | null {
     // whatever panel sits at the left dock's top grows to clear the lights
     if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
     const underLights = tab.panel === topLeftPanelKey();
-    return <View class="flex-1" style={{ height: underLights ? 30 : 8, minWidth: 60 }} />;
+    return (
+      <View
+        class="flex-1"
+        style={{
+          height: underLights ? 30 : 12, minWidth: 60,
+          marginLeft: 4, marginRight: 4, marginTop: 4,
+          borderTopLeftRadius: 10, borderTopRightRadius: 10,
+          backgroundColor: "#ffffff",
+        }}
+      />
+    );
   };
 
   const panelTitle = (key: string): string => {
