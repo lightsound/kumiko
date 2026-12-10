@@ -1,0 +1,112 @@
+// kumiko core state: the entity types, the root signals everything reads,
+// and the id allocators. this module is a leaf — it imports nothing from the
+// app — so operations and persistence can both depend on it without cycles.
+import { signal, computed } from "nsh";
+import { Tree } from "./tree";
+import type { DockAreaLayout } from "nsh/base";
+
+export type TabKind = "normal" | "pinned" | "favorite";
+
+export interface TabEntity {
+  id: string;
+  url: string; // "" = fresh, never navigated
+  title: string;
+  kind: TabKind;
+  spaceId: string;
+  sleeping: boolean;
+  scrollY: number;
+  lastActiveAt: number;
+  // stable position in the vertical list: never changes on activation, only on explicit reorder
+  order: number;
+  // the page's icon URL, reported by the injected script; "" when unknown
+  favicon: string;
+}
+
+export interface Space {
+  id: string;
+  name: string;
+  icon: string;
+  // arrangement template: ordered viewport groups, each an ordered list of tab panel keys
+  arrangement: string[][] | null;
+}
+
+export const tabs = signal<Record<string, TabEntity>>({});
+export const spaces = signal<Space[]>([]);
+export const activeSpaceId = signal<string>("");
+export const layout = signal<DockAreaLayout | null>(null);
+export const focusedGroupId = signal<number | null>(null);
+export const booted = signal(false);
+
+export const panelKey = (tabId: string) => `tab:${tabId}`;
+export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) : null);
+
+let seq = 1;
+export const newId = () => `${Date.now().toString(36)}-${seq++}`;
+
+let orderSeq = 1;
+export const newOrder = () => orderSeq++;
+export function seedOrderSeq() {
+  for (const t of Object.values(tabs())) if ((t.order ?? 0) >= orderSeq) orderSeq = t.order + 1;
+}
+
+// dock node ids: the area keeps ids it is given and only assigns missing ones internally,
+// but those assignments never reach the controlled layout the app holds — so ids are allocated here.
+let nodeSeq = 1;
+export const newNodeId = () => nodeSeq++;
+
+// give every node without an id a fresh one, and move the allocator past the tree's maximum.
+export function ensureNodeIds(l: DockAreaLayout) {
+  let max = 0;
+  const scan = (node: Tree) => {
+    if (!node) return;
+    if (typeof node.id === "number") max = Math.max(max, node.id);
+    if (node.type === "split") for (const c of node.children ?? []) scan(c);
+  };
+  scan((l as any).center);
+  for (const edge of ["left", "right", "bottom"] as const) scan((l as any)[edge]?.layout);
+  if (max >= nodeSeq) nodeSeq = max + 1;
+  const fill = (node: Tree) => {
+    if (!node) return;
+    if (typeof node.id !== "number") node.id = newNodeId();
+    if (node.type === "split") for (const c of node.children ?? []) fill(c);
+  };
+  fill((l as any).center);
+  for (const edge of ["left", "right", "bottom"] as const) fill((l as any)[edge]?.layout);
+}
+
+export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions"]);
+
+// a browser tab is visible if it belongs to the active space or is a favorite (and awake)
+export function panelVisible(key: string): boolean {
+  const tid = tabIdOf(key);
+  if (!tid) return true; // tool panels always visible
+  const t = tabs()[tid];
+  if (!t) return false;
+  if (t.sleeping) return false;
+  if (t.kind === "favorite") return true;
+  return t.spaceId === activeSpaceId();
+}
+
+export const panelsOptions = computed(() => {
+  const out: { id: string; closable: boolean; zoomable: boolean; visible: boolean }[] = [];
+  for (const t of Object.values(tabs())) {
+    const key = panelKey(t.id);
+    out.push({
+      id: key,
+      closable: t.kind === "normal",
+      zoomable: true,
+      visible: panelVisible(key),
+    });
+  }
+  return out;
+});
+
+// awake browser keys of a space (incl. favorites logic handled by caller)
+export function awakeKeysOfSpace(spaceId: string): Set<string> {
+  const s = new Set<string>();
+  for (const t of Object.values(tabs())) {
+    if (t.sleeping) continue;
+    if (t.kind === "favorite" || t.spaceId === spaceId) s.add(panelKey(t.id));
+  }
+  return s;
+}

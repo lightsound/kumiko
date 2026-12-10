@@ -1,201 +1,23 @@
-// kumiko core state: tabs, spaces, favorites, layout, persistence.
-import { signal, computed, effect, Storage } from "nsh";
-import { Tree, walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelRemoved, extractArrangement, isBrowserPanel } from "./tree";
-export { centerOf, findGroupOfPanel, allGroupsInCenter, isBrowserPanel };
-export type { Tree };
+// kumiko operations: every mutation of tabs, spaces and the dock layout.
+// the entities and root signals live in ./state (a leaf), pure tree
+// operations in ./tree, save/load in ./persist — this module is the verbs.
+import { signal } from "nsh";
+import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
+import {
+  TabEntity, Space, TabKind, tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
+  panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS,
+} from "./state";
+import { scheduleSave, bootstrap } from "./persist";
 import type { DockAreaLayout } from "nsh/base";
 
-export type TabKind = "normal" | "pinned" | "favorite";
-
-export interface TabEntity {
-  id: string;
-  url: string; // "" = fresh, never navigated
-  title: string;
-  kind: TabKind;
-  spaceId: string;
-  sleeping: boolean;
-  scrollY: number;
-  lastActiveAt: number;
-  // stable position in the vertical list: never changes on activation, only on explicit reorder
-  order: number;
-  // the page's icon URL, reported by the injected script; "" when unknown
-  favicon: string;
-}
-
-export interface Space {
-  id: string;
-  name: string;
-  icon: string;
-  // arrangement template: ordered viewport groups, each an ordered list of tab panel keys
-  arrangement: string[][] | null;
-}
-
-
-export const tabs = signal<Record<string, TabEntity>>({});
-export const spaces = signal<Space[]>([]);
-export const activeSpaceId = signal<string>("");
-export const layout = signal<DockAreaLayout | null>(null);
-export const focusedGroupId = signal<number | null>(null);
-export const booted = signal(false);
-
-export const panelKey = (tabId: string) => `tab:${tabId}`;
-export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) : null);
-
-let seq = 1;
-const newId = () => `${Date.now().toString(36)}-${seq++}`;
-
-let orderSeq = 1;
-const newOrder = () => orderSeq++;
-function seedOrderSeq() {
-  for (const t of Object.values(tabs())) if ((t.order ?? 0) >= orderSeq) orderSeq = t.order + 1;
-}
-
-// dock node ids: the area keeps ids it is given and only assigns missing ones internally,
-// but those assignments never reach the controlled layout the app holds — so ids are allocated here.
-let nodeSeq = 1;
-export const newNodeId = () => nodeSeq++;
-
-// give every node without an id a fresh one, and move the allocator past the tree's maximum.
-function ensureNodeIds(l: DockAreaLayout) {
-  let max = 0;
-  const scan = (node: Tree) => {
-    if (!node) return;
-    if (typeof node.id === "number") max = Math.max(max, node.id);
-    if (node.type === "split") for (const c of node.children ?? []) scan(c);
-  };
-  scan((l as any).center);
-  for (const edge of ["left", "right", "bottom"] as const) scan((l as any)[edge]?.layout);
-  if (max >= nodeSeq) nodeSeq = max + 1;
-  const fill = (node: Tree) => {
-    if (!node) return;
-    if (typeof node.id !== "number") node.id = newNodeId();
-    if (node.type === "split") for (const c of node.children ?? []) fill(c);
-  };
-  fill((l as any).center);
-  for (const edge of ["left", "right", "bottom"] as const) fill((l as any)[edge]?.layout);
-}
-
-// ---------- panel visibility ----------
-
-const TOOL_PANELS = new Set(["tabs", "favorites", "extensions"]);
-
-// a browser tab is visible if it belongs to the active space or is a favorite (and awake)
-function panelVisible(key: string): boolean {
-  const tid = tabIdOf(key);
-  if (!tid) return true; // tool panels always visible
-  const t = tabs()[tid];
-  if (!t) return false;
-  if (t.sleeping) return false;
-  if (t.kind === "favorite") return true;
-  return t.spaceId === activeSpaceId();
-}
-
-export const panelsOptions = computed(() => {
-  const out: { id: string; closable: boolean; zoomable: boolean; visible: boolean }[] = [];
-  for (const t of Object.values(tabs())) {
-    const key = panelKey(t.id);
-    out.push({
-      id: key,
-      closable: t.kind === "normal",
-      zoomable: true,
-      visible: panelVisible(key),
-    });
-  }
-  return out;
-});
-
-// awake browser keys of a space (incl. favorites logic handled by caller)
-function awakeKeysOfSpace(spaceId: string): Set<string> {
-  const s = new Set<string>();
-  for (const t of Object.values(tabs())) {
-    if (t.sleeping) continue;
-    if (t.kind === "favorite" || t.spaceId === spaceId) s.add(panelKey(t.id));
-  }
-  return s;
-}
-
-// ---------- persistence ----------
-
-const SAVE_KEY = "kumiko-state-v4";
-
-interface Persisted {
-  tabs: Record<string, TabEntity>;
-  spaces: Space[];
-  activeSpaceId: string;
-  layout: DockAreaLayout | null;
-}
-
-let saveTimer: any = null;
-export function scheduleSave() {
-  if (!booted()) return;
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const data: Persisted = {
-      tabs: tabs(),
-      spaces: spaces(),
-      activeSpaceId: activeSpaceId(),
-      layout: layout(),
-    };
-    Storage.setItem(SAVE_KEY, JSON.stringify(data));
-  }, 400);
-}
-
-async function loadState(): Promise<Persisted | null> {
-  try {
-    const raw = await Storage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-export async function bootstrap() {
-  console.log("bootstrap: start");
-  const saved = await loadState();
-  console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
-  if (saved && saved.spaces?.length) {
-    const loaded = saved.tabs ?? {};
-    {
-      const entries = Object.values(loaded).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.lastActiveAt - b.lastActiveAt);
-      let needs = false;
-      for (const t of entries) if (typeof t.order !== "number") needs = true;
-      if (needs) {
-        let i = 1;
-        for (const t of entries) t.order = i++;
-      }
-    }
-    tabs.set(loaded);
-    seedOrderSeq();
-    spaces.set(saved.spaces);
-    activeSpaceId.set(saved.activeSpaceId || saved.spaces[0].id);
-    if (saved.layout) ensureNodeIds(saved.layout);
-    layout.set(saved.layout ?? null);
-  } else {
-    const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
-    spaces.set([sp]);
-    activeSpaceId.set(sp.id);
-    seedFavorites(sp.id);
-    layout.set(null); // App builds the default layout
-  }
-  booted.set(true);
-  console.log("bootstrap: booted");
-}
-
-function seedFavorites(spaceId: string) {
-  const seeds: [string, string][] = [
-    ["https://github.com", "GitHub"],
-    ["https://mail.google.com", "Gmail"],
-    ["https://x.com", "X"],
-    ["https://www.youtube.com", "YouTube"],
-  ];
-  const m: Record<string, TabEntity> = {};
-  for (const [url, title] of seeds) {
-    const id = newId();
-    m[id] = { id, url, title, kind: "favorite", spaceId, sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "" };
-  }
-  tabs.set(m);
-}
+// consumers keep a single import site: the domain modules re-export through here
+export { centerOf, findGroupOfPanel, allGroupsInCenter, isBrowserPanel };
+export type { Tree };
+export {
+  tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
+  newNodeId, panelsOptions, scheduleSave, bootstrap,
+};
+export type { TabEntity, Space, TabKind };
 
 // ---------- tab operations ----------
 // NOTE: layout mutations happen through the layout signal; App passes it to DockArea.
