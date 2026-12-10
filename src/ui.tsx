@@ -399,6 +399,94 @@ function normalizeUrl(input: string): string {
   return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
 }
 
+// in-page find engine: scans text nodes into Ranges and paints them through the
+// Custom Highlight API, so nothing in the page's DOM changes. reports exact
+// count and position over the bridge after every operation.
+const FIND_BOOTSTRAP = `
+(function(){
+  if (!window.__kumikoFind) {
+    var ranges = [], idx = 0;
+    function ensureStyle() {
+      if (document.getElementById('kumiko-find-style')) return;
+      var st = document.createElement('style');
+      st.id = 'kumiko-find-style';
+      st.textContent = '::highlight(kumiko-find){background-color:rgba(255,213,0,0.45);color:inherit;}' +
+        '::highlight(kumiko-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    function paint() {
+      try {
+        if (!window.CSS || !CSS.highlights) return false;
+        var base = new Highlight(), cur = new Highlight();
+        ranges.forEach(function(r, i){ if (i === idx) cur.add(r); else base.add(r); });
+        cur.priority = 1;
+        CSS.highlights.set('kumiko-find', base);
+        CSS.highlights.set('kumiko-find-current', cur);
+        return true;
+      } catch (e) { return false; }
+    }
+    function report() {
+      try { window.nsh.postMessage(JSON.stringify({ type: 'findcount', count: ranges.length, pos: ranges.length ? idx + 1 : 0 })); } catch (e) {}
+    }
+    function setCurrent(i) {
+      idx = i;
+      paint();
+      var r = ranges[idx];
+      if (r) {
+        var el = r.startContainer && r.startContainer.parentElement;
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' in window ? 'instant' : 'auto' });
+      }
+    }
+    window.__kumikoFind = {
+      run: function(query) {
+        this.clear();
+        if (!query || !document.body) { report(); return; }
+        ensureStyle();
+        var q = query.toLowerCase();
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: function(n) {
+            if (!n.nodeValue || n.nodeValue.toLowerCase().indexOf(q) < 0) return NodeFilter.FILTER_REJECT;
+            var p = n.parentElement;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            var tag = p.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        var nodes = [], node;
+        while ((node = walker.nextNode()) && nodes.length < 5000) nodes.push(node);
+        for (var i = 0; i < nodes.length && ranges.length < 1000; i++) {
+          var text = nodes[i].nodeValue, lower = text.toLowerCase(), pos = 0;
+          while ((pos = lower.indexOf(q, pos)) >= 0 && ranges.length < 1000) {
+            var r = document.createRange();
+            r.setStart(nodes[i], pos);
+            r.setEnd(nodes[i], pos + q.length);
+            ranges.push(r);
+            pos += q.length;
+          }
+        }
+        if (ranges.length) setCurrent(0); else paint();
+        report();
+      },
+      step: function(dir) {
+        if (!ranges.length) { report(); return; }
+        setCurrent((idx + dir + ranges.length) % ranges.length);
+        report();
+      },
+      clear: function() {
+        try {
+          if (window.CSS && CSS.highlights) {
+            CSS.highlights.delete('kumiko-find');
+            CSS.highlights.delete('kumiko-find-current');
+          }
+        } catch (e) {}
+        ranges = []; idx = 0;
+      }
+    };
+  }
+})();
+`;
+
 const SCROLL_REPORTER = `
 (function(){
   if (window.__kumikoScroll) return; window.__kumikoScroll = true;
@@ -474,33 +562,28 @@ export function ViewportPanel(props: { tabId: string }) {
   const findTextW = signal(0);
   const findFieldW = signal(240);
   let findFieldRef: any = null;
-  const countAndReport = (q: string) => {
-    try {
-      const js = `(function(){try{var t=document.body?document.body.innerText:"";var q=${JSON.stringify(q)}.toLowerCase();var n=0,i=0;if(q){while((i=t.toLowerCase().indexOf(q,i))>=0){n++;i+=q.length;}}window.nsh.postMessage(JSON.stringify({type:'findcount',count:n}));}catch(e){}})();`;
-      web?.injectJavaScript(js);
-    } catch {}
+  // the in-page engine bootstraps itself once per page and reports count+pos
+  const findExec = (op: string) => {
+    try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__kumikoFind." + op); } catch {}
   };
-  const doFind = (backwards = false) => {
+  const doFind = () => {
     const q = findQuery();
-    if (!q) return;
-    try {
-      web?.injectJavaScript(`window.find(${JSON.stringify(q)}, false, ${backwards ? "true" : "false"}, true, false, true, false);`);
-      countAndReport(q);
-    } catch {}
+    if (!q) { findExec("clear()"); return; }
+    findExec("run(" + JSON.stringify(q) + ")");
   };
   const stepFind = (dir: 1 | -1) => {
-    const q = findQuery();
-    if (!q) return;
-    doFind(dir < 0);
-    const n = findCount();
-    if (n > 0) {
-      let p = findPos() + dir;
-      if (p > n) p = 1;
-      if (p < 1) p = n;
-      findPos.set(p);
-    }
+    if (!findQuery()) return;
+    findExec("step(" + dir + ")");
   };
   findSteppers.set(tabId, stepFind);
+  const clearFind = () => findExec("clear()");
+  // every close path (esc, button, keymap, switching tabs) drops the highlights
+  let wasOpen = false;
+  effect(() => {
+    const open = findBar().open && findBar().tabId === tabId;
+    if (wasOpen && !open) clearFind();
+    wasOpen = open;
+  });
 
   const t0 = tab();
   let rootRef!: any;
@@ -586,14 +669,12 @@ export function ViewportPanel(props: { tabId: string }) {
               submitBehavior="submit"
               onChange={(e) => {
                 findQuery.set(e.value);
-                findPos.set(0);
-                if (e.value) countAndReport(e.value);
-                else findCount.set(0);
+                doFind();
               }}
-              onSubmit={() => stepFind(1)}
+              onSubmit={() => (findPos() === 0 ? doFind() : stepFind(1))}
               onKeyPress={(e) => {
                 // a bare escape in a field reaches key_press before AppKit spends it on blur
-                if (e.key === "Escape") findBar.set({ tabId: null, open: false });
+                if (e.key === "Escape") { clearFind(); findBar.set({ tabId: null, open: false }); }
               }}
             />
             {/* invisible mirror of the query: its layout measures trailing whitespace too,
@@ -617,11 +698,11 @@ export function ViewportPanel(props: { tabId: string }) {
                   top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none",
                 }}
               >
-                {findCount() === 0 ? "0/0" : `${Math.max(findPos(), 1)}/${findCount()}`}
+                {findCount() === 0 ? "0/0" : `${findPos()}/${findCount()}`}
               </Text>
             )}
           </View>
-          <IconBtn label="✕" onPress={() => findBar.set({ tabId: null, open: false })} />
+          <IconBtn label="✕" onPress={() => { clearFind(); findBar.set({ tabId: null, open: false }); }} />
         </View>
       )}
       {/* web content */}
@@ -658,6 +739,7 @@ export function ViewportPanel(props: { tabId: string }) {
                 if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
               } else if (m?.type === "findcount" && typeof m.count === "number") {
                 findCount.set(m.count);
+                if (typeof m.pos === "number") findPos.set(m.pos);
               }
             } catch {}
           }}
