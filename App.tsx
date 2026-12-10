@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPos, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -19,15 +19,6 @@ function focusAddressBar(tabId: string) {
   try { r?.focus?.(); } catch {}
 }
 
-// favorites slot height: columns derived from the measured panel width (40px
-// cell pitch, 24px of horizontal chrome), row pitch 32, plus the strip above
-// and the island's padding and margins
-function favoritesSlotHeight(count: number, panelWidth: number, underLights: boolean): number {
-  const cols = Math.max(1, Math.floor((panelWidth - 24) / 40));
-  const rows = Math.max(1, Math.ceil(Math.max(1, count) / cols));
-  const strip = (underLights ? 30 : 12) + 4;
-  return strip + rows * 32 + 28;
-}
 
 function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
   const group = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
@@ -197,78 +188,9 @@ function App() {
 
   const panelWidths = signal2({} as Record<string, number>);
   const panelProbeRefs = new Map<string, { root: any; probe: any }>();
-  const favIslandH = signal2(0);
-
-  // the favorites slot is as tall as its content: rows of the wrap grid plus
-  // the island's own padding, recomputed as favorites come and go
-  let lastFitCount = -1;
-  effect(() => {
-    const l = layout();
-    if (!l) return;
-    const count = Object.values(tabs()).filter((t) => t.kind === "favorite").length;
-    if (count === lastFitCount) return;
-    const lights = topLeftPanelKey() === "favorites";
-    const stripH = (lights ? 30 : 12) + 4;
-    const measured = favIslandH();
-    const want = measured > 10
-      ? stripH + measured + 4
-      : favoritesSlotHeight(count, panelWidths()["favorites"] ?? 230, lights);
-    const left: any = (l as any).left?.layout;
-    const split = left?.type === "split" ? left : null;
-    if (!split || !Array.isArray(split.sizes) || split.sizes.length < 2) return;
-    console.log("FAVHEIGHT count", count, "measured", measured, "want", want, "current", split.sizes?.[0]);
-    if (Math.abs((split.sizes[0] ?? 0) - want) < 4) return;
-    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    const cs: any = (copy as any).left?.layout;
-    if (cs?.type === "split" && Array.isArray(cs.sizes) && cs.sizes.length >= 2) {
-      cs.sizes[0] = want;
-      lastFitCount = count;
-      layout.set(copy);
-    }
-  });
-
-  keymap.bind({
-    "mod+t": () => openCommandBar(),
-    "mod+w": () => closeActiveOrSleep(),
-    "mod+l": () => {
-      const id = focusedActiveTabId();
-      if (id) focusAddressBar(id);
-    },
-    "mod+f": () => {
-      if (findBar().open) {
-        findBar.set({ tabId: null, open: false });
-        return;
-      }
-      const id = focusedActiveTabId();
-      if (id) findBar.set({ tabId: id, open: true });
-    },
-    "mod+r": () => {
-      const id = focusedActiveTabId();
-      const web = id ? webviews.get(id) : null;
-      try { web?.reload(); } catch {}
-    },
-    // the find input keeps editing keys but neither of these edits, so they reach the map
-    "escape": () => {
-      if (findBar().open) findBar.set({ tabId: null, open: false });
-    },
-    "shift+enter": () => {
-      const st = findBar();
-      if (st.open && st.tabId) findSteppers.get(st.tabId)?.(-1);
-    },
-    "mod+1": () => nthTab(1),
-    "mod+2": () => nthTab(2),
-    "mod+3": () => nthTab(3),
-    "mod+4": () => nthTab(4),
-    "mod+5": () => nthTab(5),
-    "mod+6": () => nthTab(6),
-    "mod+7": () => nthTab(7),
-    "mod+8": () => nthTab(8),
-    "mod+9": () => nthTab(9),
-  }, { scope: "app" } as any);
-
 
 // the panel showing at the top of the left dock: the first leaf down the tree.
-// it sits under the window's traffic lights, so its island insets for them
+// it sits under the window's traffic lights, so its strip grows to clear them
 function topLeftPanelKey(): string | null {
   const l = layout();
   let node: any = (l as any)?.left?.layout;
@@ -305,20 +227,6 @@ function topLeftPanelKey(): string | null {
           console.log("GEO widths", JSON.stringify(next));
           panelWidths.set(next);
         }
-        try {
-          const root = favoritesIslandRoot?.current, probe = favoritesIslandProbe?.current;
-          if (root && probe) {
-            const [a, b] = await Promise.all([root.measure(), probe.measure()]);
-            const ay = a?.pagePosition?.y, by = b?.pagePosition?.y;
-            if (typeof ay === "number" && typeof by === "number" && isFinite(ay) && isFinite(by)) {
-              const h = Math.round(by - ay);
-              if (h > 10 && Math.abs(h - favIslandH()) > 1) {
-                console.log("GEO favh", h);
-                favIslandH.set(h);
-              }
-            }
-          }
-        } catch {}
         await new Promise((r) => setTimeout(r, 300));
       }
     })();
@@ -522,8 +430,8 @@ function topLeftPanelKey(): string | null {
         <View
           class="absolute px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90"
           style={{
-            left: (listDrag()?.x ?? 0) + 10,
-            top: (listDrag()?.y ?? 0) - 10,
+            left: dragPos().x + 10,
+            top: dragPos().y - 10,
           }}
         >
           <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>

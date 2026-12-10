@@ -29,13 +29,12 @@ export interface DragTargetInfo {
 export const listDrag = signal<{
   tabId: string;
   title: string;
-  ox: number;
-  oy: number;
-  x: number;
-  y: number;
   target: DragTargetInfo | null;
   reorder: { section: string; index: number } | null;
 } | null>(null);
+// the pointer position, hot path: only the floating overlay reads this, so
+// rows never re-render for mere movement
+export const dragPos = signal<{ x: number; y: number }>({ x: 0, y: 0 });
 
 // rows register their refs so a drag can measure where every row sits
 export const rowRefs = new Map<string, any>();
@@ -279,13 +278,10 @@ async function startListDrag(tabId: string, g: any) {
   favoritesRect = await measureFavorites();
   await measureFavItems();
   const t = tabs()[tabId];
+  dragPos.set({ x: g.moveX, y: g.moveY });
   listDrag.set({
     tabId,
     title: t ? t.title || t.url || "New tab" : "?",
-    ox: g.x0,
-    oy: g.y0,
-    x: g.moveX,
-    y: g.moveY,
     target: null,
     reorder: null,
   });
@@ -296,9 +292,12 @@ function moveListDrag(tabId: string, g: any) {
   if (!cur) return;
   const x = g.moveX;
   const y = g.moveY;
+  dragPos.set({ x, y });
   const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
   const reorder = target ? null : hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
-  listDrag.set({ ...cur, x, y, target, reorder });
+  const sameTarget = (cur.target?.kind ?? null) === (target?.kind ?? null) && (cur.target?.groupId ?? null) === (target?.groupId ?? null);
+  const sameReorder = (cur.reorder?.section ?? null) === (reorder?.section ?? null) && (cur.reorder?.index ?? null) === (reorder?.index ?? null);
+  if (!sameTarget || !sameReorder) listDrag.set({ ...cur, target, reorder });
 }
 
 function endListDrag(tabId: string, g: any) {
