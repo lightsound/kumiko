@@ -56,7 +56,7 @@ export function FavoritesPanel() {
   return (
     <View
       class="flex-1 flex-col bg-background"
-      style={{ position: "relative", marginLeft: 4, marginRight: 4, marginBottom: 4, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, overflow: "hidden" }}
+      style={{ position: "relative", overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">

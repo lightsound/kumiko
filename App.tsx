@@ -314,38 +314,17 @@ function DragIcon(props: { tabId: string }) {
     // own top padding, but the dock's panel drag starts from it. the strip of
     // whatever panel sits at the left dock's top grows to clear the lights
     if (tid) {
-      // one continuous strip per panel: only the first segment renders, the
-      // rest collapse — per-segment copies would gap like the early tool strips
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
-      const stripWidth = () => {
-        const ws = panelWidths();
-        if (ws[key] != null) return Math.max(24, ws[key] - 8);
-        const grp = findGroupOfPanel(centerOf(layout()), key) as any;
-        for (const k of (grp?.panels ?? [])) {
-          if (ws[k] != null) return Math.max(24, ws[k] - 8);
-        }
-        return 232;
-      };
-      return (
-        <View
-          style={{
-            height: 12,
-            width: stripWidth(),
-            marginLeft: 4, marginTop: 4,
-            borderTopLeftRadius: 10, borderTopRightRadius: 10,
-            backgroundColor: "#ffffff",
-          }}
-        />
-      );
+      // transparent hit area: the group frame is the island now, so no width
+      // needs measuring — the strip row clips the overshoot inside it
+      return <View style={{ height: 12, width: 2000, backgroundColor: "transparent" }} />;
     }
     return (
       <View
         style={{
           height: tab.panel === topLeftPanelKey() ? 30 : 12,
-          width: Math.max(80, (panelWidths()[tab.panel] ?? 240) - 8),
-          marginLeft: 4, marginTop: 4,
-          borderTopLeftRadius: 10, borderTopRightRadius: 10,
-          backgroundColor: "#ffffff",
+          width: 2000,
+          backgroundColor: "transparent",
         }}
       />
     );
@@ -444,6 +423,7 @@ function DragIcon(props: { tabId: string }) {
       }}
       handleClass="bg-transparent"
       tabBarClass="flex-row bg-transparent"
+      groupStyle={{ margin: 4, borderRadius: 10, backgroundColor: "#ffffff", overflow: "hidden" }}
       tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
       renderDropIndicator={renderDropIndicator}
