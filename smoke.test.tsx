@@ -9,7 +9,7 @@ test("wide window shows docks", async () => {
 test("drag shows preview and drop indicator", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);
-  await app.dragAndHold("Favorites", { x: 300, y: 100 });
+  await app.dragAndHold("New tab", { x: 300, y: 100 });
   await app.wait(400);
   console.log("MID-DRAG TEXTS:", JSON.stringify(app.texts()).slice(0, 700));
   await app.drop();
