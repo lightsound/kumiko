@@ -344,6 +344,16 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
   return id;
 }
 
+// recently closed tabs, newest last; reopening pops one back into place
+export interface ClosedTab {
+  url: string;
+  title: string;
+  favicon: string;
+  order: number;
+  spaceId: string;
+}
+export const closedStack = signal<ClosedTab[]>([]);
+
 export function closeTab(id: string) {
   const t = tabs()[id];
   if (!t) return;
@@ -353,7 +363,30 @@ export function closeTab(id: string) {
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
+  closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
   scheduleSave();
+}
+
+// restores the most recently closed tab at its original order position
+export function reopenClosedTab(): string | null {
+  const stack = closedStack();
+  const c = stack[stack.length - 1];
+  if (!c) return null;
+  closedStack.set(stack.slice(0, -1));
+  const id = newId();
+  // reopens into the space the user is looking at; keeps the original
+  // order position unless a living tab already holds it
+  const taken = Object.values(tabs()).some((t) => t.order === c.order);
+  const ent: TabEntity = {
+    id, url: c.url, title: c.title, kind: "normal", spaceId: activeSpaceId(),
+    sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
+    order: taken ? Math.max(0, ...Object.values(tabs()).map((t) => t.order)) + 1 : c.order,
+    favicon: c.favicon,
+  };
+  tabs.set({ ...tabs(), [id]: ent });
+  openTabInGroup(id, targetGroupId());
+  scheduleSave();
+  return id;
 }
 
 export function sleepTab(id: string) {

@@ -1,11 +1,12 @@
 // kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
 import { mount, signal, effect, View, Text, keymap } from "nsh";
 import { DockArea, type DockAreaLayout, type DockTab, type DockDropIndicator } from "nsh/base";
-import { Window } from "nsh/desktop";
+import { Window, Menu } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
   bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
+  reopenClosedTab, closedStack,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, addrRefs, listDrag, dragPanValues } from "./src/ui";
 import { signal as signal2 } from "nsh";
@@ -95,7 +96,68 @@ const TOOL_TITLES: Record<string, string> = {
   extensions: "Extensions",
 };
 
+// the browser panel currently active in the focused viewport, if any
+function focusedTabKey(): string | null {
+  const l = layout();
+  if (!l) return null;
+  for (const g of allGroupsInCenter(l)) {
+    if (g.id === focusedGroupId()) {
+      const key = (g.panels ?? [])[g.activeIndex ?? 0];
+      return key && key.startsWith("tab:") ? key : null;
+    }
+  }
+  return null;
+}
+
 function App() {
+  // application menu: the macOS menu bar, whose shortcuts work app-wide.
+  // reactive — the reopen item dims when there is nothing to reopen.
+  effect(() => {
+    Menu.setApplicationMenu([
+      {
+        label: "File",
+        submenu: [
+          { label: "New Tab", shortcut: "mod+t", onSelect: () => createTab("") },
+          { type: "separator" },
+          {
+            label: "Reopen Closed Tab",
+            shortcut: "mod+shift+t",
+            disabled: closedStack().length === 0,
+            onSelect: () => reopenClosedTab(),
+          },
+          { type: "separator" },
+          {
+            label: "Close Tab",
+            shortcut: "mod+w",
+            disabled: !focusedTabKey(),
+            onSelect: () => { const key = focusedTabKey(); const id = key ? tabIdOf(key) : null; if (id) closeTab(id); },
+          },
+        ],
+      },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "Window",
+        submenu: [
+          { role: "minimize" },
+          { role: "zoom" },
+          { type: "separator" },
+          { role: "toggleFullScreen" },
+        ],
+      },
+    ]);
+  });
+
   effect(() => {
     if (!booted()) return;
     if (!layout()) {
