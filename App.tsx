@@ -235,7 +235,7 @@ function App() {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
-    return <View class="flex-1 flex-col bg-muted/40">{inner}</View>;
+    return <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0" }}>{inner}</View>;
   };
 
   const renderTab = (tab: DockTab) => {
@@ -243,16 +243,8 @@ function App() {
     const tid = tabIdOf(key);
     // browser panels: no horizontal strip — the vertical tab list is the only tab UI.
     // a zero-size tab collapses the whole bar, which sizes purely to its content.
-    if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
-    const title = TOOL_TITLES[key] ?? key;
-    return (
-      <View
-        class={"flex-row items-center gap-1 max-w-40 px-2 py-1 " + (tab.active ? "bg-muted" : "")}
-        style={{ cursor: "default" }}
-      >
-        <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
-      </View>
-    );
+    // islands: no textual panel titles anywhere — each surface reads by itself
+    return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
   };
 
   const panelTitle = (key: string): string => {
@@ -345,7 +337,7 @@ function App() {
           }
         }
       }}
-      handleClass="bg-border group-active:bg-primary"
+      handleClass="bg-transparent"
       tabBarClass="flex-row bg-background"
       tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"

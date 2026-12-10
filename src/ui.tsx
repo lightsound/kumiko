@@ -547,7 +547,13 @@ const FIND_BOOTSTRAP = `
             var v = visCache.get(el);
             if (v === undefined) {
               var cs = getComputedStyle(el);
-              v = (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse') ? 1 : 0;
+              // screen-reader-only text is not display:none but clips to zero:
+              // it must not count, or the first hits point nowhere visible
+              var clipped = (cs.clip && cs.clip.indexOf('rect(0') === 0) ||
+                (cs.clipPath && cs.clipPath.indexOf('inset(50%') === 0) ||
+                (cs.clipPath && cs.clipPath.indexOf('inset(100%') === 0) ||
+                cs.fontSize === '0px';
+              v = (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && !clipped) ? 1 : 0;
               visCache.set(el, v);
             }
             if (!v) return false;
