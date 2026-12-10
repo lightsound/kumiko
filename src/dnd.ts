@@ -250,19 +250,21 @@ function hitTestFavReorder(x: number, y: number, tabId: string): { section: stri
   if (!favoritesRect || !favMetrics.length) return null;
   const r = favoritesRect;
   if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
-  if (tabs()[tabId]?.kind !== "favorite") return null;
+  const isFav = tabs()[tabId]?.kind === "favorite";
   const stationaryCount = favMetrics.filter((m) => m.id !== tabId).length;
   const row = Math.max(0, Math.floor((y - favGeo.top) / favGeo.rowPitch + 0.5));
   const col = Math.max(0, Math.min(favGeo.cols, Math.floor((x - favGeo.left) / favGeo.colPitch + 0.5)));
   const index = Math.max(0, Math.min(stationaryCount, row * favGeo.cols + col));
-  // dropping back home changes nothing, so the preview stays out of it
-  const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
-  let home = 0;
-  for (const row2 of rows) {
-    if (row2.id === tabId) break;
-    home++;
+  if (isFav) {
+    // dropping back home changes nothing, so the preview stays out of it
+    const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
+    let home = 0;
+    for (const row2 of rows) {
+      if (row2.id === tabId) break;
+      home++;
+    }
+    if (index === home) return null;
   }
-  if (index === home) return null;
   return { section: "favorite", index };
 }
 
@@ -295,8 +297,9 @@ function moveListDrag(tabId: string, g: any) {
   const x = g.moveX;
   const y = g.moveY;
   dragPos.set({ x, y });
-  const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
-  const reorder = target ? null : hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
+  const favReorder = hitTestFavReorder(x, y, tabId);
+  const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
+  const reorder = target ? null : favReorder ?? hitTestReorder(x, y, tabId);
   const sameTarget = (cur.target?.kind ?? null) === (target?.kind ?? null) && (cur.target?.groupId ?? null) === (target?.groupId ?? null);
   const sameReorder = (cur.reorder?.section ?? null) === (reorder?.section ?? null) && (cur.reorder?.index ?? null) === (reorder?.index ?? null);
   if (!sameTarget || !sameReorder) listDrag.set({ ...cur, target, reorder });
@@ -308,18 +311,20 @@ function endListDrag(tabId: string, g: any) {
   if (d) {
     const x = dragPos().x;
     const y = dragPos().y;
-    const target = hitTestViewport(x, y, tabId) ?? hitTestFavorites(x, y, tabId);
+    const favReorder = hitTestFavReorder(x, y, tabId);
+    const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
     console.log("DROP target", JSON.stringify(target));
     if (target) {
       if (target.kind === "favorite") convertToFavorite(tabId);
       else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else {
-      const reorder = hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
+      const reorder = favReorder ?? hitTestReorder(x, y, tabId);
       console.log("DROP reorder", JSON.stringify(reorder));
       if (reorder) {
         if (reorder.section === "favorite") {
-          reorderFavorites([tabId], reorder.index);
+          if (tabs()[tabId]?.kind === "favorite") reorderFavorites([tabId], reorder.index);
+          else { convertToFavorite(tabId); reorderFavorites([tabId], reorder.index); }
         } else if (tabs()[tabId]?.kind === "favorite") {
           convertToNormal(tabId, reorder.index);
         } else {

@@ -279,13 +279,14 @@ function topLeftPanelKey(): string | null {
     // own top padding, but the dock's panel drag starts from it. the strip of
     // whatever panel sits at the left dock's top grows to clear the lights
     if (tid) {
-      const grp = findGroupOfPanel(centerOf(layout()), key);
-      const groupSize = Math.max(1, ((grp as any)?.panels ?? [key]).length);
+      // one continuous strip per panel: only the first segment renders, the
+      // rest collapse — per-segment copies would gap like the early tool strips
+      if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
       return (
         <View
           style={{
             height: 4,
-            width: Math.max(24, ((panelWidths()[key] ?? 240) - 8) / groupSize),
+            width: Math.max(24, (panelWidths()[key] ?? 240) - 8),
             marginLeft: 4, marginTop: 4,
             borderTopLeftRadius: 10, borderTopRightRadius: 10,
             backgroundColor: "#ffffff",
@@ -441,17 +442,6 @@ function topLeftPanelKey(): string | null {
             </View>
           </View>
         </If>
-        <View
-          class="absolute px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90"
-          style={{
-            left: dragPos().x + 10,
-            top: dragPos().y - 10,
-          }}
-        >
-          <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
-            {listDrag()?.title ?? ""}
-          </Text>
-        </View>
       </View>
     </If>
     </View>
