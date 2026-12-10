@@ -274,12 +274,7 @@ function topLeftPanelKey(): string | null {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
-    const underLights = key === topLeftPanelKey();
-    return (
-      <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0", paddingTop: underLights ? 24 : 0 }}>
-        {inner}
-      </View>
-    );
+    return <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0" }}>{inner}</View>;
   };
 
   const renderTab = (tab: DockTab) => {
@@ -287,13 +282,13 @@ function topLeftPanelKey(): string | null {
     const tid = tabIdOf(key);
     // browser panels: no horizontal strip — the vertical tab list is the only tab UI.
     // a zero-size tab collapses the whole bar, which sizes purely to its content.
-    // no textual titles, but the panel still needs a drag handle: a slim grip
-    // strip the width of the bar, quiet unless the pointer looks for it
-    return (
-      <View class="flex-1 flex-row items-center justify-center" style={{ height: 10, minWidth: 60 }}>
-        <View style={{ width: 28, height: 3, borderRadius: 2, backgroundColor: "rgba(120,130,145,0.45)" }} />
-      </View>
-    );
+    // browser panels never show a strip — the vertical tab list is their ui.
+    // tool panels get a slim transparent grab strip: it reads as the panel's
+    // own top padding, but the dock's panel drag starts from it. the strip of
+    // whatever panel sits at the left dock's top grows to clear the lights
+    if (tid) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+    const underLights = tab.panel === topLeftPanelKey();
+    return <View class="flex-1" style={{ height: underLights ? 30 : 8, minWidth: 60 }} />;
   };
 
   const panelTitle = (key: string): string => {
