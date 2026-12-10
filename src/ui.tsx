@@ -4,7 +4,6 @@ import { Menu } from "nsh/desktop";
 import { Button, Input, Command } from "nsh/base";
 import { tabs, spaces, activeSpaceId, panelKey, updateTab, activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, splitViewportWithNewTab, moveTabToGroup, targetGroupId, unsplitGroup, layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText } from "./store";
 import {
-  listDrag, dragMovers, rowPanResponder, previewOrder,
   viewportRootRefs, viewportProbeRefs, rowRefs, favRefs, favoritesRootRef, favoritesProbeRef,
 } from "./dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "./uistate";

@@ -3,7 +3,7 @@
 import { signal, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
 import { tabs, activateTab } from "../store";
-import { rowPanResponder, dragMovers, listDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
+import { containerPanResponder, dragTouchRow, dragMovers, listDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
 
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
@@ -29,7 +29,6 @@ function FavIcon(props: { tab: any }) {
 
 function FavItem(props: { tabId: string; index: number }) {
   const tt = () => tabs()[props.tabId];
-  const responder = rowPanResponder(props.tabId);
   const dimmed = () => {
     const d = listDrag();
     if (!d) return false;
@@ -41,7 +40,7 @@ function FavItem(props: { tabId: string; index: number }) {
         if (r) favRefs.set(props.tabId, r);
         else favRefs.delete(props.tabId);
       }}
-      {...responder.panHandlers}
+      onTouchStart={() => { dragTouchRow.current = props.tabId; }}
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={tt()?.title || tt()?.url || ""}>
@@ -52,6 +51,7 @@ function FavItem(props: { tabId: string; index: number }) {
 }
 
 export function FavoritesPanel() {
+  const gridResponder = containerPanResponder();
   const favs = () => previewOrder(Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order), "favorite");
   return (
     <View
@@ -60,7 +60,7 @@ export function FavoritesPanel() {
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">
-        <View class="flex-row flex-wrap gap-1 px-3 pb-3 pt-1">
+        <View class="flex-row flex-wrap gap-1 px-3 pb-3 pt-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridResponder.panHandlers}>
           {favs().map((t, i) => (
             <FavItem tabId={t.id} index={i} />
           ))}

@@ -330,15 +330,33 @@ function endListDrag(tabId: string, g: any) {
   listDrag.set(null);
 }
 
-// a row's pan responder: claims the gesture once the touch moves a few points
-// (plain clicks never trigger it), then streams positions into the drag engine
-export function rowPanResponder(tabId: string) {
+// the row the finger started on, reported by each row's touchstart — read by
+// the container's responder when the gesture actually moves
+export const dragTouchRow: { current: string | null } = { current: null };
+
+// one pan responder for a whole list container: claims the gesture once the
+// touch moves a few points (plain clicks never trigger it), then streams
+// positions into the drag engine. the container never reparents mid-gesture,
+// unlike the rows the preview reorders — this is what keeps drags alive
+export function containerPanResponder() {
   return PanResponder.create({
-    onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
-    onPanResponderGrant: (_e, g) => { void startListDrag(tabId, g); },
-    onPanResponderMove: (_e, g) => moveListDrag(tabId, g),
-    onPanResponderRelease: (_e, g) => endListDrag(tabId, g),
-    onPanResponderTerminate: () => listDrag.set(null),
+    onMoveShouldSetPanResponder: (_e, g) => dragTouchRow.current != null && (Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3),
+    onPanResponderGrant: (_e, g) => {
+      if (dragTouchRow.current) void startListDrag(dragTouchRow.current, g);
+    },
+    onPanResponderMove: (_e, g) => {
+      const cur = listDrag();
+      if (cur) moveListDrag(cur.tabId, g);
+    },
+    onPanResponderRelease: (_e, g) => {
+      const cur = listDrag();
+      if (cur) endListDrag(cur.tabId, g);
+      dragTouchRow.current = null;
+    },
+    onPanResponderTerminate: () => {
+      listDrag.set(null);
+      dragTouchRow.current = null;
+    },
   });
 }
 // rows in their would-be order while a drag hovers a reorder: the movers leave

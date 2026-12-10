@@ -7,7 +7,7 @@ import {
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
   layout, panelKey, allGroupsInCenter,
 } from "../store";
-import { rowPanResponder, dragMovers, listDrag, previewOrder, rowRefs } from "../dnd";
+import { containerPanResponder, dragTouchRow, dragMovers, listDrag, previewOrder, rowRefs } from "../dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
 function TabRow(props: { tabId: string }) {
@@ -21,7 +21,6 @@ function TabRow(props: { tabId: string }) {
     else s.add(props.tabId);
     selectedTabIds.set(s);
   };
-  const responder = rowPanResponder(props.tabId);
   // rows the drag would move render dimmed in the preview: they stay in the
   // list as the placeholder gap, the floating overlay carries the real one
   const dimmed = () => {
@@ -83,7 +82,7 @@ function TabRow(props: { tabId: string }) {
         (dimmed() ? "opacity-30 " : tt.sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}
-      {...responder.panHandlers}
+      onTouchStart={() => { dragTouchRow.current = props.tabId; }}
       onContextMenu={openMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
@@ -140,6 +139,7 @@ function TabRow(props: { tabId: string }) {
 }
 
 export function TabsPanel() {
+  const listResponder = containerPanResponder();
   const sp = () => spaces().find((s) => s.id === activeSpaceId());
   const pinned = () =>
     Object.values(tabs())
@@ -186,7 +186,7 @@ export function TabsPanel() {
           ], e?.pagePosition);
         }}
       >
-        <View class="flex-col gap-0.5 p-1">
+        <View class="flex-col gap-0.5 p-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...listResponder.panHandlers}>
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
