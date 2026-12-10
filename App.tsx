@@ -290,10 +290,9 @@ function topLeftPanelKey(): string | null {
     const underLights = tab.panel === topLeftPanelKey();
     return (
       <View
-        class="flex-1"
         style={{
-          height: underLights ? 30 : 12, minWidth: 60,
-          marginLeft: 4, marginRight: 4, marginTop: 4,
+          height: underLights ? 30 : 12, width: 4000,
+          marginLeft: 4, marginTop: 4,
           borderTopLeftRadius: 10, borderTopRightRadius: 10,
           backgroundColor: "#ffffff",
         }}
