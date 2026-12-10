@@ -10,6 +10,30 @@ import {
 import { containerPanResponder, dragTouchRow, dragMovers, listDrag, previewOrder, rowRefs } from "../dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
+
+// the placeholder gap for an incoming tab, rendered as the row it would
+// become: icon and title, ghosted — no refs, no gestures
+function PhantomRow() {
+  const dt = () => {
+    const d = listDrag();
+    return d ? tabs()[d.tabId] : null;
+  };
+  const tt = dt();
+  if (!tt) return <View />;
+  return (
+    <View class="flex-row items-center gap-1.5 px-2 py-1 rounded bg-primary/10 opacity-50">
+      {tt.favicon ? (
+        <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
+      ) : (
+        <View style={{ width: 14, height: 14 }} />
+      )}
+      <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+        {tt.title || tt.url || "New tab"}
+      </Text>
+    </View>
+  );
+}
+
 function TabRow(props: { tabId: string }) {
   const t = () => tabs()[props.tabId];
   const tt = t();
@@ -191,13 +215,13 @@ export function TabsPanel() {
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
               {previewOrder(pinned(), "pinned").map((t) => (
-                <TabRow tabId={t.id} />
+                t.__phantom ? <PhantomRow /> : <TabRow tabId={t.id} />
               ))}
               <View class="h-px bg-border my-1" />
             </View>
           )}
           {previewOrder(normals(), "normal").map((t) => (
-            <TabRow tabId={t.id} />
+            t.__phantom ? <PhantomRow /> : <TabRow tabId={t.id} />
           ))}
         </View>
       </Scroll>

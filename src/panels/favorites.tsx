@@ -63,7 +63,9 @@ export function FavoritesPanel() {
         <View class="flex-row flex-wrap gap-1 px-3 pb-3 pt-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridResponder.panHandlers}>
           {favs().map((t, i) => (
             t.__phantom
-              ? <View style={{ width: 36, height: 28, borderRadius: 6, backgroundColor: "rgba(0,0,0,0.08)" }} />
+              ? <View class="items-center justify-center opacity-50" style={{ width: 36, height: 28, borderRadius: 6, backgroundColor: "rgba(0,0,0,0.08)" }}>
+                  <FavIcon tab={tabs()[listDrag()?.tabId ?? ""]} />
+                </View>
               : <FavItem tabId={t.id} index={i} />
           ))}
         </View>

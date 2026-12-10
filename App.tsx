@@ -319,10 +319,10 @@ function DragIcon(props: { tabId: string }) {
       return (
         <View
           style={{
-            height: 4,
+            height: 8,
             width: stripWidth(),
             marginLeft: 4, marginTop: 4,
-            borderTopLeftRadius: 2, borderTopRightRadius: 2,
+            borderTopLeftRadius: 6, borderTopRightRadius: 6,
             backgroundColor: "#ffffff",
           }}
         />
@@ -479,8 +479,8 @@ function DragIcon(props: { tabId: string }) {
         <View
           class="absolute items-center justify-center rounded-md bg-popover border border-border"
           style={{
-            left: dragPos().x + 3,
-            top: dragPos().y + 3,
+            left: dragPos().x,
+            top: dragPos().y,
             width: 28, height: 28,
             pointerEvents: "none",
           }}
