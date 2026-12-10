@@ -1,2 +1,4 @@
 .nsh/
 target/
+node_modules/
+.fallow/

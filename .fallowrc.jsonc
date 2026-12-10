@@ -1,0 +1,28 @@
+{
+  // kumiko — strictest fallow configuration.
+  // NSH is unknown to fallow's framework detection: the app's entries are declared by hand.
+  "entry": ["App.tsx", "smoke.test.tsx", "drift.test.tsx"],
+  "ignorePatterns": [".nsh/**", "ext/**"],
+  "includeEntryExports": true,
+  "duplicates": {
+    "enabled": true,
+    "mode": "strict",
+    "near": true,
+    "minTokens": 30,
+    "minLines": 4,
+    "threshold": 0.0
+  },
+  "health": {
+    "maxCyclomatic": 10,
+    "maxCognitive": 8,
+    "maxCrap": 20.0,
+    "maxUnitSize": 40
+  },
+  "rules": {
+    "unused-files": "error",
+    "unused-exports": "error",
+    "unused-types": "error",
+    "private-type-leaks": "error",
+    "deprecated-exports-in-use": "error"
+  }
+}

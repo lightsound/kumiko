@@ -27,7 +27,7 @@ export interface Space {
   arrangement: string[][] | null;
 }
 
-type Tree = any;
+export type Tree = any;
 
 export const tabs = signal<Record<string, TabEntity>>({});
 export const spaces = signal<Space[]>([]);
@@ -40,11 +40,11 @@ export const panelKey = (tabId: string) => `tab:${tabId}`;
 export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) : null);
 
 let seq = 1;
-export const newId = () => `${Date.now().toString(36)}-${seq++}`;
+const newId = () => `${Date.now().toString(36)}-${seq++}`;
 
 let orderSeq = 1;
-export const newOrder = () => orderSeq++;
-export function seedOrderSeq() {
+const newOrder = () => orderSeq++;
+function seedOrderSeq() {
   for (const t of Object.values(tabs())) if ((t.order ?? 0) >= orderSeq) orderSeq = t.order + 1;
 }
 
@@ -54,7 +54,7 @@ let nodeSeq = 1;
 export const newNodeId = () => nodeSeq++;
 
 // give every node without an id a fresh one, and move the allocator past the tree's maximum.
-export function ensureNodeIds(l: DockAreaLayout) {
+function ensureNodeIds(l: DockAreaLayout) {
   let max = 0;
   const scan = (node: Tree) => {
     if (!node) return;
@@ -75,7 +75,7 @@ export function ensureNodeIds(l: DockAreaLayout) {
 
 // ---------- layout tree utilities ----------
 
-export function walkNodes(node: Tree, fn: (n: Tree, parent: Tree | null) => void, parent: Tree | null = null) {
+function walkNodes(node: Tree, fn: (n: Tree, parent: Tree | null) => void, parent: Tree | null = null) {
   if (!node) return;
   fn(node, parent);
   if (node.type === "split") for (const c of node.children ?? []) walkNodes(c, fn, node);
@@ -102,7 +102,7 @@ export function allGroupsInCenter(l: DockAreaLayout | null): Tree[] {
 }
 
 // insert panel key into group (by group id), activating it. Returns new layout (immutable copy).
-export function withPanelInserted(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
+function withPanelInserted(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   walkNodes((copy as any).center, (n) => {
     if (n.type === "tabs" && n.id === groupId) {
@@ -114,7 +114,7 @@ export function withPanelInserted(l: DockAreaLayout, groupId: number, key: strin
   return copy;
 }
 
-export function withPanelRemoved(l: DockAreaLayout, key: string): DockAreaLayout {
+function withPanelRemoved(l: DockAreaLayout, key: string): DockAreaLayout {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   const strip = (node: Tree) => {
     if (!node) return;
@@ -136,7 +136,7 @@ export function withPanelRemoved(l: DockAreaLayout, key: string): DockAreaLayout
 }
 
 // extract arrangement template of a space's visible browser panels from center, in reading order
-export function extractArrangement(l: DockAreaLayout | null, keys: Set<string>): string[][] {
+function extractArrangement(l: DockAreaLayout | null, keys: Set<string>): string[][] {
   const out: string[][] = [];
   for (const g of allGroupsInCenter(l)) {
     const mine = (g.panels ?? []).filter((p: string) => keys.has(p));
@@ -147,14 +147,14 @@ export function extractArrangement(l: DockAreaLayout | null, keys: Set<string>):
 
 // ---------- panel visibility ----------
 
-export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions"]);
+const TOOL_PANELS = new Set(["tabs", "favorites", "extensions"]);
 
-export function isBrowserPanel(key: string) {
+function isBrowserPanel(key: string) {
   return key.startsWith("tab:");
 }
 
 // a browser tab is visible if it belongs to the active space or is a favorite (and awake)
-export function panelVisible(key: string): boolean {
+function panelVisible(key: string): boolean {
   const tid = tabIdOf(key);
   if (!tid) return true; // tool panels always visible
   const t = tabs()[tid];
@@ -179,7 +179,7 @@ export const panelsOptions = computed(() => {
 });
 
 // awake browser keys of a space (incl. favorites logic handled by caller)
-export function awakeKeysOfSpace(spaceId: string): Set<string> {
+function awakeKeysOfSpace(spaceId: string): Set<string> {
   const s = new Set<string>();
   for (const t of Object.values(tabs())) {
     if (t.sleeping) continue;
@@ -214,7 +214,7 @@ export function scheduleSave() {
   }, 400);
 }
 
-export async function loadState(): Promise<Persisted | null> {
+async function loadState(): Promise<Persisted | null> {
   try {
     const raw = await Storage.getItem(SAVE_KEY);
     if (!raw) return null;
@@ -298,7 +298,7 @@ export function targetGroupId(): number | null {
   return null; // caller creates a fresh group
 }
 
-export function openTabInGroup(tabId: string, groupId: number | null) {
+function openTabInGroup(tabId: string, groupId: number | null) {
   const l = layout();
   if (!l) return;
   const key = panelKey(tabId);
@@ -397,7 +397,7 @@ export function sleepTab(id: string) {
   updateTab(id, { sleeping: true });
 }
 
-export function wakeTab(id: string) {
+function wakeTab(id: string) {
   const t = tabs()[id];
   if (!t) return;
   updateTab(id, { sleeping: false });
@@ -408,7 +408,7 @@ export function wakeTab(id: string) {
 // insert a fresh group holding `key` beside the group `groupId`, along axis ("horizontal" = left/right, "vertical" = above/below).
 // `after` places the new group after (right/below) or before (left/above) the target.
 // returns the new layout, or null when the group is not in the center.
-export function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, axis: "horizontal" | "vertical", after: boolean = true): DockAreaLayout | null {
+function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, axis: "horizontal" | "vertical", after: boolean = true): DockAreaLayout | null {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   const newGroup: Tree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
   let done = false;
@@ -716,7 +716,7 @@ export function convertToFavorite(id: string) {
   scheduleSave();
 }
 
-export function addFavorite(url: string, title: string) {
+function addFavorite(url: string, title: string) {
   // dedupe by url
   for (const t of Object.values(tabs())) {
     if (t.kind === "favorite" && t.url === url) return t.id;
@@ -730,7 +730,7 @@ export function addFavorite(url: string, title: string) {
   return id;
 }
 
-export function removeFavorite(id: string) {
+function removeFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "favorite") return;
   const l = layout();

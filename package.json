@@ -1,0 +1,8 @@
+{
+  "name": "kumiko",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "fallow": "^3.56.0"
+  }
+}

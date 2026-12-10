@@ -132,3 +132,18 @@ Positions are consistently valid.
   `pointerEvents: "none"` in style (it is a ViewStyle, not a ViewProp).
 - Open watch item: rows capture pans, which may fight vertical scrolling of the tab list.
   If scrolling suffers, constrain with `panActivation`.
+
+## 2025-12-10: fallow at strictest settings (dead code gated clean)
+
+- package.json exists now, but only for dev tooling (fallow). kumiko has no runtime
+  npm dependencies: NSH is the whole toolchain — bundler, typechecker (TypeScript 7
+  native), test runner, module manager (nshm). Do not add runtime deps via npm.
+- `.fallowrc.jsonc`: strictest viable config — strict duplication, complexity ceilings
+  (cyclomatic 10 / cognitive 8 / unit 40 lines), all dead-code rules at error.
+- Entry points are declared manually (`App.tsx`, the tests): fallow cannot know NSH's
+  mounting. Anything exported but unused app-internally is dead, since no outside
+  consumer exists.
+- Health (complexity) findings are baselined (`.fallow-health-baseline.json`):
+  `fallow audit` gates only NEW problems. Dead code stays at zero, unbaselined.
+- measure() `size` does not exist on its result type at all (bounds/pagePosition only,
+  sizes NaN): the probe technique is the only way. Confirmed again for the find field.

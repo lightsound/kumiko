@@ -12,9 +12,9 @@ import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, fi
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
-export const dockDragging = signal2(false);
+const dockDragging = signal2(false);
 
-export function focusAddressBar(tabId: string) {
+function focusAddressBar(tabId: string) {
   const r = addrRefs.get(tabId);
   try { r?.focus?.(); } catch {}
 }
@@ -46,7 +46,7 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
 }
 
 // active browser tab id of the focused viewport group
-export function focusedActiveTabId(): string | null {
+function focusedActiveTabId(): string | null {
   const l = layout();
   if (!l) return null;
   const groups = allGroupsInCenter(l);

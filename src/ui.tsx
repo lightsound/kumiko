@@ -4,7 +4,7 @@ import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
-  activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId, convertToFavorite,
+  activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, convertToFavorite,
   splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup, reorderRowsWithinSection,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
 } from "./store";
@@ -22,13 +22,13 @@ export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
 // ---------------- vertical-list drag & drop onto viewports ----------------
 
 // viewport root refs by tab id (measured for drop hit-testing)
-export const viewportRootRefs = new Map<string, any>();
+const viewportRootRefs = new Map<string, any>();
 // bottom-right probe refs by tab id: measure() positions are valid but sizes come out NaN,
 // so a viewport's size is (probe position - root position)
-export const viewportProbeRefs = new Map<string, any>();
+const viewportProbeRefs = new Map<string, any>();
 // favorites panel root + probe: dropping a row on it favorites the tab
-export const favoritesRootRef: { current: any } = { current: null };
-export const favoritesProbeRef: { current: any } = { current: null };
+const favoritesRootRef: { current: any } = { current: null };
+const favoritesProbeRef: { current: any } = { current: null };
 
 export interface DragRect { x: number; y: number; w: number; h: number }
 export interface DragTargetInfo {
@@ -48,11 +48,11 @@ export const listDrag = signal<{
 } | null>(null);
 
 // rows register their refs so a drag can measure where every row sits
-export const rowRefs = new Map<string, any>();
+const rowRefs = new Map<string, any>();
 
 // the rows a drag would move: the dragged row's whole selection when it is
 // selected, constrained to its own section, else the row alone
-export function dragMovers(d: { tabId: string }): Set<string> {
+function dragMovers(d: { tabId: string }): Set<string> {
   const t = tabs()[d.tabId];
   if (!t) return new Set([d.tabId]);
   const sel = selectedTabIds();
@@ -297,12 +297,12 @@ function endListDrag(tabId: string, e: any) {
 }
 
 // multi-select in vertical tabs
-export const selectedTabIds = signal<Set<string>>(new Set());
+const selectedTabIds = signal<Set<string>>(new Set());
 // range-selection anchor: the row last plain-clicked, as macOS lists keep it
-export const selectionAnchor = signal<string | null>(null);
+const selectionAnchor = signal<string | null>(null);
 
 // every row of the active space in display order (pinned first, then normal)
-export function rowOrder(): string[] {
+function rowOrder(): string[] {
   const mine = (kind: string) =>
     Object.values(tabs())
       .filter((t) => t.kind === kind && t.spaceId === activeSpaceId())
@@ -312,7 +312,7 @@ export function rowOrder(): string[] {
 }
 
 // select the inclusive range between the anchor and `id`; falls back to the row alone without an anchor
-export function selectRangeTo(id: string) {
+function selectRangeTo(id: string) {
   const rows = rowOrder();
   const anchor = selectionAnchor();
   const ai = anchor ? rows.indexOf(anchor) : -1;
@@ -325,11 +325,11 @@ export function selectRangeTo(id: string) {
   selectedTabIds.set(new Set(rows.slice(lo, hi + 1)));
 }
 
-export function displayUrl(url: string): string {
+function displayUrl(url: string): string {
   return url.startsWith("about:") ? "" : url;
 }
 
-export function normalizeUrl(input: string): string {
+function normalizeUrl(input: string): string {
   const s = input.trim();
   if (!s) return "";
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return s;
