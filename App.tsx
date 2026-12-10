@@ -287,6 +287,7 @@ function App() {
 
   return (
     <View class="size-full" style={{ cursor: dockDragging() ? "grabbing" : "default" }}>
+    <View class="flex-1" style={{ padding: 4, backgroundColor: "#ccd5e0" }}>
     <If
       when={booted() && !!layout()}
       else={
@@ -296,7 +297,7 @@ function App() {
       }
     >
     <DockArea
-      class="size-full bg-background"
+      class="size-full"
       layout={layout()}
       panels={panelsOptions()}
       onLayoutChange={(e) => {
@@ -338,7 +339,7 @@ function App() {
         }
       }}
       handleClass="bg-transparent"
-      tabBarClass="flex-row bg-background"
+      tabBarClass="flex-row h-0 overflow-hidden bg-transparent"
       tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
       renderDropIndicator={renderDropIndicator}
@@ -347,6 +348,7 @@ function App() {
       renderPanel={renderPanel}
     />
     </If>
+    </View>
     {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
         boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
     <If when={dockDragging() || listDrag() != null}>
@@ -406,7 +408,7 @@ bootstrap().then(() => {
 });
 
 mount(() => (
-  <Window id="main" title="kumiko" defaultSize={{ width: 1680, height: 1050 }}>
+  <Window id="main" title="kumiko" defaultSize={{ width: 1680, height: 1050 }} titleBar={{ style: "hidden" }}>
     <App />
   </Window>
 ));
