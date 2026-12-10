@@ -5,7 +5,7 @@ import { Button, Input } from "nsh/base";
 import {
   tabs, spaces, activeSpaceId, focusedGroupId, panelKey, tabIdOf, updateTab,
   activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, addFavorite, removeFavorite, newId,
-  splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup,
+  splitViewportWithNewTab, moveTabToGroup, moveTabToSplit, targetGroupId, unsplitGroup, reorderRowsWithinSection,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText,
 } from "./store";
 
@@ -39,7 +39,79 @@ export const listDrag = signal<{
   x: number;
   y: number;
   target: DragTargetInfo | null;
+  reorder: { section: string; index: number } | null;
 } | null>(null);
+
+// rows register their refs so a drag can measure where every row sits
+export const rowRefs = new Map<string, any>();
+
+// the rows a drag would move: the dragged row's whole selection when it is
+// selected, constrained to its own section, else the row alone
+export function dragMovers(d: { tabId: string }): Set<string> {
+  const t = tabs()[d.tabId];
+  if (!t) return new Set([d.tabId]);
+  const sel = selectedTabIds();
+  if (sel.has(d.tabId) && sel.size > 1) {
+    const out = new Set<string>();
+    for (const x of Object.values(tabs())) {
+      if (sel.has(x.id) && x.kind === t.kind && x.spaceId === t.spaceId) out.add(x.id);
+    }
+    return out;
+  }
+  return new Set([d.tabId]);
+}
+
+// measured row positions of the dragged row's section, captured at drag start
+let dragRowMetrics: { id: string; top: number; mid: number }[] = [];
+let dragRowsSpan = { top: 0, bottom: 0 };
+let dragMinViewportX = Infinity;
+
+async function measureRows(tabId: string) {
+  const t = tabs()[tabId];
+  if (!t) return;
+  const kind = t.kind;
+  const rows = Object.values(tabs())
+    .filter((x) => x.kind === kind && x.spaceId === activeSpaceId())
+    .sort((a, b) => a.order - b.order);
+  const ms = await Promise.all(
+    rows.map((r) => {
+      const ref = rowRefs.get(r.id);
+      if (!ref) return Promise.resolve(null);
+      try { return ref.measure(); } catch { return Promise.resolve(null); }
+    })
+  );
+  const tops: { id: string; top: number }[] = [];
+  rows.forEach((r, i) => {
+    const m = ms[i];
+    if (m && m.pagePosition && isFinite(m.pagePosition.y)) tops.push({ id: r.id, top: m.pagePosition.y });
+  });
+  // row pitch from the first positive gap (rows are uniform), 30 as fallback
+  let pitch = 30;
+  for (let i = 1; i < tops.length; i++) {
+    const d = tops[i].top - tops[i - 1].top;
+    if (d > 8) { pitch = d; break; }
+  }
+  dragRowMetrics = tops.map((r) => ({ ...r, mid: r.top + pitch / 2 }));
+  dragRowsSpan = {
+    top: tops.length ? tops[0].top - 8 : 0,
+    bottom: tops.length ? tops[tops.length - 1].top + pitch + 8 : 0,
+  };
+}
+
+// insertion index over the stationary rows of the section, or null when the
+// pointer is outside the list's territory
+function hitTestReorder(x: number, y: number, tabId: string): { section: string; index: number } | null {
+  if (!dragRowMetrics.length) return null;
+  if (isFinite(dragMinViewportX) && x >= dragMinViewportX - 2) return null;
+  if (y < dragRowsSpan.top || y > dragRowsSpan.bottom) return null;
+  const t = tabs()[tabId];
+  if (!t) return null;
+  const movers = dragMovers({ tabId });
+  const stationary = dragRowMetrics.filter((r) => !movers.has(r.id));
+  let index = 0;
+  for (const r of stationary) if (y > r.mid) index++;
+  return { section: t.kind, index };
+}
 
 // derived animated nodes of the drag in progress (raw pan value minus its baseline at drag
 // start: pan values keep their final translation after a drop, so binding them directly drifts
@@ -123,6 +195,9 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
   dragPanValues.x = px.sub(bx);
   dragPanValues.y = py.sub(by);
   viewportRects = await measureViewports();
+  dragMinViewportX = Infinity;
+  for (const r of viewportRects.values()) dragMinViewportX = Math.min(dragMinViewportX, r.x);
+  await measureRows(tabId);
   const t = tabs()[tabId];
   listDrag.set({
     tabId,
@@ -132,6 +207,7 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
     x: e.origin.x,
     y: e.origin.y,
     target: null,
+    reorder: null,
   });
   stopDragPolling();
   dragTimer = setInterval(async () => {
@@ -149,8 +225,9 @@ async function startListDrag(tabId: string, e: any, px: any, py: any) {
     const x = d.ox + vx;
     const y = d.oy + vy;
     const target = hitTestViewport(x, y, tabId);
+    const reorder = target ? null : hitTestReorder(x, y, tabId);
     const cur = listDrag();
-    if (cur) listDrag.set({ ...cur, x, y, target });
+    if (cur) listDrag.set({ ...cur, x, y, target, reorder });
   }, 33);
 }
 
@@ -164,6 +241,15 @@ function endListDrag(tabId: string, e: any) {
     if (target && !e.cancelled) {
       if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
+    } else if (!e.cancelled) {
+      const reorder = hitTestReorder(x, y, tabId);
+      if (reorder) {
+        const movers = dragMovers({ tabId });
+        reorderRowsWithinSection(
+          Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
+          reorder.index
+        );
+      }
     }
   }
   listDrag.set(null);
@@ -490,6 +576,10 @@ function TabRow(props: { tabId: string }) {
       onContextMenu={openMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
+      ref={(r) => {
+        if (r) rowRefs.set(props.tabId, r);
+        else rowRefs.delete(props.tabId);
+      }}
     >
       {tt.favicon ? (
         <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
@@ -555,6 +645,33 @@ export function TabsPanel() {
     selectedTabIds.set(new Set());
   };
 
+  // insertion-indicator placement: the drag hit-test counts stationary rows
+  // only, so a line belongs before the stationary row whose count matches
+  const lineBefore = (section: string, rowId: string) => {
+    const d = listDrag();
+    const r = d?.reorder;
+    if (!d || !r || r.section !== section) return false;
+    const movers = dragMovers(d);
+    if (movers.has(rowId)) return false;
+    const rows = section === "pinned" ? pinned() : normals();
+    let si = 0;
+    for (const row of rows) {
+      if (row.id === rowId) break;
+      if (!movers.has(row.id)) si++;
+    }
+    return si === r.index;
+  };
+  const lineAtEnd = (section: string) => {
+    const d = listDrag();
+    const r = d?.reorder;
+    if (!d || !r || r.section !== section) return false;
+    const movers = dragMovers(d);
+    const rows = section === "pinned" ? pinned() : normals();
+    const count = rows.filter((x) => !movers.has(x.id)).length;
+    return count === r.index;
+  };
+  const DropLine = () => <View class="h-0.5 mx-1 rounded-full bg-primary" />;
+
   return (
     <View class="flex-1 flex-col bg-background">
       {/* spaces */}
@@ -595,14 +712,22 @@ export function TabsPanel() {
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
               {pinned().map((t) => (
-                <TabRow tabId={t.id} />
+                <View class="flex-col gap-0.5">
+                  {lineBefore("pinned", t.id) && <DropLine />}
+                  <TabRow tabId={t.id} />
+                </View>
               ))}
+              {lineAtEnd("pinned") && <DropLine />}
               <View class="h-px bg-border my-1" />
             </View>
           )}
           {normals().map((t) => (
-            <TabRow tabId={t.id} />
+            <View class="flex-col gap-0.5">
+              {lineBefore("normal", t.id) && <DropLine />}
+              <TabRow tabId={t.id} />
+            </View>
           ))}
+          {lineAtEnd("normal") && <DropLine />}
         </View>
       </Scroll>
     </View>

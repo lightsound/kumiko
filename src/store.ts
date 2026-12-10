@@ -456,6 +456,34 @@ function pruneTree(node: any): any {
   return node;
 }
 
+// reorder rows inside their section: movers keep their relative order and
+// are distributed into the fractional order gap at insertIndex, which counts
+// only the stationary rows (as the drag hit-test does).
+export function reorderRowsWithinSection(moverIds: string[], insertIndex: number) {
+  if (!moverIds.length) return;
+  const kind = tabs()[moverIds[0]]?.kind;
+  if (!kind) return;
+  const moverSet = new Set(moverIds);
+  const rowsAll = Object.values(tabs())
+    .filter((t) => t.kind === kind && t.spaceId === activeSpaceId())
+    .sort((a, b) => a.order - b.order);
+  const stationary = rowsAll.filter((t) => !moverSet.has(t.id));
+  const movers = rowsAll.filter((t) => moverSet.has(t.id));
+  const idx = Math.max(0, Math.min(insertIndex, stationary.length));
+  const prev = stationary[idx - 1]?.order;
+  const next = stationary[idx]?.order;
+  const STEP = 0.001;
+  movers.forEach((m, i) => {
+    let order: number;
+    if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
+    else if (prev != null) order = prev + STEP * (i + 1);
+    else if (next != null) order = next - STEP * (movers.length - i);
+    else return;
+    if (order !== m.order) updateTab(m.id, { order });
+  });
+  scheduleSave();
+}
+
 // merge every panel of `sourceId` into the first other center group, then
 // collapse the emptied group out of the tree — the inverse of splitting.
 export function unsplitGroup(sourceId: number): boolean {
