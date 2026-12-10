@@ -1,5 +1,5 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
-import { signal, effect, View, Text, Scroll, WebView, Image, Clipboard, createAnimatedValue, type WebViewRef, type WebViewNavigation } from "nsh";
+import { signal, effect, View, Text, Scroll, WebView, Image, Clipboard, createAnimatedValue, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button, Input, Command } from "nsh/base";
 import {
@@ -18,6 +18,7 @@ export const addrRefs = new Map<string, any>();
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
 // each viewport registers its finder so shortcuts can drive it from outside
 export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
+let unbindFindKeys: (() => void) | null = null;
 
 // ---------------- vertical-list drag & drop onto viewports ----------------
 
@@ -466,6 +467,31 @@ const FIND_BOOTSTRAP = `
       dim.setAttribute('fill', 'rgba(0,0,0,0.45)');
       dim.setAttribute('mask', 'url(#kumiko-find-holes)');
       svg.appendChild(dim);
+      // ordinal badges over the holes, painted after the dim so they sit on
+      // top: the current match is orange, the rest a quiet dark grey
+      for (var bi = 0; bi < ranges.length && bi < 200; bi++) {
+        var br = ranges[bi].getClientRects();
+        if (!br.length || br[0].width < 1) continue;
+        var cur = bi === idx;
+        var label = String(bi + 1);
+        var bw = 9 + label.length * 5.5, bh = 12;
+        var bx = br[0].left + sx - 2, by = br[0].top + sy - bh - 1;
+        if (by < 0) by = br[0].top + sy + br[0].height + 3;
+        var badge = document.createElementNS(NS, 'rect');
+        badge.setAttribute('x', String(bx)); badge.setAttribute('y', String(by));
+        badge.setAttribute('width', String(bw)); badge.setAttribute('height', String(bh));
+        badge.setAttribute('rx', '3');
+        badge.setAttribute('fill', cur ? '#ff8200' : 'rgba(50,50,50,0.85)');
+        svg.appendChild(badge);
+        var bt = document.createElementNS(NS, 'text');
+        bt.setAttribute('x', String(bx + bw / 2)); bt.setAttribute('y', String(by + bh - 3));
+        bt.setAttribute('text-anchor', 'middle');
+        bt.setAttribute('font-size', '9');
+        bt.setAttribute('font-family', '-apple-system, system-ui, sans-serif');
+        bt.setAttribute('fill', '#fff');
+        bt.textContent = label;
+        svg.appendChild(bt);
+      }
       (document.documentElement || document.body).appendChild(svg);
     }
     function clearMask() {
@@ -487,6 +513,7 @@ const FIND_BOOTSTRAP = `
     function setCurrent(i) {
       idx = i;
       paint();
+      showMask();
       var r = ranges[idx];
       if (r) {
         var el = r.startContainer && r.startContainer.parentElement;
@@ -751,6 +778,17 @@ export function ViewportPanel(props: { tabId: string }) {
                 // a bare escape in a field reaches key_press before AppKit spends it on blur
                 if (e.key === "Escape") { clearFind(); findBar.set({ tabId: null, open: false }); }
               }}
+              onFocus={() => {
+                // the input's submit eats shift+return as a plain return, so both
+                // directions are bound here while focused; "always" reaches into
+                // the input, and the newest binding wins over the app-wide one
+                unbindFindKeys?.();
+                unbindFindKeys = keymap.bind({
+                  "enter": () => (findPos() === 0 ? doFind() : stepFind(1)),
+                  "shift+enter": () => stepFind(-1),
+                }, { when: "always" } as any);
+              }}
+              onBlur={() => { unbindFindKeys?.(); unbindFindKeys = null; }}
             />
             {/* invisible mirror of the query: its layout measures trailing whitespace too,
                 which the input's own content size trims (the count then overlapped the text) */}
@@ -780,8 +818,8 @@ export function ViewportPanel(props: { tabId: string }) {
           <IconBtn label="✕" onPress={() => { clearFind(); findBar.set({ tabId: null, open: false }); }} />
         </View>
       )}
-      {/* web content */}
-      <View class="flex-1">
+      {/* web content — islands experiment: does the native webview clip to rounded corners? */}
+      <View class="flex-1" style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}>
         <WebView
           ref={(r) => {
             web = r;
