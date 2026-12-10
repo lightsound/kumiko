@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues, CommandPaletteOverlay, openCommandBar } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -117,7 +117,7 @@ function App() {
       {
         label: "File",
         submenu: [
-          { label: "New Tab", shortcut: "mod+t", onSelect: () => createTab("") },
+          { label: "New Tab", shortcut: "mod+t", onSelect: () => openCommandBar() },
           { type: "separator" },
           {
             label: "Reopen Closed Tab",
@@ -186,7 +186,7 @@ function App() {
   });
 
   keymap.bind({
-    "mod+t": () => createTab(""),
+    "mod+t": () => openCommandBar(),
     "mod+w": () => closeActiveOrSleep(),
     "mod+l": () => {
       const id = focusedActiveTabId();
@@ -356,6 +356,7 @@ function App() {
     <If when={dockDragging() || listDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
     </If>
+    <CommandPaletteOverlay />
     {/* vertical-list drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
     <If when={listDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
