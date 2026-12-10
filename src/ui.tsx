@@ -411,7 +411,7 @@ function normalizeUrl(input: string): string {
 const FIND_BOOTSTRAP = `
 (function(){
   if (!window.__kumikoFind) {
-    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0;
+    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0, scanGen = 0;
     function ensureStyle() {
       if (document.getElementById('kumiko-find-style')) return;
       var st = document.createElement('style');
@@ -526,6 +526,7 @@ const FIND_BOOTSTRAP = `
     window.__kumikoFind = {
       run: function(query) {
         this.clear();
+        var gen = ++scanGen;
         if (!query || !document.body) { report(); return; }
         ensureStyle();
         var q = query.toLowerCase();
@@ -557,29 +558,44 @@ const FIND_BOOTSTRAP = `
             return NodeFilter.FILTER_ACCEPT;
           }
         });
-        var nodes = [], node;
-        while ((node = walker.nextNode()) && nodes.length < 5000) nodes.push(node);
-        for (var i = 0; i < nodes.length && ranges.length < 1000; i++) {
-          var text = nodes[i].nodeValue, lower = text.toLowerCase(), pos = 0;
-          while ((pos = lower.indexOf(q, pos)) >= 0 && ranges.length < 1000) {
-            var r = document.createRange();
-            r.setStart(nodes[i], pos);
-            r.setEnd(nodes[i], pos + q.length);
-            ranges.push(r);
-            pos += q.length;
+        // finishing freezes the geometry of at most 200 matches: reading a
+        // thousand live client rects forced a layout pass nearly per rect,
+        // which was most of the cost on match-heavy pages
+        var node = null;
+        function finish() {
+          rectCache = [];
+          cacheSx = window.scrollX || 0; cacheSy = window.scrollY || 0;
+          for (var ci = 0; ci < ranges.length && ci < 200; ci++) {
+            var crs = ranges[ci].getClientRects(), arr = [];
+            for (var cj = 0; cj < crs.length; cj++) arr.push(crs[cj]);
+            rectCache.push(arr);
           }
+          if (ranges.length) { setCurrent(0); showMask(); } else { paint(); clearMask(); }
+          report();
         }
-        // freeze every match's geometry once: the stepping repaints read this
-        // instead of forcing layout with live getClientRects calls
-        rectCache = [];
-        cacheSx = window.scrollX || 0; cacheSy = window.scrollY || 0;
-        for (var ci = 0; ci < ranges.length; ci++) {
-          var crs = ranges[ci].getClientRects(), arr = [];
-          for (var cj = 0; cj < crs.length; cj++) arr.push(crs[cj]);
-          rectCache.push(arr);
+        // the scan runs in 8ms slices so the page never freezes mid-typing;
+        // the count reports as it grows, and a new query cancels stale slices
+        function chunk() {
+          if (gen !== scanGen) return;
+          var t0 = Date.now();
+          while (Date.now() - t0 < 8) {
+            if (!node) node = walker.nextNode();
+            if (!node) { finish(); return; }
+            var text = node.nodeValue, lower = text.toLowerCase(), pos = 0;
+            while ((pos = lower.indexOf(q, pos)) >= 0 && ranges.length < 1000) {
+              var r = document.createRange();
+              r.setStart(node, pos);
+              r.setEnd(node, pos + q.length);
+              ranges.push(r);
+              pos += q.length;
+            }
+            node = null;
+            if (ranges.length >= 1000) { finish(); return; }
+          }
+          report();
+          setTimeout(chunk, 0);
         }
-        if (ranges.length) { setCurrent(0); showMask(); } else { paint(); clearMask(); }
-        report();
+        chunk();
       },
       step: function(dir) {
         if (!ranges.length) { report(); return; }
@@ -587,6 +603,7 @@ const FIND_BOOTSTRAP = `
         report();
       },
       clear: function() {
+        scanGen++;
         try {
           if (window.CSS && CSS.highlights) {
             CSS.highlights.delete('kumiko-find');
@@ -1277,7 +1294,7 @@ export function CommandPaletteOverlay() {
   return (
     <If when={commandBarOpen()}>
       <View class="absolute inset-0 flex-col items-center justify-center" style={{ zIndex: 1000 }}>
-        <View class="absolute inset-0 bg-black/40" />
+        <View class="absolute inset-0 bg-black/40" onPress={() => commandBarOpen.set(false)} />
         <View class="w-[560px] rounded-xl bg-background border border-border shadow-lg overflow-hidden" style={{ maxHeight: 420 }}>
           <Command
             autoFocus
