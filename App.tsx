@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues, CommandPaletteOverlay, openCommandBar } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPanValues, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
@@ -197,6 +197,7 @@ function App() {
 
   const panelWidths = signal2({} as Record<string, number>);
   const panelProbeRefs = new Map<string, { root: any; probe: any }>();
+  const favIslandH = signal2(0);
 
   // the favorites slot is as tall as its content: rows of the wrap grid plus
   // the island's own padding, recomputed as favorites come and go
@@ -204,11 +205,16 @@ function App() {
     const l = layout();
     if (!l) return;
     const count = Object.values(tabs()).filter((t) => t.kind === "favorite").length;
-    const want = favoritesSlotHeight(count, panelWidths()["favorites"] ?? 230, topLeftPanelKey() === "favorites");
+    const lights = topLeftPanelKey() === "favorites";
+    const stripH = (lights ? 30 : 12) + 4;
+    const measured = favIslandH();
+    const want = measured > 10
+      ? stripH + measured + 4
+      : favoritesSlotHeight(count, panelWidths()["favorites"] ?? 230, lights);
     const left: any = (l as any).left?.layout;
     const split = left?.type === "split" ? left : null;
     if (!split || !Array.isArray(split.sizes) || split.sizes.length < 2) return;
-    console.log("FAVHEIGHT count", count, "want", want, "current", split.sizes?.[0]);
+    console.log("FAVHEIGHT count", count, "measured", measured, "want", want, "current", split.sizes?.[0]);
     if (Math.abs((split.sizes[0] ?? 0) - want) < 4) return;
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
     const cs: any = (copy as any).left?.layout;
@@ -269,27 +275,53 @@ function topLeftPanelKey(): string | null {
   return keys[Math.min(node.activeIndex ?? 0, keys.length - 1)] ?? null;
 }
 
-  // islands geometry, single source: the gap unit is 8; margins are halves
+  // islands geometry, single source: the gap unit is 8; margins are halves.
+  // widths are measured truth: one probe pair per panel region, serialized so
+  // the async measure bridge cannot race the writeback
   effect(() => {
-    const t = setInterval(() => {
-      let changed = false;
-      const next: Record<string, number> = { ...panelWidths() };
-      for (const [key, refs] of panelProbeRefs) {
-        if (!refs.root || !refs.probe) continue;
-        Promise.all([refs.root.measure(), refs.probe.measure()]).then(([a, b]) => {
-          const ax = a?.pagePosition?.x, bx = b?.pagePosition?.x;
-          if (typeof ax === "number" && typeof bx === "number" && isFinite(ax) && isFinite(bx)) {
-            const w = Math.round(bx - ax);
-            if (w > 40 && Math.abs((next[key] ?? 0) - w) > 2) {
-              next[key] = w;
-              changed = true;
+    let alive = true;
+    (async () => {
+      while (alive) {
+        const next: Record<string, number> = { ...panelWidths() };
+        let changed = false;
+        for (const [key, refs] of [...panelProbeRefs.entries()]) {
+          if (!refs.root || !refs.probe) continue;
+          try {
+            const [a, b] = await Promise.all([refs.root.measure(), refs.probe.measure()]);
+            const ax = a?.pagePosition?.x, bx = b?.pagePosition?.x;
+            if (typeof ax === "number" && typeof bx === "number" && isFinite(ax) && isFinite(bx)) {
+              const w = Math.round(bx - ax);
+              if (w > 40 && Math.abs((next[key] ?? 0) - w) > 1) {
+                next[key] = w;
+                changed = true;
+              }
+            }
+          } catch {}
+        }
+        if (changed) {
+          console.log("GEO widths", JSON.stringify(next));
+          panelWidths.set(next);
+        }
+        try {
+          const root = favoritesIslandRoot?.current, probe = favoritesIslandProbe?.current;
+          if (root && probe) {
+            const [a, b] = await Promise.all([root.measure(), probe.measure()]);
+            const ay = a?.pagePosition?.y, by = b?.pagePosition?.y;
+            if (typeof ay === "number" && typeof by === "number" && isFinite(ay) && isFinite(by)) {
+              const h = Math.round(by - ay);
+              if (h > 10 && Math.abs(h - favIslandH()) > 1) {
+                console.log("GEO favh", h);
+                favIslandH.set(h);
+              }
             }
           }
-        }).catch(() => {});
+        } catch {}
+        await new Promise((r) => setTimeout(r, 300));
       }
-      setTimeout(() => { if (changed) panelWidths.set({ ...next }); }, 50);
-    }, 400);
-    return () => clearInterval(t);
+    })();
+    return () => {
+      alive = false;
+    };
   });
 
   // islands: every panel floats on a muted canvas, so each rounded surface

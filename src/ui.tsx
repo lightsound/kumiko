@@ -31,6 +31,8 @@ const viewportProbeRefs = new Map<string, any>();
 // favorites panel root + probe: dropping a row on it favorites the tab
 const favoritesRootRef: { current: any } = { current: null };
 const favoritesProbeRef: { current: any } = { current: null };
+export const favoritesIslandRoot = favoritesRootRef;
+export const favoritesIslandProbe = favoritesProbeRef;
 
 export interface DragRect { x: number; y: number; w: number; h: number }
 export interface DragTargetInfo {
