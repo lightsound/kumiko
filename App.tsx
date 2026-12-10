@@ -186,8 +186,6 @@ function App() {
     scheduleSave();
   });
 
-  const panelWidths = signal2({} as Record<string, number>);
-  const panelProbeRefs = new Map<string, { root: any; probe: any }>();
 
 // the panel showing at the top of the left dock: the first leaf down the tree.
 // it sits under the window's traffic lights, so its strip grows to clear them
@@ -200,49 +198,6 @@ function topLeftPanelKey(): string | null {
   return keys[Math.min(node.activeIndex ?? 0, keys.length - 1)] ?? null;
 }
 
-  // islands geometry, single source: the gap unit is 8; margins are halves.
-  // widths are measured truth: one probe pair per panel region, serialized so
-  // the async measure bridge cannot race the writeback
-  effect(() => {
-    let alive = true;
-    (async () => {
-      const measureAll = async () => {
-        const next: Record<string, number> = { ...panelWidths() };
-        let changed = false;
-        for (const [key, refs] of [...panelProbeRefs.entries()]) {
-          if (!refs.root || !refs.probe) continue;
-          try {
-            const [a, b] = await Promise.all([refs.root.measure(), refs.probe.measure()]);
-            const ax = a?.pagePosition?.x, bx = b?.pagePosition?.x;
-            if (typeof ax === "number" && typeof bx === "number" && isFinite(ax) && isFinite(bx)) {
-              const w = Math.round(bx - ax);
-              if (w > 40 && Math.abs((next[key] ?? 0) - w) > 1) {
-                next[key] = w;
-                changed = true;
-              }
-            }
-          } catch {}
-        }
-        if (changed) panelWidths.set(next);
-      };
-      let lastLayout = layout();
-      while (alive) {
-        // splitter drags rewrite the layout signal continuously: measure right
-        // after them instead of waiting out a poll — the strips track live
-        if (layout() !== lastLayout) {
-          lastLayout = layout();
-          await measureAll();
-          await measureAll();
-        } else {
-          await measureAll();
-        }
-        await new Promise((r) => setTimeout(r, 90));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  });
 
   // islands: every panel floats on a muted canvas, so each rounded surface
   // reads as its own area (the jetbrains islands separation)
@@ -255,25 +210,27 @@ function topLeftPanelKey(): string | null {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
+    const focused = () => {
+      if (!tid) return false;
+      const l = layout();
+      if (!l) return false;
+      return allGroupsInCenter(l).some((g) => (g.panels ?? []).includes(key) && g.id === focusedGroupId());
+    };
     return (
       <View
         class="flex-1 flex-col"
         style={{ backgroundColor: "#ccd5e0", position: "relative" }}
-        ref={(r) => {
-          const e = panelProbeRefs.get(key) ?? { root: null, probe: null };
-          e.root = r;
-          panelProbeRefs.set(key, e);
-        }}
       >
         {inner}
-        <View
-          ref={(r) => {
-            const e = panelProbeRefs.get(key) ?? { root: null, probe: null };
-            e.probe = r;
-            panelProbeRefs.set(key, e);
-          }}
-          style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
-        />
+        <If when={focused()}>
+          <View
+            style={{
+              position: "absolute", top: 4, left: 4, right: 4, bottom: 4,
+              borderRadius: 10, borderWidth: 2, borderColor: "#3b82f6",
+              pointerEvents: "none",
+            }}
+          />
+        </If>
       </View>
     );
   };

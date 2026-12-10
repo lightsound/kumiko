@@ -311,15 +311,17 @@ function endListDrag(tabId: string, g: any) {
     const favReorder = hitTestFavReorder(x, y, tabId);
     const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
     if (target) {
-      if (target.kind === "favorite") convertToFavorite(tabId);
+      if (target.kind === "favorite") { for (const id of dragMovers({ tabId })) convertToFavorite(id); }
       else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else {
       const reorder = favReorder ?? hitTestReorder(x, y, tabId);
       if (reorder) {
         if (reorder.section === "favorite") {
-          if (tabs()[tabId]?.kind === "favorite") reorderFavorites([tabId], reorder.index);
-          else { convertToFavorite(tabId); reorderFavorites([tabId], reorder.index); }
+          const ids = [...dragMovers({ tabId })];
+          const normies = ids.filter((id) => tabs()[id]?.kind !== "favorite");
+          for (const id of normies) convertToFavorite(id);
+          reorderFavorites(ids, reorder.index);
         } else if (tabs()[tabId]?.kind === "favorite") {
           convertToNormal(tabId, reorder.index);
         } else {
