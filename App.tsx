@@ -222,15 +222,17 @@ function topLeftPanelKey(): string | null {
     const activeKey = (g.panels ?? [])[g.activeIndex ?? 0] ?? (g.panels ?? [])[0];
     const root = panelRootRefs.get(activeKey);
     const probe = panelProbeRefs.get(activeKey);
-    if (!strip) { ringRect.set(null); return; }
     if (!root || !probe) { ringRect.set(null); return; }
     try {
-      const [sm, pm] = await Promise.all([strip.measure(), probe.measure()]);
-      if (!sm?.pagePosition || !pm?.pagePosition) { ringRect.set(null); return; }
-      const x = sm.pagePosition.x;
-      const y = sm.pagePosition.y;
+      const ms = await Promise.all([root.measure(), probe.measure(), strip ? strip.measure() : Promise.resolve(null)]);
+      const [rm, pm, sm] = ms;
+      if (!rm?.pagePosition || !pm?.pagePosition) { ringRect.set(null); return; }
+      const x = rm.pagePosition.x;
       const right = pm.pagePosition.x + 1;
       const bottom = pm.pagePosition.y;
+      // the strip's vertical start is the island's top edge; horizontal edges
+      // come from the content box, whose elements never overflow their frame
+      const y = sm?.pagePosition && isFinite(sm.pagePosition.y) ? sm.pagePosition.y : rm.pagePosition.y;
       const w = right - x;
       if (!isFinite(x) || !isFinite(y) || !isFinite(bottom) || w < 20) { ringRect.set(null); return; }
       ringRect.set({ x, y, w, h: bottom - y });
@@ -245,12 +247,14 @@ function topLeftPanelKey(): string | null {
   effect(() => {
     focusedGroupId();
     layout();
+    measureRing();
+  });
+  effect(() => {
     let alive = true;
     (async () => {
-      await new Promise((r) => setTimeout(r, 30));
       while (alive) {
+        await new Promise((r) => setTimeout(r, 500));
         measureRing();
-        await new Promise((r) => setTimeout(r, 400));
       }
     })();
     return () => { alive = false; };
