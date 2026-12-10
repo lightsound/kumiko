@@ -414,6 +414,30 @@ const FIND_BOOTSTRAP = `
         '::highlight(kumiko-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
       (document.head || document.documentElement).appendChild(st);
     }
+    function clearMask() {
+      var m = document.getElementById('kumiko-find-mask');
+      if (m) m.remove();
+    }
+    function showMask() {
+      clearMask();
+      if (!ranges.length) return;
+      var box = document.createElement('div');
+      box.id = 'kumiko-find-mask';
+      box.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483646;';
+      var sx = window.scrollX || 0, sy = window.scrollY || 0, holes = 0;
+      for (var i = 0; i < ranges.length && holes < 200; i++) {
+        var rects = ranges[i].getClientRects();
+        for (var j = 0; j < rects.length && holes < 200; j++) {
+          var rc = rects[j];
+          if (rc.width < 1 || rc.height < 1) continue;
+          var d = document.createElement('div');
+          d.style.cssText = 'position:absolute;left:' + (rc.left + sx - 2) + 'px;top:' + (rc.top + sy - 2) + 'px;width:' + (rc.width + 4) + 'px;height:' + (rc.height + 4) + 'px;border-radius:3px;box-shadow:0 0 0 99999px rgba(0,0,0,0.45);';
+          box.appendChild(d);
+          holes++;
+        }
+      }
+      (document.documentElement || document.body).appendChild(box);
+    }
     function paint() {
       try {
         if (!window.CSS || !CSS.highlights) return false;
@@ -465,7 +489,7 @@ const FIND_BOOTSTRAP = `
             pos += q.length;
           }
         }
-        if (ranges.length) setCurrent(0); else paint();
+        if (ranges.length) { setCurrent(0); showMask(); } else { paint(); clearMask(); }
         report();
       },
       step: function(dir) {
@@ -481,6 +505,7 @@ const FIND_BOOTSTRAP = `
           }
         } catch (e) {}
         ranges = []; idx = 0;
+        clearMask();
       }
     };
   }

@@ -405,7 +405,7 @@ bootstrap().then(() => {
 });
 
 mount(() => (
-  <Window id="main" title="kumiko" defaultSize={{ width: 1440, height: 900 }}>
+  <Window id="main" title="kumiko" defaultSize={{ width: 1680, height: 1050 }}>
     <App />
   </Window>
 ));
