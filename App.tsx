@@ -224,14 +224,18 @@ function App() {
     "mod+9": () => nthTab(9),
   }, { scope: "app" } as any);
 
+  // islands: every panel floats on a muted canvas, so each rounded surface
+  // reads as its own area (the jetbrains islands separation)
   const renderPanel = (panel: { id: string }) => {
     const key = panel.id;
     const tid = tabIdOf(key);
-    if (tid) return <ViewportPanel tabId={tid} />;
-    if (key === "tabs") return <TabsPanel />;
-    if (key === "favorites") return <FavoritesPanel />;
-    if (key === "extensions") return <ExtensionsPanel />;
-    return <Text class="p-4 text-foreground">{key}</Text>;
+    let inner;
+    if (tid) inner = <ViewportPanel tabId={tid} />;
+    else if (key === "tabs") inner = <TabsPanel />;
+    else if (key === "favorites") inner = <FavoritesPanel />;
+    else if (key === "extensions") inner = <ExtensionsPanel />;
+    else inner = <Text class="p-4 text-foreground">{key}</Text>;
+    return <View class="flex-1 flex-col bg-muted/40">{inner}</View>;
   };
 
   const renderTab = (tab: DockTab) => {

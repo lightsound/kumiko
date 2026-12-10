@@ -411,7 +411,7 @@ function normalizeUrl(input: string): string {
 const FIND_BOOTSTRAP = `
 (function(){
   if (!window.__kumikoFind) {
-    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0, scanGen = 0;
+    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0, scanGen = 0, badgeNodes = [], prevIdx = -1;
     function ensureStyle() {
       if (document.getElementById('kumiko-find-style')) return;
       var st = document.createElement('style');
@@ -471,10 +471,12 @@ const FIND_BOOTSTRAP = `
       // ordinal badges over the holes, painted after the dim so they sit on
       // top: the current match is orange, the rest a quiet dark grey. the
       // rects come from the scan-time cache: re-reading them here forced a
-      // layout pass per badge on every step
+      // layout pass per badge on every step. nodes are kept by index so
+      // stepping can recolor two badges instead of rebuilding the layer
+      badgeNodes = [];
       for (var bi = 0; bi < rectCache.length && bi < 200; bi++) {
         var br = rectCache[bi];
-        if (!br.length || br[0].width < 1) continue;
+        if (!br.length || br[0].width < 1) { badgeNodes[bi] = null; continue; }
         var cur = bi === idx;
         var label = String(bi + 1);
         var bw = 9 + label.length * 5.5, bh = 12;
@@ -485,6 +487,7 @@ const FIND_BOOTSTRAP = `
         badge.setAttribute('width', String(bw)); badge.setAttribute('height', String(bh));
         badge.setAttribute('rx', '3');
         badge.setAttribute('fill', cur ? '#ff8200' : 'rgba(50,50,50,0.85)');
+        badgeNodes[bi] = badge;
         svg.appendChild(badge);
         var bt = document.createElementNS(NS, 'text');
         bt.setAttribute('x', String(bx + bw / 2)); bt.setAttribute('y', String(by + bh - 3));
@@ -514,9 +517,14 @@ const FIND_BOOTSTRAP = `
       try { window.nsh.postMessage(JSON.stringify({ type: 'findcount', count: ranges.length, pos: ranges.length ? idx + 1 : 0 })); } catch (e) {}
     }
     function setCurrent(i) {
+      var prev = prevIdx;
       idx = i;
+      prevIdx = i;
       paint();
-      showMask();
+      // the svg stays put in document coordinates, so stepping only recolors
+      // the two badges that changed; rebuilding it per step was the slow part
+      if (badgeNodes[prev]) badgeNodes[prev].setAttribute('fill', 'rgba(50,50,50,0.85)');
+      if (badgeNodes[idx]) badgeNodes[idx].setAttribute('fill', '#ff8200');
       var r = ranges[idx];
       if (r) {
         var el = r.startContainer && r.startContainer.parentElement;
@@ -570,7 +578,7 @@ const FIND_BOOTSTRAP = `
             for (var cj = 0; cj < crs.length; cj++) arr.push(crs[cj]);
             rectCache.push(arr);
           }
-          if (ranges.length) { setCurrent(0); showMask(); } else { paint(); clearMask(); }
+          if (ranges.length) { showMask(); setCurrent(0); } else { paint(); clearMask(); }
           report();
         }
         // the scan runs in 8ms slices so the page never freezes mid-typing;
@@ -610,7 +618,7 @@ const FIND_BOOTSTRAP = `
             CSS.highlights.delete('kumiko-find-current');
           }
         } catch (e) {}
-        ranges = []; idx = 0; rectCache = [];
+        ranges = []; idx = 0; rectCache = []; prevIdx = -1; badgeNodes = [];
         clearMask();
       }
     };
@@ -1093,7 +1101,7 @@ export function TabsPanel() {
   );
 
   return (
-    <View class="flex-1 flex-col bg-background">
+    <View class="flex-1 flex-col bg-background" style={{ margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}>
       {/* spaces */}
       <View class="flex-row flex-wrap items-center gap-1 px-2 py-2 border-b border-border">
         {spaces().map((s) => (
@@ -1234,7 +1242,7 @@ export function FavoritesPanel() {
   return (
     <View
       class="flex-col bg-background"
-      style={{ position: "relative" }}
+      style={{ position: "relative", margin: 6, borderRadius: 10, overflow: "hidden", borderWidth: 1, borderColor: "rgba(0,0,0,0.12)" }}
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="max-h-40">
@@ -1244,6 +1252,7 @@ export function FavoritesPanel() {
           ))}
         </View>
       </Scroll>
+      {/* islands: this panel is a rounded surface over the window canvas */}
       <View
         ref={(r) => { favoritesProbeRef.current = r; }}
         class="absolute"
