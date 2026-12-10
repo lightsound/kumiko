@@ -20,8 +20,8 @@ export { listDrag, dragPos, favoritesIslandRoot, favoritesIslandProbe } from "./
 
 // favicon for a favorite: the harvested one, else the host's /favicon.ico
 // convention, else a letter tile once even that fails to load
-export const commandBarOpen = signal(false);
-export const commandQuery = signal("");
+const commandBarOpen = signal(false);
+const commandQuery = signal("");
 
 export function openCommandBar() {
   commandQuery.set("");

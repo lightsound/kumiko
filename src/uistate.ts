@@ -9,7 +9,7 @@ export const selectedTabIds = signal<Set<string>>(new Set());
 export const selectionAnchor = signal<string | null>(null);
 
 // every row of the active space in display order (pinned first, then normal)
-export function rowOrder(): string[] {
+function rowOrder(): string[] {
   const mine = (kind: string) =>
     Object.values(tabs())
       .filter((t) => t.kind === kind && t.spaceId === activeSpaceId())
