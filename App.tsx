@@ -206,7 +206,7 @@ function topLeftPanelKey(): string | null {
   effect(() => {
     let alive = true;
     (async () => {
-      while (alive) {
+      const measureAll = async () => {
         const next: Record<string, number> = { ...panelWidths() };
         let changed = false;
         for (const [key, refs] of [...panelProbeRefs.entries()]) {
@@ -223,10 +223,20 @@ function topLeftPanelKey(): string | null {
             }
           } catch {}
         }
-        if (changed) {
-          panelWidths.set(next);
+        if (changed) panelWidths.set(next);
+      };
+      let lastLayout = layout();
+      while (alive) {
+        // splitter drags rewrite the layout signal continuously: measure right
+        // after them instead of waiting out a poll — the strips track live
+        if (layout() !== lastLayout) {
+          lastLayout = layout();
+          await measureAll();
+          await measureAll();
+        } else {
+          await measureAll();
         }
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 90));
       }
     })();
     return () => {
@@ -319,10 +329,10 @@ function DragIcon(props: { tabId: string }) {
       return (
         <View
           style={{
-            height: 8,
+            height: 12,
             width: stripWidth(),
             marginLeft: 4, marginTop: 4,
-            borderTopLeftRadius: 6, borderTopRightRadius: 6,
+            borderTopLeftRadius: 10, borderTopRightRadius: 10,
             backgroundColor: "#ffffff",
           }}
         />
