@@ -193,6 +193,10 @@ function App() {
       if (id) focusAddressBar(id);
     },
     "mod+f": () => {
+      if (findBar().open) {
+        findBar.set({ tabId: null, open: false });
+        return;
+      }
       const id = focusedActiveTabId();
       if (id) findBar.set({ tabId: id, open: true });
     },

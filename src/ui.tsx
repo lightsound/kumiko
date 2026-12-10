@@ -421,21 +421,26 @@ const FIND_BOOTSTRAP = `
     function showMask() {
       clearMask();
       if (!ranges.length) return;
-      var box = document.createElement('div');
-      box.id = 'kumiko-find-mask';
-      box.style.cssText = 'position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483646;';
-      var sx = window.scrollX || 0, sy = window.scrollY || 0, holes = 0;
+      // one translucent layer with the matches clipped OUT of it: stacking one
+      // shadow per match multiplied the alpha into solid black
+      var dw = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
+      var dh = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      var sx = window.scrollX || 0, sy = window.scrollY || 0;
+      var path = 'M0 0H' + dw + 'V' + dh + 'H0Z';
+      var holes = 0;
       for (var i = 0; i < ranges.length && holes < 200; i++) {
         var rects = ranges[i].getClientRects();
         for (var j = 0; j < rects.length && holes < 200; j++) {
           var rc = rects[j];
           if (rc.width < 1 || rc.height < 1) continue;
-          var d = document.createElement('div');
-          d.style.cssText = 'position:absolute;left:' + (rc.left + sx - 2) + 'px;top:' + (rc.top + sy - 2) + 'px;width:' + (rc.width + 4) + 'px;height:' + (rc.height + 4) + 'px;border-radius:3px;box-shadow:0 0 0 99999px rgba(0,0,0,0.45);';
-          box.appendChild(d);
+          var l = rc.left + sx - 2, t = rc.top + sy - 2, r2 = rc.right + sx + 2, b = rc.bottom + sy + 2;
+          path += 'M' + l + ' ' + t + 'H' + r2 + 'V' + b + 'H' + l + 'Z';
           holes++;
         }
       }
+      var box = document.createElement('div');
+      box.id = 'kumiko-find-mask';
+      box.style.cssText = 'position:absolute;top:0;left:0;width:' + dw + 'px;height:' + dh + 'px;pointer-events:none;z-index:2147483646;background:rgba(0,0,0,0.45);clip-path:path("' + path + '");clip-rule:evenodd;';
       (document.documentElement || document.body).appendChild(box);
     }
     function paint() {
@@ -1073,7 +1078,6 @@ function favLineAtEnd(): boolean {
 
 function FavItem(props: { tabId: string; index: number }) {
   const tt = () => tabs()[props.tabId];
-  const t0 = tt();
   const panX = createAnimatedValue(0);
   const panY = createAnimatedValue(0);
   const lastId = () => {
@@ -1097,8 +1101,8 @@ function FavItem(props: { tabId: string; index: number }) {
           else favRefs.delete(props.tabId);
         }}
       >
-        <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={t0?.title || t0?.url || ""}>
-          <FavIcon tab={t0} />
+        <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center w-9 py-1 rounded hover:bg-muted" accessibilityLabel={tt()?.title || tt()?.url || ""}>
+          <FavIcon tab={tt()} />
         </Button>
       </View>
     </View>
