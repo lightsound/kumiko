@@ -449,17 +449,23 @@ function TabRow(props: { tabId: string }) {
       { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: copySelection },
       { label: "Paste Copied URLs Below", disabled: pasteCount === 0, onSelect: pasteBelow },
       { type: "separator" },
-      tt.kind === "normal"
-        ? { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) }
-        : { label: "Sleep", onSelect: () => sleepTab(props.tabId) },
+      ...(tt.kind === "normal"
+        ? [
+            n > 1
+              ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of selectedTabIds()) sleepTab(id); selectedTabIds.set(new Set()); } }
+              : { label: "Sleep", onSelect: () => sleepTab(props.tabId) },
+            { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) },
+          ]
+        : [{ label: "Sleep", onSelect: () => sleepTab(props.tabId) }]),
     ], e?.pagePosition);
   };
 
+  const hovered = signal(false);
   return (
     <View
       class={
         "flex-row items-center gap-1.5 px-2 py-1 rounded " +
-        (sel() ? "bg-accent " : "hover:bg-muted ") +
+        (sel() ? "bg-primary/20 " : "hover:bg-muted ") +
         (tt.sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}
@@ -467,6 +473,8 @@ function TabRow(props: { tabId: string }) {
       onPanStart={(e) => startListDrag(props.tabId, e, panX, panY)}
       onPanEnd={(e) => endListDrag(props.tabId, e)}
       onContextMenu={openMenu}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
     >
       {tt.favicon ? (
         <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
@@ -493,7 +501,16 @@ function TabRow(props: { tabId: string }) {
           {tt.title || tt.url || "New tab"}
         </Text>
       </View>
-      {tt.kind === "normal" && (
+      {tt.kind === "normal" && hovered() && (
+        <Button
+          onPress={() => sleepTab(props.tabId)}
+          class="px-1 rounded hover:bg-background"
+          accessibilityLabel="Sleep tab"
+        >
+          <Text class="text-xs text-muted-foreground">💤</Text>
+        </Button>
+      )}
+      {tt.kind === "normal" && hovered() && (
         <Button
           onPress={() => closeTab(props.tabId)}
           class="px-1 rounded hover:bg-background"
@@ -539,7 +556,6 @@ export function TabsPanel() {
       {/* actions row */}
       <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border">
         <IconBtn label="＋" onPress={() => createTab("")} />
-        <IconBtn label="💤" onPress={sleepSelected} />
         {selCount() > 0 && <Text class="text-xs text-muted-foreground">{selCount()} selected</Text>}
       </View>
       <Scroll
