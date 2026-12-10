@@ -248,12 +248,19 @@ function hitTestFavReorder(x: number, y: number, tabId: string): { section: stri
   const r = favoritesRect;
   if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
   if (tabs()[tabId]?.kind !== "favorite") return null;
+  // row pitch from the measured centers: distinct center lines sorted, the
+  // smallest gap between them. a fixed band misclassified cursors near an
+  // item's top/bottom edge and threw the line to a row boundary far away
+  const ys = [...new Set(favMetrics.filter((m) => m.id !== tabId).map((m) => Math.round(m.midY)))].sort((a, b) => a - b);
+  let pitch = 32;
+  for (let i = 1; i < ys.length; i++) pitch = Math.min(pitch, ys[i] - ys[i - 1]);
+  const rowHalf = Math.max(12, pitch / 2);
   let index = 0;
   for (const m of favMetrics) {
     if (m.id === tabId) continue;
     const dy = m.midY - y;
-    if (dy < -10) index++;
-    else if (Math.abs(dy) <= 10 && m.midX < x) index++;
+    if (dy < -rowHalf) index++;
+    else if (Math.abs(dy) <= rowHalf && m.midX < x) index++;
   }
   // dropping back home changes nothing, so no line there: home is the count of
   // items before the dragged one's current position (itself excluded)
@@ -335,12 +342,9 @@ function endListDrag(tabId: string, e: any) {
       else moveTabToSplit(tabId, target.groupId, target.kind);
     } else if (!e.cancelled) {
       const reorder = hitTestFavReorder(x, y, tabId) ?? hitTestReorder(x, y, tabId);
-      console.log("FAVDROP", tabId, "xy", Math.round(x), Math.round(y), "reorder", JSON.stringify(reorder), "favMetrics", favMetrics.length, "cancelled", e.cancelled);
       if (reorder) {
         if (reorder.section === "favorite") {
-          console.log("FAVDROP applying reorderFavorites", reorder.index);
           reorderFavorites([tabId], reorder.index);
-          console.log("FAVDROP orders now", JSON.stringify(Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order).map((x) => x.id.slice(0, 6) + "=" + x.order)));
         } else if (tabs()[tabId]?.kind === "favorite") {
           convertToNormal(tabId, reorder.index);
         } else {
@@ -472,13 +476,31 @@ const FIND_BOOTSTRAP = `
         if (!query || !document.body) { report(); return; }
         ensureStyle();
         var q = query.toLowerCase();
+        // only count what the page actually renders: anything under a
+        // display:none or visibility:hidden ancestor is invisible. computed
+        // styles are cached per element since siblings share their ancestors
+        var visCache = new Map();
+        function visible(el) {
+          while (el && el !== document.body) {
+            var v = visCache.get(el);
+            if (v === undefined) {
+              var cs = getComputedStyle(el);
+              v = (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse') ? 1 : 0;
+              visCache.set(el, v);
+            }
+            if (!v) return false;
+            el = el.parentElement;
+          }
+          return true;
+        }
         var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
           acceptNode: function(n) {
             if (!n.nodeValue || n.nodeValue.toLowerCase().indexOf(q) < 0) return NodeFilter.FILTER_REJECT;
             var p = n.parentElement;
             if (!p) return NodeFilter.FILTER_REJECT;
             var tag = p.tagName;
-            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'IFRAME') return NodeFilter.FILTER_REJECT;
+            if (!visible(p)) return NodeFilter.FILTER_REJECT;
             return NodeFilter.FILTER_ACCEPT;
           }
         });
@@ -975,7 +997,7 @@ export function TabsPanel() {
   return (
     <View class="flex-1 flex-col bg-background">
       {/* spaces */}
-      <View class="flex-row items-center gap-1 px-2 py-2 border-b border-border">
+      <View class="flex-row flex-wrap items-center gap-1 px-2 py-2 border-b border-border">
         {spaces().map((s) => (
           <Button onPress={() => switchSpace(s.id)} class={"px-1.5 py-0.5 rounded " + (s.id === activeSpaceId() ? "bg-accent" : "hover:bg-muted")} accessibilityLabel={s.name}>
             <Text class="text-base">{s.icon}</Text>
@@ -1110,7 +1132,7 @@ function FavItem(props: { tabId: string; index: number }) {
 }
 
 export function FavoritesPanel() {
-  const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite");
+  const favs = () => Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order);
   return (
     <View
       class="flex-col bg-background"
