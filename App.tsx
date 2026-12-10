@@ -14,6 +14,14 @@ import { signal as signal2 } from "nsh";
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
 const dockDragging = signal2(false);
 
+// focus-ring measurement: the strip marks the island's top edge and width,
+// the content probe its bottom — their union is the group frame, the same
+// measured-overlay pattern the dock's own drop indicator uses
+export const stripRefs = new Map<string, any>();
+export const panelRootRefs = new Map<string, any>();
+export const panelProbeRefs = new Map<string, any>();
+export const ringRect = signal<{ x: number; y: number; w: number; h: number } | null>(null);
+
 function focusAddressBar(tabId: string) {
   const r = addrRefs.get(tabId);
   try { r?.focus?.(); } catch {}
@@ -201,6 +209,53 @@ function topLeftPanelKey(): string | null {
 
   // islands: every panel floats on a muted canvas, so each rounded surface
   // reads as its own area (the jetbrains islands separation)
+  // measure the focused group's island: strip top/width unioned with the
+  // content probe's bottom edge. event-driven on focus/layout changes, with a
+  // slow reconcile pass for window resizes the layout signal does not cover
+  const measureRing = async () => {
+    const l = layout();
+    const fg = focusedGroupId();
+    if (!l || !fg) { ringRect.set(null); return; }
+    const g = allGroupsInCenter(l).find((x) => x.id === fg);
+    if (!g) { ringRect.set(null); return; }
+    const strip = stripRefs.get(String(g.id));
+    const activeKey = (g.panels ?? [])[g.activeIndex ?? 0] ?? (g.panels ?? [])[0];
+    const root = panelRootRefs.get(activeKey);
+    const probe = panelProbeRefs.get(activeKey);
+    if (!strip) { ringRect.set(null); return; }
+    if (!root || !probe) { ringRect.set(null); return; }
+    try {
+      const [sm, pm] = await Promise.all([strip.measure(), probe.measure()]);
+      if (!sm?.pagePosition || !pm?.pagePosition) { ringRect.set(null); return; }
+      const x = sm.pagePosition.x;
+      const y = sm.pagePosition.y;
+      const right = pm.pagePosition.x + 1;
+      const bottom = pm.pagePosition.y;
+      const w = right - x;
+      if (!isFinite(x) || !isFinite(y) || !isFinite(bottom) || w < 20) { ringRect.set(null); return; }
+      ringRect.set({ x, y, w, h: bottom - y });
+    } catch { ringRect.set(null); }
+  };
+  effect(() => {
+    const l = layout();
+    if (!l || focusedGroupId() != null) return;
+    const first = allGroupsInCenter(l).find((g) => (g.panels ?? []).some((k: string) => tabIdOf(k)));
+    if (first) focusedGroupId.set(first.id);
+  });
+  effect(() => {
+    focusedGroupId();
+    layout();
+    let alive = true;
+    (async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      while (alive) {
+        measureRing();
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    })();
+    return () => { alive = false; };
+  });
+
   const renderPanel = (panel: { id: string }) => {
     const key = panel.id;
     const tid = tabIdOf(key);
@@ -210,16 +265,11 @@ function topLeftPanelKey(): string | null {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
-    const focused = () => {
-      if (!tid) return false;
-      const l = layout();
-      if (!l) return false;
-      return allGroupsInCenter(l).some((g) => (g.panels ?? []).includes(key) && g.id === focusedGroupId());
-    };
     return (
       <View
         class="flex-1 flex-col"
         style={{ backgroundColor: "#ccd5e0", position: "relative" }}
+        ref={(r) => { if (r) panelRootRefs.set(key, r); }}
         onTouchStart={() => {
           if (!tid) return;
           const l = layout();
@@ -230,15 +280,10 @@ function topLeftPanelKey(): string | null {
         }}
       >
         {inner}
-        <If when={focused()}>
-          <View
-            style={{
-              position: "absolute", top: -15, left: 1, right: 1, bottom: 1,
-              borderRadius: 10, borderWidth: 2, borderColor: "#3b82f6",
-              pointerEvents: "none",
-            }}
-          />
-        </If>
+        <View
+          ref={(r) => { if (r) panelProbeRefs.set(key, r); }}
+          style={{ position: "absolute", right: 0, bottom: 0, width: 1, height: 1, pointerEvents: "none" }}
+        />
       </View>
     );
   };
@@ -282,10 +327,14 @@ function DragIcon(props: { tabId: string }) {
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
       // transparent hit area: the group frame is the island now, so no width
       // needs measuring — the strip row clips the overshoot inside it
-      return <View style={{ height: 12, width: 2000, backgroundColor: "transparent" }} />;
+      return <View
+        ref={(r) => { if (r) stripRefs.set(String(tab.group), r); }}
+        style={{ height: 12, width: 2000, backgroundColor: "transparent" }}
+      />;
     }
     return (
       <View
+        ref={(r) => { if (r) stripRefs.set(String(tab.group), r); }}
         style={{
           height: tab.panel === topLeftPanelKey() ? 30 : 12,
           width: 2000,
@@ -402,6 +451,22 @@ function DragIcon(props: { tabId: string }) {
         boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
     <If when={dockDragging() || listDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
+    </If>
+    {/* focus ring: measured overlay tracing the focused island's frame —
+        the dock draws drop indicators the same way, so no content ever
+        needs to paint outside its own box */}
+    <If when={ringRect() != null}>
+      <View
+        class="absolute"
+        style={{
+          left: (ringRect()?.x ?? 0) - 1,
+          top: (ringRect()?.y ?? 0) - 1,
+          width: (ringRect()?.w ?? 0) + 2,
+          height: (ringRect()?.h ?? 0) + 2,
+          borderRadius: 10, borderWidth: 2, borderColor: "#3b82f6",
+          pointerEvents: "none", zIndex: 997,
+        }}
+      />
     </If>
     <CommandPaletteOverlay />
     {/* vertical-list drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}

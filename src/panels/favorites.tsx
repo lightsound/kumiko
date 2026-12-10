@@ -65,9 +65,13 @@ export function FavoritesPanel() {
     (async () => {
       while (alive) {
         try {
-          const m = await favoritesRootRef.current?.measure?.();
-          const w = m?.bounds?.width;
-          if (typeof w === "number" && isFinite(w) && w > 40 && Math.abs(w - gridW()) > 1) gridW.set(Math.round(w));
+          const root = favoritesRootRef.current;
+          const probe = favoritesProbeRef.current;
+          if (root && probe) {
+            const [m, p] = await Promise.all([root.measure(), probe.measure()]);
+            const w = p?.pagePosition?.x - m?.pagePosition?.x;
+            if (isFinite(w) && w > 40 && Math.abs(w - gridW()) > 1) gridW.set(Math.round(w));
+          }
         } catch {}
         await new Promise((r) => setTimeout(r, 300));
       }

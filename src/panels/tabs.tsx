@@ -12,6 +12,29 @@ import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
 
 // the placeholder gap for an incoming tab, rendered as the row it would
+// row favicon: the stored one, the host's /favicon.ico convention as in
+// favorites, else the host's initial — sleeping rows keep their identity
+function RowIcon(props: { tab: any }) {
+  const src = () => {
+    const x = props.tab;
+    if (!x) return "";
+    if (x.favicon) return x.favicon;
+    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
+  };
+  const letter = () => {
+    try { return new URL(props.tab?.url ?? "").hostname.replace(/^www\./, "").charAt(0).toUpperCase() || ""; } catch { return ""; }
+  };
+  if (!src()) {
+    if (!letter()) return <View style={{ width: 14, height: 14 }} />;
+    return (
+      <View class="items-center justify-center bg-muted" style={{ width: 14, height: 14, borderRadius: 2 }}>
+        <Text style={{ fontSize: 9 }} class="text-muted-foreground">{letter()}</Text>
+      </View>
+    );
+  }
+  return <Image src={src()} style={{ width: 14, height: 14, borderRadius: 2 }} />;
+}
+
 // become: icon and title, ghosted — no refs, no gestures
 function PhantomRow(props: { sourceId?: string }) {
   const dt = () => {
@@ -23,11 +46,7 @@ function PhantomRow(props: { sourceId?: string }) {
   if (!tt) return <View />;
   return (
     <View class="flex-row items-center gap-1.5 px-2 py-1 rounded bg-primary/10 opacity-50">
-      {tt.favicon ? (
-        <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
-      ) : (
-        <View style={{ width: 14, height: 14 }} />
-      )}
+      <RowIcon tab={tt} />
       <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
         {tt.title || tt.url || "New tab"}
       </Text>
@@ -116,11 +135,7 @@ function TabRow(props: { tabId: string }) {
         else rowRefs.delete(props.tabId);
       }}
     >
-      {tt.favicon ? (
-        <Image src={tt.favicon} style={{ width: 14, height: 14, borderRadius: 2 }} />
-      ) : (
-        <View style={{ width: 14, height: 14 }} />
-      )}
+      <RowIcon tab={tt} />
       <View class="flex-1" onPress={(e) => {
         if (e?.modifiers?.shift) {
           selectRangeTo(props.tabId);

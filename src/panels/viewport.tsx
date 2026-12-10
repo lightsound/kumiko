@@ -282,8 +282,13 @@ const SCROLL_REPORTER = `
       window.nsh.postMessage(JSON.stringify({ type: 'favicon', url: u }));
     } catch (e) {}
   };
-  if (document.readyState === 'complete') reportIcon();
-  else window.addEventListener('load', reportIcon);
+  var reportTitle = function(){
+    try {
+      if (document.title) window.nsh.postMessage(JSON.stringify({ type: 'title', title: document.title }));
+    } catch (e) {}
+  };
+  if (document.readyState === 'complete') { reportIcon(); reportTitle(); }
+  else window.addEventListener('load', function(){ reportIcon(); reportTitle(); });
 })();
 `;
 
@@ -532,6 +537,9 @@ export function ViewportPanel(props: { tabId: string }) {
               } else if (m?.type === "favicon" && typeof m.url === "string") {
                 const tt = tab();
                 if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
+              } else if (m?.type === "title" && typeof m.title === "string") {
+                const tt = tab();
+                if (tt && tt.title !== m.title) updateTab(tabId, { title: m.title });
               } else if (m?.type === "findcount" && typeof m.count === "number") {
                 findCount.set(m.count);
                 if (typeof m.pos === "number") findPos.set(m.pos);
