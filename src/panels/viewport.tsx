@@ -1,0 +1,555 @@
+// the browser viewport panel: webview + address bar + the in-page find engine.
+// the find engine lives here because its UI is part of the viewport chrome.
+import { signal, effect, View, Text, WebView, Image, Clipboard, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
+import { Menu } from "nsh/desktop";
+import { Button, Input } from "nsh/base";
+import {
+  tabs, updateTab, activateTab, closeTab, createTab, panelKey,
+  layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
+  moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
+} from "../store";
+import { viewportRootRefs, viewportProbeRefs } from "../dnd";
+// live webview refs by tab id
+export const webviews = new Map<string, WebViewRef>();
+// address bar input refs by tab id
+export const addrRefs = new Map<string, any>();
+
+export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
+// each viewport registers its finder so shortcuts can drive it from outside
+export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
+let unbindFindKeys: (() => void) | null = null;
+let findScanTimer: any = null;
+
+// ---------------- vertical-list drag & drop onto viewports ----------------
+
+
+
+function displayUrl(url: string): string {
+  return url.startsWith("about:") ? "" : url;
+}
+
+function normalizeUrl(input: string): string {
+  const s = input.trim();
+  if (!s) return "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return s;
+  if (/^[^\s]+\.[^\s]{2,}$/.test(s)) return `https://${s}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
+}
+
+// in-page find engine: scans text nodes into Ranges and paints them through the
+// Custom Highlight API, so nothing in the page's DOM changes. reports exact
+// count and position over the bridge after every operation.
+const FIND_BOOTSTRAP = `
+(function(){
+  if (!window.__kumikoFind) {
+    var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0, scanGen = 0, badgeNodes = [], prevIdx = -1;
+    function ensureStyle() {
+      if (document.getElementById('kumiko-find-style')) return;
+      var st = document.createElement('style');
+      st.id = 'kumiko-find-style';
+      st.textContent = '::highlight(kumiko-find){background-color:rgba(255,213,0,0.45);color:inherit;}' +
+        '::highlight(kumiko-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    function showMask() {
+      clearMask();
+      if (!ranges.length) return;
+      // an SVG mask (white sheet, black holes) is the only cross-WebKit way:
+      // clip-path:path() ignores the separate clip-rule property and would
+      // fill the holes back in
+      var dw = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
+      var dh = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      var sx = cacheSx, sy = cacheSy;
+      var NS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.id = 'kumiko-find-mask';
+      svg.setAttribute('width', String(dw));
+      svg.setAttribute('height', String(dh));
+      svg.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;z-index:2147483646;';
+      var defs = document.createElementNS(NS, 'defs');
+      var mask = document.createElementNS(NS, 'mask');
+      mask.setAttribute('id', 'kumiko-find-holes');
+      var full = document.createElementNS(NS, 'rect');
+      full.setAttribute('x', '0'); full.setAttribute('y', '0');
+      full.setAttribute('width', String(dw)); full.setAttribute('height', String(dh));
+      full.setAttribute('fill', '#fff');
+      mask.appendChild(full);
+      var holes = 0;
+      for (var i = 0; i < rectCache.length && holes < 200; i++) {
+        var rects = rectCache[i];
+        for (var j = 0; j < rects.length && holes < 200; j++) {
+          var rc = rects[j];
+          if (rc.width < 1 || rc.height < 1) continue;
+          var h = document.createElementNS(NS, 'rect');
+          h.setAttribute('x', String(rc.left + sx - 2));
+          h.setAttribute('y', String(rc.top + sy - 2));
+          h.setAttribute('width', String(rc.width + 4));
+          h.setAttribute('height', String(rc.height + 4));
+          h.setAttribute('rx', '3');
+          h.setAttribute('fill', '#000');
+          mask.appendChild(h);
+          holes++;
+        }
+      }
+      defs.appendChild(mask);
+      svg.appendChild(defs);
+      var dim = document.createElementNS(NS, 'rect');
+      dim.setAttribute('x', '0'); dim.setAttribute('y', '0');
+      dim.setAttribute('width', String(dw)); dim.setAttribute('height', String(dh));
+      dim.setAttribute('fill', 'rgba(0,0,0,0.45)');
+      dim.setAttribute('mask', 'url(#kumiko-find-holes)');
+      svg.appendChild(dim);
+      // ordinal badges over the holes, painted after the dim so they sit on
+      // top: the current match is orange, the rest a quiet dark grey. the
+      // rects come from the scan-time cache: re-reading them here forced a
+      // layout pass per badge on every step. nodes are kept by index so
+      // stepping can recolor two badges instead of rebuilding the layer
+      badgeNodes = [];
+      for (var bi = 0; bi < rectCache.length && bi < 200; bi++) {
+        var br = rectCache[bi];
+        if (!br.length || br[0].width < 1) { badgeNodes[bi] = null; continue; }
+        var cur = bi === idx;
+        var label = String(bi + 1);
+        var bw = 9 + label.length * 5.5, bh = 12;
+        var bx = br[0].left + sx - 2, by = br[0].top + sy - bh - 1;
+        if (by < 0) by = br[0].top + sy + br[0].height + 3;
+        var badge = document.createElementNS(NS, 'rect');
+        badge.setAttribute('x', String(bx)); badge.setAttribute('y', String(by));
+        badge.setAttribute('width', String(bw)); badge.setAttribute('height', String(bh));
+        badge.setAttribute('rx', '3');
+        badge.setAttribute('fill', cur ? '#ff8200' : 'rgba(50,50,50,0.85)');
+        badgeNodes[bi] = badge;
+        svg.appendChild(badge);
+        var bt = document.createElementNS(NS, 'text');
+        bt.setAttribute('x', String(bx + bw / 2)); bt.setAttribute('y', String(by + bh - 3));
+        bt.setAttribute('text-anchor', 'middle');
+        bt.setAttribute('font-size', '9');
+        bt.setAttribute('font-family', '-apple-system, system-ui, sans-serif');
+        bt.setAttribute('fill', '#fff');
+        bt.textContent = label;
+        svg.appendChild(bt);
+      }
+      (document.documentElement || document.body).appendChild(svg);
+    }
+    function clearMask() {
+      var old = document.getElementById('kumiko-find-mask');
+      if (old) old.remove();
+    }
+    function paint() {
+      // mask-only mode: the holes reveal the matches, no text highlight
+      try {
+        if (window.CSS && CSS.highlights) {
+          CSS.highlights.delete('kumiko-find');
+          CSS.highlights.delete('kumiko-find-current');
+        }
+      } catch (e) {}
+    }
+    function report() {
+      try { window.nsh.postMessage(JSON.stringify({ type: 'findcount', count: ranges.length, pos: ranges.length ? idx + 1 : 0 })); } catch (e) {}
+    }
+    function setCurrent(i) {
+      var prev = prevIdx;
+      idx = i;
+      prevIdx = i;
+      paint();
+      // the svg stays put in document coordinates, so stepping only recolors
+      // the two badges that changed; rebuilding it per step was the slow part
+      if (badgeNodes[prev]) badgeNodes[prev].setAttribute('fill', 'rgba(50,50,50,0.85)');
+      if (badgeNodes[idx]) badgeNodes[idx].setAttribute('fill', '#ff8200');
+      var r = ranges[idx];
+      if (r) {
+        var el = r.startContainer && r.startContainer.parentElement;
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' in window ? 'instant' : 'auto' });
+      }
+    }
+    window.__kumikoFind = {
+      run: function(query) {
+        this.clear();
+        var gen = ++scanGen;
+        if (!query || !document.body) { report(); return; }
+        ensureStyle();
+        var q = query.toLowerCase();
+        // only count what the page actually renders: anything under a
+        // display:none or visibility:hidden ancestor is invisible. computed
+        // styles are cached per element since siblings share their ancestors
+        var visCache = new Map();
+        function visible(el) {
+          while (el && el !== document.body) {
+            var v = visCache.get(el);
+            if (v === undefined) {
+              var cs = getComputedStyle(el);
+              // screen-reader-only text is not display:none but clips to zero:
+              // it must not count, or the first hits point nowhere visible
+              var clipped = (cs.clip && cs.clip.indexOf('rect(0') === 0) ||
+                (cs.clipPath && cs.clipPath.indexOf('inset(50%') === 0) ||
+                (cs.clipPath && cs.clipPath.indexOf('inset(100%') === 0) ||
+                cs.fontSize === '0px';
+              v = (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.visibility !== 'collapse' && !clipped) ? 1 : 0;
+              visCache.set(el, v);
+            }
+            if (!v) return false;
+            el = el.parentElement;
+          }
+          return true;
+        }
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+          acceptNode: function(n) {
+            if (!n.nodeValue || n.nodeValue.toLowerCase().indexOf(q) < 0) return NodeFilter.FILTER_REJECT;
+            var p = n.parentElement;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            var tag = p.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'IFRAME') return NodeFilter.FILTER_REJECT;
+            if (!visible(p)) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        });
+        // finishing freezes the geometry of at most 200 matches: reading a
+        // thousand live client rects forced a layout pass nearly per rect,
+        // which was most of the cost on match-heavy pages
+        var node = null;
+        function finish() {
+          rectCache = [];
+          cacheSx = window.scrollX || 0; cacheSy = window.scrollY || 0;
+          for (var ci = 0; ci < ranges.length && ci < 200; ci++) {
+            var crs = ranges[ci].getClientRects(), arr = [];
+            for (var cj = 0; cj < crs.length; cj++) arr.push(crs[cj]);
+            rectCache.push(arr);
+          }
+          if (ranges.length) { showMask(); setCurrent(0); } else { paint(); clearMask(); }
+          report();
+        }
+        // the scan runs in 8ms slices so the page never freezes mid-typing;
+        // the count reports as it grows, and a new query cancels stale slices
+        function chunk() {
+          if (gen !== scanGen) return;
+          var t0 = Date.now();
+          while (Date.now() - t0 < 8) {
+            if (!node) node = walker.nextNode();
+            if (!node) { finish(); return; }
+            var text = node.nodeValue, lower = text.toLowerCase(), pos = 0;
+            while ((pos = lower.indexOf(q, pos)) >= 0 && ranges.length < 1000) {
+              var r = document.createRange();
+              r.setStart(node, pos);
+              r.setEnd(node, pos + q.length);
+              ranges.push(r);
+              pos += q.length;
+            }
+            node = null;
+            if (ranges.length >= 1000) { finish(); return; }
+          }
+          report();
+          setTimeout(chunk, 0);
+        }
+        chunk();
+      },
+      step: function(dir) {
+        if (!ranges.length) { report(); return; }
+        setCurrent((idx + dir + ranges.length) % ranges.length);
+        report();
+      },
+      clear: function() {
+        scanGen++;
+        try {
+          if (window.CSS && CSS.highlights) {
+            CSS.highlights.delete('kumiko-find');
+            CSS.highlights.delete('kumiko-find-current');
+          }
+        } catch (e) {}
+        ranges = []; idx = 0; rectCache = []; prevIdx = -1; badgeNodes = [];
+        clearMask();
+      }
+    };
+  }
+})();
+`;
+
+const SCROLL_REPORTER = `
+(function(){
+  if (window.__kumikoScroll) return; window.__kumikoScroll = true;
+  var t = null;
+  window.addEventListener('scroll', function(){
+    if (t) return;
+    t = setTimeout(function(){
+      t = null;
+      try { window.nsh.postMessage(JSON.stringify({ type: 'scroll', y: window.scrollY })); } catch (e) {}
+    }, 400);
+  }, { passive: true });
+  var reportIcon = function(){
+    try {
+      var el = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+      var href = el ? el.href : '/favicon.ico';
+      var u = new URL(href, location.href).href;
+      window.nsh.postMessage(JSON.stringify({ type: 'favicon', url: u }));
+    } catch (e) {}
+  };
+  if (document.readyState === 'complete') reportIcon();
+  else window.addEventListener('load', reportIcon);
+})();
+`;
+
+export function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
+  return (
+    <Button onPress={props.onPress} class="px-1.5 py-0.5 rounded hover:bg-muted" accessibilityLabel={props.label}>
+      <Text class={"text-sm " + (props.dim ? "text-muted-foreground" : "text-foreground")}>{props.label}</Text>
+    </Button>
+  );
+}
+
+export function ViewportPanel(props: { tabId: string }) {
+  const tabId = props.tabId;
+  let web!: WebViewRef;
+  let addrInput!: any;
+  const nav = signal<WebViewNavigation | null>(null);
+  const editing = signal<string | null>(null);
+
+
+
+  const tab = () => tabs()[tabId];
+
+  const submit = (text: string) => {
+    const url = normalizeUrl(text);
+    if (!url) return;
+    editing.set(null);
+    const cur = tab()?.url;
+    if (url === cur) {
+      web?.reload();
+      return;
+    }
+    updateTab(tabId, { url, scrollY: 0 });
+    try {
+      web?.load({ src: url });
+    } catch {
+      // webview not ready yet; src prop will pick it up
+    }
+  };
+
+  const restoreScroll = () => {
+    const y = tab()?.scrollY ?? 0;
+    if (y > 0) {
+      try { web?.injectJavaScript(`window.scrollTo(0, ${Math.round(y)});`); } catch {}
+    }
+  };
+
+  const findOpen = () => findBar().open && findBar().tabId === tabId;
+  const findQuery = signal("");
+
+  const findCount = signal(0);
+  const findPos = signal(0);
+  const findTextW = signal(0);
+  const findFieldW = signal(240);
+  let findFieldRef: any = null;
+  // the in-page engine bootstraps itself once per page and reports count+pos
+  const findExec = (op: string) => {
+    try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__kumikoFind." + op); } catch {}
+  };
+  const doFind = () => {
+    const q = findQuery();
+    if (!q) { findExec("clear()"); return; }
+    findExec("run(" + JSON.stringify(q) + ")");
+  };
+  const stepFind = (dir: 1 | -1) => {
+    if (!findQuery()) return;
+    findExec("step(" + dir + ")");
+  };
+  findSteppers.set(tabId, stepFind);
+  const clearFind = () => findExec("clear()");
+  // every close path (esc, button, keymap, switching tabs) drops the highlights
+  let wasOpen = false;
+  effect(() => {
+    const open = findBar().open && findBar().tabId === tabId;
+    if (!wasOpen && open) {
+      findQuery.set("");
+      findCount.set(0);
+      findPos.set(0);
+      clearFind();
+    }
+    if (wasOpen && !open) clearFind();
+    wasOpen = open;
+  });
+
+  const t0 = tab();
+  let rootRef!: any;
+  return (
+    <View
+      ref={(r) => {
+        rootRef = r;
+        if (r) viewportRootRefs.set(tabId, r);
+        else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
+      }}
+      class="flex-1 flex-col bg-background relative"
+      style={{ margin: 4, borderRadius: 10, overflow: "hidden" }}
+    >
+      {/* per-viewport address bar */}
+      <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
+        <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web?.goBack()} />
+        <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web?.goForward()} />
+        <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web?.stopLoading() : web?.reload())} />
+        <View class="flex-1">
+          <Input
+            ref={(r) => {
+              addrInput = r;
+              if (r) addrRefs.set(tabId, r);
+              else addrRefs.delete(tabId);
+            }}
+            class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
+            value={editing() ?? displayUrl(nav()?.url ?? tab()?.url ?? "")}
+            placeholder="Search or enter address"
+            testID="addr"
+            selectTextOnFocus
+            autoCorrect={false}
+            autoCapitalize="none"
+            submitBehavior="blurAndSubmit"
+            onChange={(e) => editing.set(e.value)}
+            onSubmit={(e) => submit(e.text)}
+          />
+        </View>
+        {(() => { const l = layout(); return l && allGroupsInCenter(l).length > 1; })() && (
+          <IconBtn label="⧉" onPress={() => {
+            const l = layout();
+            if (!l) return;
+            const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
+            if (g) unsplitGroup(g.id as number);
+          }} />
+        )}
+        <IconBtn label="◫" onPress={() => {
+          const nid = splitViewportWithNewTab(tabId, "horizontal");
+          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+        }} />
+        <IconBtn label="⬒" onPress={() => {
+          const nid = splitViewportWithNewTab(tabId, "vertical");
+          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+        }} />
+      </View>
+      {/* find bar */}
+      {findOpen() && (
+        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"] as any}>
+          <View
+            class="flex-1"
+            style={{ position: "relative" }}
+            ref={(r) => { findFieldRef = r; }}
+          >
+            <View
+              ref={(r) => {
+                if (!r) return;
+                setTimeout(async () => {
+                  try {
+                    const [m, p] = await Promise.all([findFieldRef?.measure(), r.measure()]);
+                    if (m && p) {
+                      const w = p.pagePosition.x - m.pagePosition.x;
+                      if (w > 40) findFieldW.set(w);
+                    }
+                  } catch {}
+                }, 60);
+              }}
+              style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+            />
+            <Input
+              class="h-6 px-2 text-sm rounded bg-background text-foreground"
+              placeholder="Find in page"
+              onContentSizeChange={(e) => findTextW.set(e.size.width)}
+              autoFocus
+              defaultValue=""
+              submitBehavior="submit"
+              onChange={(e) => {
+                findQuery.set(e.value);
+                if (findScanTimer) clearTimeout(findScanTimer);
+                findScanTimer = setTimeout(doFind, 150);
+              }}
+              onSubmit={() => (findPos() === 0 ? doFind() : stepFind(1))}
+              onKeyPress={(e) => {
+                // a bare escape in a field reaches key_press before AppKit spends it on blur
+                if (e.key === "Escape") { clearFind(); findBar.set({ tabId: null, open: false }); }
+              }}
+              onFocus={() => {
+                // the input's submit eats shift+return as a plain return, so both
+                // directions are bound here while focused; "always" reaches into
+                // the input, and the newest binding wins over the app-wide one
+                unbindFindKeys?.();
+                unbindFindKeys = keymap.bind({
+                  "enter": () => (findPos() === 0 ? doFind() : stepFind(1)),
+                  "shift+enter": () => stepFind(-1),
+                }, { when: "always" } as any);
+              }}
+              onBlur={() => { unbindFindKeys?.(); unbindFindKeys = null; }}
+            />
+            {/* invisible mirror of the query: its layout measures trailing whitespace too,
+                which the input's own content size trims (the count then overlapped the text) */}
+            <Text
+              class="text-sm"
+              style={{ position: "absolute", left: 0, top: -100, opacity: 0, pointerEvents: "none" }}
+              onTextLayout={(e) => {
+                const w = e.lines[0]?.bounds?.size?.width;
+                if (typeof w === "number" && isFinite(w)) findTextW.set(w);
+              }}
+            >
+              {findQuery() || " "}
+            </Text>
+            {findQuery() && (
+              <Text
+                class="text-xs text-muted-foreground"
+                style={{
+                  position: "absolute",
+                  left: Math.min(10 + findTextW() + 6, findFieldW() - 44),
+                  top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none",
+                }}
+              >
+                {findCount() === 0 ? "0/0" : `${findPos()}/${findCount()}`}
+              </Text>
+            )}
+          </View>
+          <IconBtn label="✕" onPress={() => { clearFind(); findBar.set({ tabId: null, open: false }); }} />
+        </View>
+      )}
+      {/* web content */}
+      <View class="flex-1">
+        <WebView
+          ref={(r) => {
+            web = r;
+            if (r) webviews.set(tabId, r);
+            else webviews.delete(tabId);
+          }}
+          src={t0?.url || "about:blank"}
+          class="flex-1"
+          injectedJavaScript={SCROLL_REPORTER}
+          desktop={{ allowsBackForwardNavigationGestures: true }}
+          onNavigationStateChange={(n) => {
+            nav.set(n);
+            if (!n.loading) editing.set(null);
+            const tt = tab();
+            if (!tt) return;
+            const patch: any = {};
+            if (n.url && n.url !== tt.url && !n.url.startsWith("about:")) patch.url = n.url;
+            if (n.title && n.title !== tt.title) patch.title = n.title;
+            if (Object.keys(patch).length) updateTab(tabId, { ...patch, lastActiveAt: Date.now() });
+          }}
+          onLoad={() => restoreScroll()}
+          onMessage={(e) => {
+            try {
+              const m = JSON.parse(e.data);
+              if (m?.type === "scroll" && typeof m.y === "number") {
+                const tt = tab();
+                if (tt && Math.abs((tt.scrollY ?? 0) - m.y) > 4) updateTab(tabId, { scrollY: m.y });
+              } else if (m?.type === "favicon" && typeof m.url === "string") {
+                const tt = tab();
+                if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
+              } else if (m?.type === "findcount" && typeof m.count === "number") {
+                findCount.set(m.count);
+                if (typeof m.pos === "number") findPos.set(m.pos);
+              }
+            } catch {}
+          }}
+        />
+      </View>
+      {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
+      <View
+        ref={(r) => {
+          if (r) viewportProbeRefs.set(tabId, r);
+          else viewportProbeRefs.delete(tabId);
+        }}
+        class="absolute"
+        style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+      />
+    </View>
+  );
+}
+
