@@ -418,45 +418,59 @@ const FIND_BOOTSTRAP = `
         '::highlight(kumiko-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
       (document.head || document.documentElement).appendChild(st);
     }
-    function clearMask() {
-      var m = document.getElementById('kumiko-find-mask');
-      if (m) m.remove();
-    }
     function showMask() {
       clearMask();
       if (!ranges.length) return;
-      // one translucent layer with the matches clipped OUT of it: stacking one
-      // shadow per match multiplied the alpha into solid black
+      // an SVG mask (white sheet, black holes) is the only cross-WebKit way:
+      // clip-path:path() ignores the separate clip-rule property and would
+      // fill the holes back in
       var dw = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
       var dh = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
       var sx = window.scrollX || 0, sy = window.scrollY || 0;
-      var path = 'M0 0H' + dw + 'V' + dh + 'H0Z';
+      var NS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.id = 'kumiko-find-mask';
+      svg.setAttribute('width', String(dw));
+      svg.setAttribute('height', String(dh));
+      svg.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;z-index:2147483646;';
+      var defs = document.createElementNS(NS, 'defs');
+      var mask = document.createElementNS(NS, 'mask');
+      mask.setAttribute('id', 'kumiko-find-holes');
+      var full = document.createElementNS(NS, 'rect');
+      full.setAttribute('x', '0'); full.setAttribute('y', '0');
+      full.setAttribute('width', String(dw)); full.setAttribute('height', String(dh));
+      full.setAttribute('fill', '#fff');
+      mask.appendChild(full);
       var holes = 0;
       for (var i = 0; i < ranges.length && holes < 200; i++) {
         var rects = ranges[i].getClientRects();
         for (var j = 0; j < rects.length && holes < 200; j++) {
           var rc = rects[j];
           if (rc.width < 1 || rc.height < 1) continue;
-          var l = rc.left + sx - 2, t = rc.top + sy - 2, r2 = rc.right + sx + 2, b = rc.bottom + sy + 2;
-          path += 'M' + l + ' ' + t + 'H' + r2 + 'V' + b + 'H' + l + 'Z';
+          var h = document.createElementNS(NS, 'rect');
+          h.setAttribute('x', String(rc.left + sx - 2));
+          h.setAttribute('y', String(rc.top + sy - 2));
+          h.setAttribute('width', String(rc.width + 4));
+          h.setAttribute('height', String(rc.height + 4));
+          h.setAttribute('rx', '3');
+          h.setAttribute('fill', '#000');
+          mask.appendChild(h);
           holes++;
         }
       }
-      var box = document.createElement('div');
-      box.id = 'kumiko-find-mask';
-      box.style.cssText = 'position:absolute;top:0;left:0;width:' + dw + 'px;height:' + dh + 'px;pointer-events:none;z-index:2147483646;background:rgba(0,0,0,0.45);clip-path:path("' + path + '");clip-rule:evenodd;';
-      (document.documentElement || document.body).appendChild(box);
+      defs.appendChild(mask);
+      svg.appendChild(defs);
+      var dim = document.createElementNS(NS, 'rect');
+      dim.setAttribute('x', '0'); dim.setAttribute('y', '0');
+      dim.setAttribute('width', String(dw)); dim.setAttribute('height', String(dh));
+      dim.setAttribute('fill', 'rgba(0,0,0,0.45)');
+      dim.setAttribute('mask', 'url(#kumiko-find-holes)');
+      svg.appendChild(dim);
+      (document.documentElement || document.body).appendChild(svg);
     }
-    function paint() {
-      // no text highlight: the mask's holes are the only reveal, so painting
-      // here would double-mark every match
-      try {
-        if (window.CSS && CSS.highlights) {
-          CSS.highlights.delete('kumiko-find');
-          CSS.highlights.delete('kumiko-find-current');
-        }
-      } catch (e) {}
-      return true;
+    function clearMask() {
+      var old = document.getElementById('kumiko-find-mask');
+      if (old) old.remove();
     }
     function report() {
       try { window.nsh.postMessage(JSON.stringify({ type: 'findcount', count: ranges.length, pos: ranges.length ? idx + 1 : 0 })); } catch (e) {}
@@ -1216,10 +1230,11 @@ export function CommandPaletteOverlay() {
             onCancel={() => commandBarOpen.set(false)}
             placeholder="Search tabs or enter a URL"
             accessibilityLabel="Command bar"
+            searchBarClass="flex-row items-center gap-2 px-3 py-2.5 border-b border-border"
+            searchClass="flex-1 text-sm text-foreground"
             listClass="max-h-72"
-            itemClass="px-3 py-1.5 text-sm text-foreground rounded-md focus:bg-accent"
+            itemClass="px-3 py-1.5 mx-1 text-sm text-foreground rounded-md focus:bg-accent"
             groupClass="px-3 pt-2 pb-1 text-xs text-muted-foreground"
-            searchClass="text-sm"
             empty={<Text class="px-3 py-3 text-sm text-muted-foreground">No matching tabs</Text>}
           />
         </View>
