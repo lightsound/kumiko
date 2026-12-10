@@ -19,6 +19,14 @@ function focusAddressBar(tabId: string) {
   try { r?.focus?.(); } catch {}
 }
 
+// favorites slot height for n items in the left dock: rows of ~40px cells in
+// a 230pt dock, plus the island's padding and margins
+function favoritesSlotHeight(count: number): number {
+  const cols = 5;
+  const rows = Math.max(1, Math.ceil(Math.max(1, count) / cols));
+  return rows * 40 + 24;
+}
+
 function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
   const group = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
   return {
@@ -32,7 +40,7 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
           { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["favorites"], activeIndex: 0 }], sizes: [null] },
           { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["tabs"], activeIndex: 0 }], sizes: [null] },
         ],
-        sizes: [150, null],
+        sizes: [null, null],
       },
       size: 230,
       open: true,
@@ -185,6 +193,25 @@ function App() {
     scheduleSave();
   });
 
+  // the favorites slot is as tall as its content: rows of the wrap grid plus
+  // the island's own padding, recomputed as favorites come and go
+  effect(() => {
+    const l = layout();
+    if (!l) return;
+    const count = Object.values(tabs()).filter((t) => t.kind === "favorite").length;
+    const want = favoritesSlotHeight(count);
+    const left: any = (l as any).left?.layout;
+    const split = left?.type === "split" ? left : null;
+    if (!split || !Array.isArray(split.sizes) || split.sizes.length < 2) return;
+    if (Math.abs((split.sizes[0] ?? 0) - want) < 4) return;
+    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+    const cs: any = (copy as any).left?.layout;
+    if (cs?.type === "split" && Array.isArray(cs.sizes) && cs.sizes.length >= 2) {
+      cs.sizes[0] = want;
+      layout.set(copy);
+    }
+  });
+
   keymap.bind({
     "mod+t": () => openCommandBar(),
     "mod+w": () => closeActiveOrSleep(),
@@ -224,6 +251,18 @@ function App() {
     "mod+9": () => nthTab(9),
   }, { scope: "app" } as any);
 
+
+// the panel showing at the top of the left dock: the first leaf down the tree.
+// it sits under the window's traffic lights, so its island insets for them
+function topLeftPanelKey(): string | null {
+  const l = layout();
+  let node: any = (l as any)?.left?.layout;
+  while (node && node.type === "split") node = (node.children ?? [])[0];
+  if (!node || node.type !== "tabs") return null;
+  const keys = (node.panels ?? []) as string[];
+  return keys[Math.min(node.activeIndex ?? 0, keys.length - 1)] ?? null;
+}
+
   // islands: every panel floats on a muted canvas, so each rounded surface
   // reads as its own area (the jetbrains islands separation)
   const renderPanel = (panel: { id: string }) => {
@@ -235,7 +274,12 @@ function App() {
     else if (key === "favorites") inner = <FavoritesPanel />;
     else if (key === "extensions") inner = <ExtensionsPanel />;
     else inner = <Text class="p-4 text-foreground">{key}</Text>;
-    return <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0" }}>{inner}</View>;
+    const underLights = key === topLeftPanelKey();
+    return (
+      <View class="flex-1 flex-col" style={{ backgroundColor: "#ccd5e0", paddingTop: underLights ? 24 : 0 }}>
+        {inner}
+      </View>
+    );
   };
 
   const renderTab = (tab: DockTab) => {
@@ -243,8 +287,13 @@ function App() {
     const tid = tabIdOf(key);
     // browser panels: no horizontal strip — the vertical tab list is the only tab UI.
     // a zero-size tab collapses the whole bar, which sizes purely to its content.
-    // islands: no textual panel titles anywhere — each surface reads by itself
-    return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+    // no textual titles, but the panel still needs a drag handle: a slim grip
+    // strip the width of the bar, quiet unless the pointer looks for it
+    return (
+      <View class="flex-1 flex-row items-center justify-center" style={{ height: 10, minWidth: 60 }}>
+        <View style={{ width: 28, height: 3, borderRadius: 2, backgroundColor: "rgba(120,130,145,0.45)" }} />
+      </View>
+    );
   };
 
   const panelTitle = (key: string): string => {
@@ -339,7 +388,7 @@ function App() {
         }
       }}
       handleClass="bg-transparent"
-      tabBarClass="flex-row h-0 overflow-hidden bg-transparent"
+      tabBarClass="flex-row bg-transparent"
       tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
       renderDropIndicator={renderDropIndicator}
