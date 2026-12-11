@@ -1,9 +1,21 @@
 {
   // kumiko — strictest fallow configuration.
-  // NSH is unknown to fallow's framework detection: the app's entries are declared by hand.
-  "entry": ["App.tsx", "smoke.test.tsx", "drift.test.tsx"],
+  // NSH is unknown to fallow's framework detection: the app is the runtime root,
+  // while the standalone NSH tests are support entries that do not ship in production.
+  "entry": ["App.tsx"],
+  "supportEntry": [
+    "favorites-grid.test.tsx",
+    "reorder.test.tsx",
+    "reorder2.test.tsx",
+    "smoke.test.tsx",
+    "traffic-lights.test.tsx"
+  ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,
+  "baselines": {
+    "health": ".fallow-health-baseline.json",
+    "dupes": ".fallow-dupes-baseline.json"
+  },
   "duplicates": {
     "enabled": true,
     "mode": "strict",

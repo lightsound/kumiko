@@ -1,71 +1,152 @@
 {
-  "kind": "dead-code",
-  "analysis_identity": {
-    "mode": "syntactic",
-    "semantic_schema_version": 1,
-    "capabilities": [],
-    "project_config_hash": "",
-    "backend_family": "",
-    "completeness": "complete",
-    "node_modules": "present"
+  "kind": "health",
+  "finding_counts": {
+    "App.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 3
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 6
+      },
+      "crap_moderate": {
+        "count": 10
+      }
+    },
+    "favorites-grid.test.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "smoke.test.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/dnd.ts": {
+      "complexity_critical": {
+        "count": 6
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 5
+      }
+    },
+    "src/panels/favorites.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/panels/tabs.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/panels/viewport.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 6
+      }
+    },
+    "src/persist.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/state.ts": {
+      "crap_moderate": {
+        "count": 6
+      }
+    },
+    "src/store.ts": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 17
+      }
+    },
+    "src/tree.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 5
+      }
+    },
+    "src/ui.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/uistate.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    }
   },
-  "identity": "dc1",
-  "scope_reasons": [
-    "include-entry-exports"
+  "runtime_coverage_findings": [],
+  "target_keys": [
+    "src/dnd.ts:high impact",
+    "src/store.ts:high impact",
+    "src/tree.ts:untested risk",
+    "src/panels/tabs.tsx:untested risk",
+    "src/state.ts:untested risk",
+    "App.tsx:untested risk"
   ],
-  "unused_files": [],
-  "unused_exports": [],
-  "unused_types": [],
-  "private_type_leaks": [],
-  "deprecated_exports_in_use": [],
-  "unused_dependencies": [],
-  "unused_dev_dependencies": [],
-  "circular_dependencies": [],
-  "re_export_cycles": [],
-  "package_cycles": [],
-  "unused_optional_dependencies": [],
-  "unused_enum_members": [],
-  "unused_class_members": [],
-  "unused_store_members": [],
-  "unused_namespace_members": [],
-  "unprovided_injects": [],
-  "unrendered_components": [],
-  "unused_component_props": [],
-  "absent_component_props": [],
-  "constant_parameters": [],
-  "unused_component_emits": [],
-  "unused_component_inputs": [],
-  "unused_component_outputs": [],
-  "unused_svelte_events": [],
-  "unused_effect_layers": [],
-  "unused_tagged_errors": [],
-  "unproduced_catch_tags": [],
-  "unused_server_actions": [],
-  "unused_load_data_keys": [],
-  "unresolved_imports": [],
-  "unlisted_dependencies": [],
-  "unlisted_binaries": [],
-  "duplicate_exports": [],
-  "duplicate_export_aliases": [],
-  "type_only_dependencies": [],
-  "test_only_dependencies": [],
-  "dev_dependencies_in_production": [],
-  "boundary_violations": [],
-  "boundary_coverage_violations": [],
-  "boundary_call_violations": [],
-  "policy_violations": [],
-  "stale_suppressions": [],
-  "unused_catalog_entries": [],
-  "empty_catalog_groups": [],
-  "unresolved_catalog_references": [],
-  "unused_dependency_overrides": [],
-  "misconfigured_dependency_overrides": [],
-  "invalid_client_exports": [],
-  "mixed_client_server_barrels": [],
-  "misplaced_directives": [],
-  "route_collisions": [],
-  "dynamic_segment_name_conflicts": [],
-  "prop_drilling_chains": [],
-  "thin_wrappers": [],
-  "duplicate_prop_shapes": []
+  "file_lines_categories": true
 }

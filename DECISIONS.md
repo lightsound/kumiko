@@ -146,11 +146,13 @@ Positions are consistently valid.
   native), test runner, module manager (nshm). Do not add runtime deps via npm.
 - `.fallowrc.jsonc`: strictest viable config — strict duplication, complexity ceilings
   (cyclomatic 10 / cognitive 8 / unit 40 lines), all dead-code rules at error.
-- Entry points are declared manually (`App.tsx`, the tests): fallow cannot know NSH's
-  mounting. Anything exported but unused app-internally is dead, since no outside
-  consumer exists.
-- Health (complexity) findings are baselined (`.fallow-health-baseline.json`):
-  `fallow audit` gates only NEW problems. Dead code stays at zero, unbaselined.
+- `App.tsx` is the only runtime `entry`; standalone NSH tests are explicit
+  `supportEntry` files because they do not ship in production. New standalone
+  test files need an entry there. Anything exported but unused app-internally
+  is dead, since no outside consumer exists.
+- Health (complexity) findings are baselined in `.fallow-health-baseline.json`
+  and duplication in `.fallow-dupes-baseline.json`: `fallow audit` gates only
+  NEW problems. Dead code stays at zero, unbaselined.
 - measure() `size` does not exist on its result type at all (bounds/pagePosition only,
   sizes NaN): the probe technique is the only way. Confirmed again for the find field.
 
