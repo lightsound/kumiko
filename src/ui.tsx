@@ -1,18 +1,13 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
-import { signal, effect, View, Text, Scroll, WebView, Image, Clipboard, PanResponder, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
-import { Menu } from "nsh/desktop";
-import { Button, Input, Command } from "nsh/base";
-import { tabs, spaces, activeSpaceId, panelKey, updateTab, activateTab, closeTab, sleepTab, createTab, switchSpace, createSpace, splitViewportWithNewTab, moveTabToGroup, targetGroupId, unsplitGroup, layout, allGroupsInCenter, centerOf, findGroupOfPanel, createTabsBelow, urlsOfClipboardText } from "./store";
-import {
-  viewportRootRefs, viewportProbeRefs, rowRefs, favRefs, favoritesRootRef, favoritesProbeRef,
-} from "./dnd";
-import { selectedTabIds, selectionAnchor, selectRangeTo } from "./uistate";
+import { signal, View, Text } from "nsh";
+import { Command } from "nsh/base";
+import { tabs, createTab, activateTab } from "./store";
 // re-exports for App.tsx, which imports everything through this module
-export { ViewportPanel, findBar, findSteppers, webviews, addrRefs } from "./panels/viewport";
+export { ViewportPanel, findBar, addrRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
 import { IconBtn } from "./panels/viewport";
-export { listDrag, dragPos, favoritesIslandRoot, favoritesIslandProbe, viewportHandlePanResponder } from "./dnd";
+export { tabDrag, tabDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
 

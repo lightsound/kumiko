@@ -9,18 +9,14 @@ import {
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
 } from "../store";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
-// live webview refs by tab id
-export const webviews = new Map<string, WebViewRef>();
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
 
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
-// each viewport registers its finder so shortcuts can drive it from outside
-export const findSteppers = new Map<string, (dir: 1 | -1) => void>();
 let unbindFindKeys: (() => void) | null = null;
 let findScanTimer: any = null;
 
-// ---------------- vertical-list drag & drop onto viewports ----------------
+// ---------------- tab drag & drop onto viewports ----------------
 
 
 
@@ -356,7 +352,6 @@ export function ViewportPanel(props: { tabId: string }) {
     if (!findQuery()) return;
     findExec("step(" + dir + ")");
   };
-  findSteppers.set(tabId, stepFind);
   const clearFind = () => findExec("clear()");
   // every close path (esc, button, keymap, switching tabs) drops the highlights
   let wasOpen = false;
@@ -508,11 +503,7 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* web content */}
       <View class="flex-1">
         <WebView
-          ref={(r) => {
-            web = r;
-            if (r) webviews.set(tabId, r);
-            else webviews.delete(tabId);
-          }}
+          ref={(r) => { web = r; }}
           src={t0?.url || "about:blank"}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER}

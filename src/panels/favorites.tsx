@@ -3,7 +3,7 @@
 import { signal, effect, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
 import { tabs, activateTab } from "../store";
-import { containerPanResponder, dragTouchRow, dragMovers, listDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
+import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
 
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
@@ -30,7 +30,7 @@ function FavIcon(props: { tab: any }) {
 function FavItem(props: { tabId: string; index: number; tileW?: number }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => {
-    const d = listDrag();
+    const d = tabDrag();
     if (!d) return false;
     return dragMovers(d).has(props.tabId);
   };
@@ -40,7 +40,7 @@ function FavItem(props: { tabId: string; index: number; tileW?: number }) {
         if (r) favRefs.set(props.tabId, r);
         else favRefs.delete(props.tabId);
       }}
-      onTouchStart={() => { dragTouchRow.current = props.tabId; }}
+      {...rowDragTouchHandlers(props.tabId)}
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button onPress={() => activateTab(props.tabId)} class="flex-1 flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ minWidth: 56, height: 56 }} accessibilityLabel={tt()?.title || tt()?.url || ""}>
@@ -58,7 +58,7 @@ const TILE_MIN = 56;
 const TILE_H = 56;
 
 export function FavoritesPanel() {
-  const gridResponder = containerPanResponder();
+  const gridDragHandlers = rowDragHandlers();
 
   const favs = () => previewOrder(Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order), "favorite");
   return (
@@ -68,7 +68,7 @@ export function FavoritesPanel() {
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="flex-1">
-        <View class="flex-row flex-wrap gap-2 px-3 pb-3 pt-2" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridResponder.panHandlers}>
+        <View class="flex-row flex-wrap gap-2 px-3 pb-3 pt-2" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridDragHandlers}>
           {favs().map((t, i) => (
             t.__phantom
               ? <View class="flex-1 items-center justify-center opacity-50 rounded-xl bg-muted" style={{ minWidth: 56, height: 56 }}>

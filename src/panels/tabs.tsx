@@ -7,7 +7,7 @@ import {
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
   layout, panelKey, allGroupsInCenter,
 } from "../store";
-import { containerPanResponder, dragTouchRow, dragMovers, listDrag, previewOrder, rowRefs } from "../dnd";
+import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs } from "../dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
 
@@ -39,7 +39,7 @@ function RowIcon(props: { tab: any }) {
 function PhantomRow(props: { sourceId?: string }) {
   const dt = () => {
     if (props.sourceId) return tabs()[props.sourceId];
-    const d = listDrag();
+    const d = tabDrag();
     return d ? tabs()[d.tabId] : null;
   };
   const tt = dt();
@@ -68,7 +68,7 @@ function TabRow(props: { tabId: string }) {
   // rows the drag would move render dimmed in the preview: they stay in the
   // list as the placeholder gap, the floating overlay carries the real one
   const dimmed = () => {
-    const d = listDrag();
+    const d = tabDrag();
     if (!d) return false;
     return dragMovers(d).has(props.tabId);
   };
@@ -126,7 +126,7 @@ function TabRow(props: { tabId: string }) {
         (dimmed() ? "opacity-30 " : tt.sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}
-      onTouchStart={() => { dragTouchRow.current = props.tabId; }}
+      {...rowDragTouchHandlers(props.tabId)}
       onContextMenu={openMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
@@ -179,7 +179,7 @@ function TabRow(props: { tabId: string }) {
 }
 
 export function TabsPanel() {
-  const listResponder = containerPanResponder();
+  const listDragHandlers = rowDragHandlers();
   const sp = () => spaces().find((s) => s.id === activeSpaceId());
   const pinned = () =>
     Object.values(tabs())
@@ -226,7 +226,7 @@ export function TabsPanel() {
           ], e?.pagePosition);
         }}
       >
-        <View class="flex-col gap-0.5 p-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...listResponder.panHandlers}>
+        <View class="flex-col gap-0.5 p-1" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...listDragHandlers}>
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>

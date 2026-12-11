@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPos, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe, viewportHandlePanResponder } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, tabDrag, tabDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // the white island's outer radius. the focus ring is flush with that edge,
@@ -325,7 +325,7 @@ function DragIcon(props: { tabId: string }) {
     return (
       <View
         testID="focus-ring-cap"
-        {...viewportHandlePanResponder(tid)}
+        {...viewportHandleDragHandlers(tid)}
         onPress={() => focusedGroupId.set(tab.group)}
         style={{
           height: 12,
@@ -439,32 +439,32 @@ function DragIcon(props: { tabId: string }) {
     </View>
     {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
         boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
-    <If when={dockDragging() || listDrag() != null}>
+    <If when={dockDragging() || tabDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
     </If>
     <CommandPaletteOverlay />
-    {/* vertical-list drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
-    <If when={listDrag() != null}>
+    {/* tab drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
+    <If when={tabDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
-        <If when={listDrag()?.target != null}>
+        <If when={tabDrag()?.target != null}>
           <View
             class="absolute border-2 border-primary rounded-lg"
             style={{
-              left: listDrag()?.target?.rect.x ?? 0,
-              top: listDrag()?.target?.rect.y ?? 0,
-              width: listDrag()?.target?.rect.w ?? 0,
-              height: listDrag()?.target?.rect.h ?? 0,
+              left: tabDrag()?.target?.rect.x ?? 0,
+              top: tabDrag()?.target?.rect.y ?? 0,
+              width: tabDrag()?.target?.rect.w ?? 0,
+              height: tabDrag()?.target?.rect.h ?? 0,
               backgroundColor: "rgba(59,130,246,0.15)",
             }}
           >
             <View class="flex-1 items-center justify-center">
               <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center">
                 <Text class="text-base text-primary-foreground">
-                  {listDrag()?.target?.kind === "left" ? "◀" :
-                   listDrag()?.target?.kind === "right" ? "▶" :
-                   listDrag()?.target?.kind === "top" ? "▲" :
-                   listDrag()?.target?.kind === "bottom" ? "▼" :
-                   listDrag()?.target?.kind === "favorite" ? "★" : "⊕"}
+                  {tabDrag()?.target?.kind === "left" ? "◀" :
+                   tabDrag()?.target?.kind === "right" ? "▶" :
+                   tabDrag()?.target?.kind === "top" ? "▲" :
+                   tabDrag()?.target?.kind === "bottom" ? "▼" :
+                   tabDrag()?.target?.kind === "favorite" ? "★" : "⊕"}
                 </Text>
               </View>
             </View>
@@ -473,13 +473,13 @@ function DragIcon(props: { tabId: string }) {
         <View
           class="absolute items-center justify-center rounded-md bg-popover border border-border"
           style={{
-            left: dragPos().x,
-            top: dragPos().y,
+            left: tabDragPos().x,
+            top: tabDragPos().y,
             width: 28, height: 28,
             pointerEvents: "none",
           }}
         >
-          <DragIcon tabId={listDrag()?.tabId ?? ""} />
+          <DragIcon tabId={tabDrag()?.tabId ?? ""} />
         </View>
       </View>
     </If>
