@@ -31,8 +31,10 @@ test("left dock title strip keeps panels below the window controls", async () =>
 }, 20000);
 
 test("compact width keeps a window title strip over the center panel", async () => {
-  const app = await open("./App.tsx", { width: 500, height: 800, platform: "macos" });
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);
+  await app.setViewport(500, 800);
+  await app.wait(500);
   const bar = requiredLayout(app, "id:window-titlebar");
   const wordmark = requiredLayout(app, "text:kumiko");
   const address = requiredLayout(app, "id:addr");
