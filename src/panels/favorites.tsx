@@ -1,6 +1,6 @@
 // the favorites panel: the wrap grid of favorite-site icons.
 // hostOf helper shared by the favicon fallback
-import { signal, effect, View, Text, Scroll, Image } from "nsh";
+import { signal, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
 import { tabs, activateTab } from "../store";
 import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
@@ -27,7 +27,7 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
-function FavItem(props: { tabId: string; index: number; tileW?: number }) {
+function FavItem(props: { tabId: string }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => {
     const d = tabDrag();
@@ -43,7 +43,7 @@ function FavItem(props: { tabId: string; index: number; tileW?: number }) {
       {...rowDragTouchHandlers(props.tabId)}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <Button onPress={() => activateTab(props.tabId)} class="flex-1 flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ minWidth: 56, height: 56 }} accessibilityLabel={tt()?.title || tt()?.url || ""}>
+      <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ width: "100%", height: TILE_H }} accessibilityLabel={tt()?.title || tt()?.url || ""} testID="favorite-tile">
         <View style={{ transform: [{ scale: 1.4 }] }}>
           <FavIcon tab={tt()} />
         </View>
@@ -52,8 +52,6 @@ function FavItem(props: { tabId: string; index: number; tileW?: number }) {
   );
 }
 
-const GAP = 8;
-const PADX = 12;
 const TILE_MIN = 56;
 const TILE_H = 56;
 
@@ -68,18 +66,19 @@ export function FavoritesPanel() {
       ref={(r) => { favoritesRootRef.current = r; }}
     >
       <Scroll class="flex-1">
-        <View class="flex-row flex-wrap gap-2 px-3 pb-3 pt-2" panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }} {...gridDragHandlers}>
-          {favs().map((t, i) => (
+        <View
+          class="gap-2 px-3 pb-3 pt-2"
+          style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${TILE_MIN}px, 1fr))` }}
+          panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }}
+          {...gridDragHandlers}
+          testID="favorites-grid"
+        >
+          {favs().map((t) => (
             t.__phantom
-              ? <View class="flex-1 items-center justify-center opacity-50 rounded-xl bg-muted" style={{ minWidth: 56, height: 56 }}>
+              ? <View class="items-center justify-center opacity-50 rounded-xl bg-muted" style={{ height: TILE_H }} testID="favorite-tile">
                   <FavIcon tab={tabs()[t.sourceId ?? ""]} />
                 </View>
-              : <FavItem tabId={t.id} index={i} />
-          ))}
-          {/* invisible fillers: they absorb the last row's free space so its
-              tiles keep the width of full rows — pure flex, no measuring */}
-          {[0,1,2,3,4,5,6,7,8,9].map((n) => (
-            <View class="flex-1" style={{ minWidth: 56, height: 0, pointerEvents: "none" }} />
+              : <FavItem tabId={t.id} />
           ))}
         </View>
       </Scroll>
