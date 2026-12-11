@@ -2,7 +2,7 @@
 // hit-testing, and the shifting-placeholder reorder model. rows never move with
 // the pointer — the list renders in its would-be order and the overlay carries
 // the dragged row, so nothing can ghost.
-import { signal, PanResponder } from "nsh";
+import { signal, PanResponder, type TouchProps } from "nsh";
 import {
   tabs, activeSpaceId, layout, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
   moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites,
@@ -335,6 +335,25 @@ function endListDrag(tabId: string, g: any) {
     }
   }
   listDrag.set(null);
+}
+
+// one responder per browser viewport handle (the toolbar strip). the strip is
+// not a DockArea tab, so it reuses the vertical-list drag engine instead of
+// the dock's native tab drag; caching the instance keeps the responder identity
+// stable for the gesture's whole life
+const viewportHandleResponders = new Map<string, TouchProps>();
+export function viewportHandlePanResponder(tabId: string) {
+  const cached = viewportHandleResponders.get(tabId);
+  if (cached) return cached;
+  const created = PanResponder.create({
+    onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 3 || Math.abs(g.dy) > 3,
+    onPanResponderGrant: (_e, g) => { void startListDrag(tabId, g); },
+    onPanResponderMove: (_e, g) => { moveListDrag(tabId, g); },
+    onPanResponderRelease: (_e, g) => { endListDrag(tabId, g); },
+    onPanResponderTerminate: () => { listDrag.set(null); },
+  }).panHandlers;
+  viewportHandleResponders.set(tabId, created);
+  return created;
 }
 
 // the row the finger started on, reported by each row's touchstart — read by

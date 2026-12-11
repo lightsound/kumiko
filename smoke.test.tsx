@@ -45,6 +45,21 @@ test("split button creates a second viewport", async () => {
   if (before !== 1 || after !== 2) throw new Error(`expected 1->2 split buttons, got ${before}->${after}`);
 }, 20000);
 
+test("browser handle drag joins another viewport", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  await app.press("◫");
+  await app.wait(600);
+  const from = app.layout("focus-ring-cap >> nth=0");
+  const to = app.layout("focus-ring-cap >> nth=1");
+  if (!from || !to) throw new Error(`missing browser handles: ${JSON.stringify({ from, to })}`);
+  const dx = (to.x + to.width / 2) - (from.x + from.width / 2);
+  await app.drag("focus-ring-cap >> nth=0", { x: dx, y: 400 });
+  await app.wait(800);
+  const caps = app.count("focus-ring-cap");
+  if (caps !== 1) throw new Error(`browser handle drag did not join the viewports: ${caps} groups remain`);
+}, 20000);
+
 test("alt-click moves a tab instead of activating it", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);

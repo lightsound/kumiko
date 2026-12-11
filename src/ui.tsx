@@ -12,7 +12,7 @@ export { ViewportPanel, findBar, findSteppers, webviews, addrRefs } from "./pane
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
 import { IconBtn } from "./panels/viewport";
-export { listDrag, dragPos, favoritesIslandRoot, favoritesIslandProbe } from "./dnd";
+export { listDrag, dragPos, favoritesIslandRoot, favoritesIslandProbe, viewportHandlePanResponder } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
 

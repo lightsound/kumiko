@@ -158,3 +158,7 @@ Positions are consistently valid.
 **採用方式**: browserタブは横タブUIを出さないまま、先頭タブだけ幅0・高さ12ptのspacerにしてタブバー行を残す。フォーカスリングの上辺と左右の上端はDockAreaの`renderToolbar`で描く。toolbarはtab stripの後ろで`flexGrow(1)`/`flexShrink(0)`を持つbar partなので、幅0のタブが残す全幅をDockArea自身のレイアウトで埋められる。下3辺は従来通りcontent overlayが描く。measure()やレイアウト往復を使わないため、resize時に測定ラグ・座標ズレが起きない。
 
 **検証**: `focus-ring-cap`/`focus-ring-sides`のtestIDを持つheadless regression testが、初期サイズと`setViewport`後で両ピースのx/width一致とcap下端=sides上端を確認する。実機PIL計測では、focus移動後のリングが対象groupだけを囲み、角丸・上下辺・左右縦線が連続することを確認。compact width(<600pt)でも同様に描画される。
+
+**追記: toolbarをbrowser handleにし、角丸半径はislandの外側半径に合わせる。**先頭タブを幅0にしたことで、従来透明タブが兼ねていたDockArea native dragの当たり判定は失われた。ただし固定幅タブで戻すと、scroll strip内の2000pt幅・reveal時の負座標・右端クリップという元の問題が戻る。そこで全幅に伸びるtoolbar自体をbrowser handleにし、tab idごとのPanResponderから既存のvertical-list drag engineを起動する。通常clickはgroup focus、ドラッグはjoin/split/reorder/favorites dropをvertical listと同じ規則で行う。headlessに加えmacOS実機ターゲットでも、一方のviewport handleから別viewport中央へのドラッグでgroupがjoinすることを確認した。
+
+角丸は`borderRadius: 8`では欠けて見えた。ringはgroupの外縁にflushで、group自体は半径10のrounded clipを持つ。角では半径8の外側弧が半径10のclip円の外側へ出るため、親のclipに削られる。ringのradiusは内側の見え方ではなく外側半径として`ISLAND_RADIUS`(10)に統一する。上下ピースで同じ定数を使い、groupStyleの`borderRadius`ともずれないようにした。

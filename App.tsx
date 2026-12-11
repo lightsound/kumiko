@@ -8,8 +8,12 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPos, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, webviews, findBar, findSteppers, addrRefs, listDrag, dragPos, CommandPaletteOverlay, openCommandBar, favoritesIslandRoot, favoritesIslandProbe, viewportHandlePanResponder } from "./src/ui";
 import { signal as signal2 } from "nsh";
+
+// the white island's outer radius. the focus ring is flush with that edge,
+// so its corner radius is the same outer radius, not the smaller inner one
+const ISLAND_RADIUS = 10;
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
 const dockDragging = signal2(false);
@@ -246,8 +250,8 @@ function topLeftPanelKey(): string | null {
             borderRightWidth: 2,
             borderBottomWidth: 2,
             borderColor: tid && panelInFocusedGroup(key) ? "#3b82f6" : "transparent",
-            borderBottomLeftRadius: 8,
-            borderBottomRightRadius: 8,
+            borderBottomLeftRadius: ISLAND_RADIUS,
+            borderBottomRightRadius: ISLAND_RADIUS,
             pointerEvents: "none",
           }}
         />
@@ -313,23 +317,24 @@ function DragIcon(props: { tabId: string }) {
 
   // the browser group's toolbar is empty chrome, but unlike a tab it grows
   // into the whole width the zero-width tabs leave in the bar. that makes it
-  // the one place inside DockArea's own layout that can draw the ring's top
-  // cap without measuring: the content frame below draws the other three sides
+  // both the browser handle and the one place inside DockArea's own layout
+  // that can draw the ring's top cap without measuring
   const renderToolbar = (tab: DockTab) => {
     const tid = tabIdOf(tab.panel);
     if (!tid) return <View style={{ width: 0, height: 0 }} />;
     return (
       <View
         testID="focus-ring-cap"
+        {...viewportHandlePanResponder(tid)}
+        onPress={() => focusedGroupId.set(tab.group)}
         style={{
           height: 12,
           borderTopWidth: 2,
           borderLeftWidth: 2,
           borderRightWidth: 2,
           borderColor: focusedGroupId() === tab.group ? "#3b82f6" : "transparent",
-          borderTopLeftRadius: 8,
-          borderTopRightRadius: 8,
-          pointerEvents: "none",
+          borderTopLeftRadius: ISLAND_RADIUS,
+          borderTopRightRadius: ISLAND_RADIUS,
         }}
       />
     );
@@ -421,7 +426,7 @@ function DragIcon(props: { tabId: string }) {
       }}
       handleClass="bg-transparent"
       tabBarClass="flex-row bg-transparent"
-      groupStyle={{ margin: 4, borderRadius: 10, backgroundColor: "#ffffff", overflow: "hidden" }}
+      groupStyle={{ margin: 4, borderRadius: ISLAND_RADIUS, backgroundColor: "#ffffff", overflow: "hidden" }}
       tabClass=""
       dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
       renderDropIndicator={renderDropIndicator}
