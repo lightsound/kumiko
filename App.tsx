@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, tabDrag, tabDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
 import { signal as signal2 } from "nsh";
 
 // the white island's outer radius. the focus ring is flush with that edge,
@@ -464,7 +464,7 @@ function DragIcon(props: { tabId: string }) {
     </View>
     {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
         boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
-    <If when={dockDragging() || tabDrag() != null}>
+    <If when={dockDragging() || tabDrag() != null || spaceDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
     </If>
     <CommandPaletteOverlay />
@@ -505,6 +505,23 @@ function DragIcon(props: { tabId: string }) {
           }}
         >
           <DragIcon tabId={tabDrag()?.tabId ?? ""} />
+        </View>
+      </View>
+    </If>
+    {/* space drag overlay: the same pointer-following chip as the tab drag's,
+        carrying the space's icon (hit-test excluded) */}
+    <If when={spaceDrag() != null}>
+      <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
+        <View
+          class="absolute items-center justify-center rounded-md bg-popover border border-border"
+          style={{
+            left: spaceDragPos().x,
+            top: spaceDragPos().y,
+            width: 28, height: 28,
+            pointerEvents: "none",
+          }}
+        >
+          <Text class="text-sm">{spaces().find((s) => s.id === spaceDrag()?.spaceId)?.icon ?? ""}</Text>
         </View>
       </View>
     </If>

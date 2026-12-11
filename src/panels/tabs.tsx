@@ -3,11 +3,13 @@ import { signal, View, Text, Scroll, Image, Clipboard } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button } from "nsh/base";
 import {
-  tabs, spaces, activeSpaceId, activateTab, closeTab, sleepTab,
+  tabs, spaces, activeSpaceId, activateTab, closeTab, sleepTab, tabOnScreen,
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
-  layout, panelKey, allGroupsInCenter,
 } from "../store";
-import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs } from "../dnd";
+import {
+  rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs, registerRef,
+  spaceDrag, spaceRefs, spacesGridRootRef, spacesGridProbeRef, spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
+} from "../dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
 
 
@@ -111,13 +113,7 @@ function TabRow(props: { tabId: string }) {
   };
 
   const hovered = signal(false);
-  // on screen in some viewport right now (each split group has one active panel)
-  const onScreen = () => {
-    const l = layout();
-    if (!l) return false;
-    const key = panelKey(props.tabId);
-    return allGroupsInCenter(l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
-  };
+  const onScreen = () => tabOnScreen(props.tabId);
   return (
     <View
       class={
@@ -130,10 +126,7 @@ function TabRow(props: { tabId: string }) {
       onContextMenu={openMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
-      ref={(r) => {
-        if (r) rowRefs.set(props.tabId, r);
-        else rowRefs.delete(props.tabId);
-      }}
+      ref={registerRef(rowRefs, props.tabId)}
     >
       <RowIcon tab={tt} />
       <View class="flex-1" onPress={(e) => {
@@ -178,8 +171,39 @@ function TabRow(props: { tabId: string }) {
   );
 }
 
+// spaces row tile: same tile language as the favorites grid — the active
+// space sits at the strong end of the one monotonic scale, hover one step
+// below it, nothing on top of the active tile (same as the rows)
+const SPACE_TILE_H = 44;
+
+function SpaceTile(props: { spaceId: string }) {
+  const s = () => spaces().find((x) => x.id === props.spaceId);
+  const dimmed = () => spaceDrag()?.spaceId === props.spaceId;
+  return (
+    <View
+      ref={registerRef(spaceRefs, props.spaceId)}
+      {...spaceDragTouchHandlers(props.spaceId)}
+      class={dimmed() ? "opacity-30" : ""}
+    >
+      <Button
+        onPress={() => switchSpace(props.spaceId)}
+        class={
+          "flex-col items-center justify-center rounded-xl " +
+          (props.spaceId === activeSpaceId() ? "bg-primary/20" : "bg-muted hover:bg-primary/10")
+        }
+        style={{ width: "100%", height: SPACE_TILE_H }}
+        testID="space-tile"
+        accessibilityLabel={s()?.name ?? ""}
+      >
+        <Text class="text-lg">{s()?.icon}</Text>
+      </Button>
+    </View>
+  );
+}
+
 export function TabsPanel() {
   const listDragHandlers = rowDragHandlers();
+  const spacesDragHandlers = spaceGridDragHandlers();
   const sp = () => spaces().find((s) => s.id === activeSpaceId());
   const pinned = () =>
     Object.values(tabs())
@@ -198,16 +222,35 @@ export function TabsPanel() {
 
   return (
     <View class="flex-1 flex-col bg-background" style={{ overflow: "hidden" }}>
-      {/* spaces */}
-      <View class="flex-row flex-wrap items-center gap-1 px-2 py-1">
-        {spaces().map((s) => (
-          <Button onPress={() => switchSpace(s.id)} class={"px-1.5 py-0.5 rounded " + (s.id === activeSpaceId() ? "bg-accent" : "hover:bg-muted")} accessibilityLabel={s.name}>
-            <Text class="text-base">{s.icon}</Text>
-          </Button>
+      {/* spaces: a wrap grid like the favorites panel — tiles fill the row
+          edge to edge and reorder by drag, the + trails as the last cell */}
+      <View
+        class="gap-2 px-3 pt-2 pb-1"
+        style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(44px, 1fr))", position: "relative" }}
+        panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }}
+        {...spacesDragHandlers}
+        ref={(r) => { spacesGridRootRef.current = r; }}
+        testID="spaces-grid"
+      >
+        {previewOrderSpaces(spaces()).map((s) => (
+          <SpaceTile spaceId={s.id} />
         ))}
-        <Button onPress={() => createSpace(`Space ${spaces().length + 1}`, "✨")} class="px-1.5 py-0.5 rounded hover:bg-muted" accessibilityLabel="New space">
+        <Button
+          onPress={() => createSpace(`Space ${spaces().length + 1}`, "✨")}
+          class="flex-col items-center justify-center rounded-xl hover:bg-muted"
+          style={{ width: "100%", height: SPACE_TILE_H }}
+          testID="new-space"
+          accessibilityLabel="New space"
+        >
           <Text class="text-sm text-muted-foreground">+</Text>
         </Button>
+        {/* probe for the drag territory measurement: sizes come out NaN from
+            measure(), so the grid rect is (probe position - root position) */}
+        <View
+          ref={(r) => { spacesGridProbeRef.current = r; }}
+          class="absolute"
+          style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+        />
       </View>
       <Scroll
         class="flex-1"

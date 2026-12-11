@@ -2,13 +2,13 @@
 // hostOf helper shared by the favicon fallback
 import { signal, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
-import { tabs, activateTab } from "../store";
-import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
+import { tabs, activateTab, tabOnScreen } from "../store";
+import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef, registerRef } from "../dnd";
 
 const ICON_SIZE = 22;
 const TILE_MIN = 44;
 const TILE_H = 44;
-const TILE_CLASS = "flex-col items-center justify-center rounded-xl bg-muted";
+const TILE_CLASS = "flex-col items-center justify-center rounded-xl";
 
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
@@ -32,17 +32,21 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
-function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string }) {
+function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string }) {
+  const onScreen = () => props.tabId != null && tabOnScreen(props.tabId);
+  // one bg class per state: muted is the tile at rest, primary/10 the hover
+  // step over it, primary/20 the page-on-screen state — one monotonic scale,
+  // no hover feedback on an on-screen tile, same as the rows
+  const stateClass = () => (onScreen() ? "bg-primary/20" : "bg-muted hover:bg-primary/10");
   const shell = {
-    class: TILE_CLASS + (props.ghost ? " opacity-50" : " hover:bg-background"),
     style: { width: "100%", height: TILE_H },
     testID: "favorite-tile",
   } as const;
   if (props.ghost) {
-    return <View {...shell}>{props.children}</View>;
+    return <View {...shell} class={TILE_CLASS + " bg-muted opacity-50"}>{props.children}</View>;
   }
   return (
-    <Button {...shell} onPress={props.onPress} accessibilityLabel={props.accessibilityLabel}>
+    <Button {...shell} class={TILE_CLASS + " " + stateClass()} onPress={props.onPress} accessibilityLabel={props.accessibilityLabel}>
       {props.children}
     </Button>
   );
@@ -57,14 +61,11 @@ function FavItem(props: { tabId: string }) {
   };
   return (
     <View
-      ref={(r) => {
-        if (r) favRefs.set(props.tabId, r);
-        else favRefs.delete(props.tabId);
-      }}
+      ref={registerRef(favRefs, props.tabId)}
       {...rowDragTouchHandlers(props.tabId)}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <TileShell onPress={() => activateTab(props.tabId)} accessibilityLabel={tt()?.title || tt()?.url || ""}>
+      <TileShell tabId={props.tabId} onPress={() => activateTab(props.tabId)} accessibilityLabel={tt()?.title || tt()?.url || ""}>
         <FavIcon tab={tt()} />
       </TileShell>
     </View>

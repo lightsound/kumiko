@@ -7,7 +7,7 @@ export { ViewportPanel, findBar, addrRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
 import { IconBtn } from "./panels/viewport";
-export { tabDrag, tabDragPos, viewportHandleDragHandlers } from "./dnd";
+export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
 

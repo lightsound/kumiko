@@ -8,7 +8,8 @@
     "reorder.test.tsx",
     "reorder2.test.tsx",
     "smoke.test.tsx",
-    "traffic-lights.test.tsx"
+    "traffic-lights.test.tsx",
+    "spaces-reorder.test.tsx"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,

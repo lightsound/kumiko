@@ -29,6 +29,14 @@ export function updateTab(id: string, patch: Partial<TabEntity>) {
   scheduleSave();
 }
 
+// on screen in some viewport right now (each split group has one active panel)
+export function tabOnScreen(tabId: string): boolean {
+  const l = layout();
+  if (!l) return false;
+  const key = panelKey(tabId);
+  return allGroupsInCenter(l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
+}
+
 // focused viewport group: tracked group id if it still exists in center, else first visible browser group in center
 export function targetGroupId(): number | null {
   const l = layout();
@@ -487,6 +495,17 @@ export function createSpace(name: string, icon: string) {
   spaces.set([...spaces(), sp]);
   scheduleSave();
   return sp.id;
+}
+
+// reorder spaces within their row: the array order is the display order, and
+// insertIndex counts only the stationary spaces (as the drag hit-test does)
+export function reorderSpaces(spaceId: string, insertIndex: number) {
+  const mover = spaces().find((s) => s.id === spaceId);
+  if (!mover) return;
+  const stationary = spaces().filter((s) => s.id !== spaceId);
+  const idx = Math.max(0, Math.min(insertIndex, stationary.length));
+  spaces.set([...stationary.slice(0, idx), mover, ...stationary.slice(idx)]);
+  scheduleSave();
 }
 
 // ---------- favorites ----------

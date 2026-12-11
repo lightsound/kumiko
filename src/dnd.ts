@@ -4,9 +4,10 @@
 // the dragged row, so nothing can ghost.
 import { signal, type GestureResponderEvent, type ResponderGestureState, type TouchProps, type ViewRef } from "nsh";
 import {
-  tabs, activeSpaceId, layout, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
-  moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites,
+  tabs, spaces, activeSpaceId, layout, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
+  moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites, reorderSpaces,
 } from "./store";
+import type { Space } from "./store";
 import { selectedTabIds } from "./uistate";
 
 // viewport root refs by tab id (measured for drop hit-testing)
@@ -37,6 +38,14 @@ export const tabDragPos = signal<{ x: number; y: number }>({ x: 0, y: 0 });
 // rows register their refs so a drag can measure where every row sits
 export const rowRefs = new Map<string, ViewRef>();
 export const favRefs = new Map<string, ViewRef>();
+
+// a ref callback that keeps the view registered under its id while mounted
+export function registerRef(refs: Map<string, ViewRef>, id: string): (r: ViewRef | null) => void {
+  return (r) => {
+    if (r) refs.set(id, r);
+    else refs.delete(id);
+  };
+}
 
 // the rows a drag would move: the dragged row's whole selection when it is
 // selected, constrained to its own section, else the row alone
@@ -191,9 +200,9 @@ function hitTestViewport(x: number, y: number, tabId: string): DragTargetInfo | 
   return null;
 }
 
-async function measureFavorites(): Promise<DragRect | null> {
-  const root = favoritesRootRef.current;
-  const probe = favoritesProbeRef.current;
+// measure() positions are valid but sizes come out NaN, so a view's rect is
+// measured as the span between its root and a probe pinned to its bottom-right
+async function measureProbeRect(root: ViewRef | null, probe: ViewRef | null): Promise<DragRect | null> {
   if (!root || !probe) return null;
   try {
     const [m, p] = await Promise.all([root.measure(), probe.measure()]);
@@ -203,6 +212,10 @@ async function measureFavorites(): Promise<DragRect | null> {
     if (w > 4 && h > 4) return { x: m.pagePosition.x, y: m.pagePosition.y, w, h };
   } catch {}
   return null;
+}
+
+async function measureFavorites(): Promise<DragRect | null> {
+  return measureProbeRect(favoritesRootRef.current, favoritesProbeRef.current);
 }
 
 let favoritesRect: DragRect | null = null;
@@ -215,14 +228,40 @@ function hitTestFavorites(x: number, y: number, tabId: string): DragTargetInfo |
   return { groupId: -1, kind: "favorite", rect: { ...r } };
 }
 
-interface FavoriteGeometry { left: number; top: number; colPitch: number; rowPitch: number; cols: number }
+interface GridGeometry { left: number; top: number; colPitch: number; rowPitch: number; cols: number }
 interface FavoriteMeasurements {
   ids: string[];
-  geo: FavoriteGeometry;
+  geo: GridGeometry;
 }
-const emptyFavoriteGeometry = (): FavoriteGeometry => ({ left: 0, top: 0, colPitch: 40, rowPitch: 32, cols: 1 });
+const emptyGridGeometry = (): GridGeometry => ({ left: 0, top: 0, colPitch: 40, rowPitch: 32, cols: 1 });
 let favIds: string[] = [];
-let favGeo = emptyFavoriteGeometry();
+let favGeo = emptyGridGeometry();
+
+// grid geometry for the arithmetic hit-test: origin, pitches and column count
+// are invariant during a drag, so they are captured once at drag start
+function deriveGridGeometry(pts: { x: number; y: number }[], fallback: GridGeometry): GridGeometry {
+  if (!pts.length) return fallback;
+  const left = Math.min(...pts.map((p) => p.x));
+  const top = Math.min(...pts.map((p) => p.y));
+  const xs = [...new Set(pts.map((p) => Math.round(p.x)))].sort((a, b) => a - b);
+  const ys = [...new Set(pts.map((p) => Math.round(p.y)))].sort((a, b) => a - b);
+  let colPitch = fallback.colPitch;
+  for (let i = 1; i < xs.length; i++) colPitch = Math.min(colPitch, xs[i] - xs[i - 1]);
+  let rowPitch = fallback.rowPitch;
+  for (let i = 1; i < ys.length; i++) rowPitch = Math.min(rowPitch, ys[i] - ys[i - 1]);
+  const firstRowY = Math.round(pts[0].y);
+  const cols = Math.max(1, pts.filter((p) => Math.round(p.y) === firstRowY).length);
+  return { left, top, colPitch, rowPitch, cols };
+}
+
+// insertion index in a wrap grid, pure arithmetic: the geometry never changes
+// mid-drag, so the pointer maps straight to a cell — valid while the preview
+// reorders live
+function gridInsertionIndex(x: number, y: number, geo: GridGeometry, stationaryCount: number): number {
+  const row = Math.max(0, Math.floor((y - geo.top) / geo.rowPitch + 0.5));
+  const col = Math.max(0, Math.min(geo.cols, Math.floor((x - geo.left) / geo.colPitch + 0.5)));
+  return Math.max(0, Math.min(stationaryCount, row * geo.cols + col));
+}
 
 async function measureFavItems(): Promise<FavoriteMeasurements> {
   const favs = Object.values(tabs())
@@ -234,20 +273,7 @@ async function measureFavItems(): Promise<FavoriteMeasurements> {
     const m = ms[i];
     if (m && m.pagePosition && isFinite(m.pagePosition.x)) pts.push({ id: f.id, x: m.pagePosition.x, y: m.pagePosition.y });
   });
-  // grid geometry for the arithmetic hit-test: origin, pitches and column
-  // count are invariant during a drag, so they are captured once here
-  if (!pts.length) return { ids: [], geo: emptyFavoriteGeometry() };
-  const left = Math.min(...pts.map((p) => p.x));
-  const top = Math.min(...pts.map((p) => p.y));
-  const xs = [...new Set(pts.map((p) => Math.round(p.x)))].sort((a, b) => a - b);
-  const ys = [...new Set(pts.map((p) => Math.round(p.y)))].sort((a, b) => a - b);
-  let colPitch = 40;
-  for (let i = 1; i < xs.length; i++) colPitch = Math.min(colPitch, xs[i] - xs[i - 1]);
-  let rowPitch = 32;
-  for (let i = 1; i < ys.length; i++) rowPitch = Math.min(rowPitch, ys[i] - ys[i - 1]);
-  const firstRowY = Math.round(pts[0].y);
-  const cols = Math.max(1, pts.filter((p) => Math.round(p.y) === firstRowY).length);
-  return { ids: pts.map((p) => p.id), geo: { left, top, colPitch, rowPitch, cols } };
+  return { ids: pts.map((p) => p.id), geo: deriveGridGeometry(pts, emptyGridGeometry()) };
 }
 
 // insertion index in the wrap grid, pure arithmetic: the grid origin, pitches
@@ -259,9 +285,7 @@ function hitTestFavReorder(x: number, y: number, tabId: string): { section: stri
   if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
   const isFav = tabs()[tabId]?.kind === "favorite";
   const stationaryCount = favIds.filter((id) => id !== tabId).length;
-  const row = Math.max(0, Math.floor((y - favGeo.top) / favGeo.rowPitch + 0.5));
-  const col = Math.max(0, Math.min(favGeo.cols, Math.floor((x - favGeo.left) / favGeo.colPitch + 0.5)));
-  const index = Math.max(0, Math.min(stationaryCount, row * favGeo.cols + col));
+  const index = gridInsertionIndex(x, y, favGeo, stationaryCount);
   if (isFav) {
     // dropping back home changes nothing, so the preview stays out of it
     const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
@@ -402,44 +426,64 @@ export function viewportHandleDragHandlers(tabId: string): TouchProps {
 // natively before JS runs, so the grant would otherwise not know which row the
 // gesture started on; rows report their touchstart here and clear it when a
 // plain touch ends, while an active drag clears it on release/terminate
-const rowDragSource: { current: string | null } = { current: null };
-export function rowDragTouchHandlers(tabId: string): TouchProps {
+function dragSourceTouchHandlers(source: { current: string | null }, id: string): TouchProps {
   const untrack = () => {
-    if (rowDragSource.current === tabId) rowDragSource.current = null;
+    if (source.current === id) source.current = null;
   };
   return {
-    onTouchStart: () => { rowDragSource.current = tabId; },
+    onTouchStart: () => { source.current = id; },
     onTouchEnd: untrack,
     onTouchCancel: untrack,
   };
+}
+
+interface DragLifecycle {
+  start: (id: string, point: DragPoint) => void;
+  currentId: () => string | null;
+  update: (id: string, point: DragPoint) => void;
+  finish: (id: string) => void;
+  cancel: () => void;
 }
 
 // one responder for a whole list container: claims the gesture once the touch
 // moves a few points (plain clicks never trigger it), then streams positions
 // into the drag engine. the container never reparents mid-gesture, unlike the
 // rows the preview reorders — this is what keeps drags alive
-export function rowDragHandlers(): TouchProps {
+function containerDragHandlers(source: { current: string | null }, lifecycle: DragLifecycle): TouchProps {
   return {
-    onMoveShouldSetResponder: (_e, g) => rowDragSource.current != null && dragClaimed(g),
+    onMoveShouldSetResponder: (_e, g) => source.current != null && dragClaimed(g),
     onResponderGrant: (e) => {
-      if (rowDragSource.current) void startTabDrag(rowDragSource.current, eventPoint(e));
+      if (source.current) lifecycle.start(source.current, eventPoint(e));
       return true;
     },
     onResponderMove: (e) => {
-      const cur = tabDrag();
-      if (cur) updateTabDrag(cur.tabId, eventPoint(e));
+      const id = lifecycle.currentId();
+      if (id) lifecycle.update(id, eventPoint(e));
     },
     onResponderRelease: () => {
-      const cur = tabDrag();
-      if (cur) finishTabDrag(cur.tabId);
-      else cancelTabDrag();
-      rowDragSource.current = null;
+      const id = lifecycle.currentId();
+      if (id) lifecycle.finish(id);
+      else lifecycle.cancel();
+      source.current = null;
     },
     onResponderTerminate: () => {
-      cancelTabDrag();
-      rowDragSource.current = null;
+      lifecycle.cancel();
+      source.current = null;
     },
   };
+}
+
+const rowDragSource: { current: string | null } = { current: null };
+export function rowDragTouchHandlers(tabId: string): TouchProps {
+  return dragSourceTouchHandlers(rowDragSource, tabId);
+}
+
+// a drag engine's lifecycle as data, built once at module scope: the engines
+// share the responder shape through containerDragHandlers
+const tabDragLifecycle: DragLifecycle = { start: (id, p) => void startTabDrag(id, p), currentId: () => tabDrag()?.tabId ?? null, update: updateTabDrag, finish: finishTabDrag, cancel: cancelTabDrag };
+
+export function rowDragHandlers(): TouchProps {
+  return containerDragHandlers(rowDragSource, tabDragLifecycle);
 }
 
 // rows in their would-be order while a drag hovers a reorder: the movers leave
@@ -460,4 +504,107 @@ export function previewOrder(rows: any[], section: string): any[] {
     return [...stationary.slice(0, idx), ...phantoms, ...stationary.slice(idx)];
   }
   return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];
+}
+
+// ---------------- space drags ----------------
+// spaces reorder within their own grid row only — a small self-contained drag
+// on the same shifting-placeholder model as the tab drags above: tiles never
+// move with the pointer, the grid renders in its would-be order and the
+// overlay carries the dragged tile
+export const spaceDrag = signal<{ spaceId: string; index: number | null } | null>(null);
+export const spaceDragPos = signal<{ x: number; y: number }>({ x: 0, y: 0 });
+// tiles register their refs so a drag can measure where every tile sits
+export const spaceRefs = new Map<string, ViewRef>();
+// spaces grid root + probe: the drag territory, measured like the favorites panel
+export const spacesGridRootRef: { current: ViewRef | null } = { current: null };
+export const spacesGridProbeRef: { current: ViewRef | null } = { current: null };
+
+const SPACE_TILE_PITCH = 52; // 44px tile + 8px gap, the measurement fallback
+const SPACE_SLACK = 16; // the territory grows this much past the grid's edges
+let spaceGeo = emptyGridGeometry();
+let spaceTerritory: DragRect | null = null;
+// measurement is async; the generation invalidates a pending start, as in the tab drag
+let spaceDragGeneration = 0;
+
+async function measureSpaceTiles() {
+  const ms = await measureRegisteredRefs(spaces(), spaceRefs);
+  const pts: { x: number; y: number }[] = [];
+  for (const m of ms) {
+    if (m && m.pagePosition && isFinite(m.pagePosition.x)) pts.push({ x: m.pagePosition.x, y: m.pagePosition.y });
+  }
+  return pts;
+}
+
+function hitTestSpaceReorder(x: number, y: number, spaceId: string): number | null {
+  if (!spaceTerritory) return null;
+  const r = spaceTerritory;
+  if (x < r.x - SPACE_SLACK || x >= r.x + r.w + SPACE_SLACK || y < r.y - SPACE_SLACK || y >= r.y + r.h + SPACE_SLACK) return null;
+  const index = gridInsertionIndex(x, y, spaceGeo, spaces().length - 1);
+  // dropping back home changes nothing, so the preview stays out of it
+  let home = 0;
+  for (const s of spaces()) {
+    if (s.id === spaceId) break;
+    home++;
+  }
+  return index === home ? null : index;
+}
+
+async function startSpaceDrag(spaceId: string, point: DragPoint) {
+  const generation = ++spaceDragGeneration;
+  const [rect, pts] = await Promise.all([
+    measureProbeRect(spacesGridRootRef.current, spacesGridProbeRef.current),
+    measureSpaceTiles(),
+  ]);
+  if (generation !== spaceDragGeneration) return;
+  spaceTerritory = rect;
+  spaceGeo = deriveGridGeometry(pts, { left: 0, top: 0, colPitch: SPACE_TILE_PITCH, rowPitch: SPACE_TILE_PITCH, cols: 1 });
+  spaceDragPos.set(point);
+  spaceDrag.set({ spaceId, index: null });
+}
+
+function updateSpaceDrag(spaceId: string, point: DragPoint) {
+  const cur = spaceDrag();
+  if (!cur || cur.spaceId !== spaceId) return;
+  spaceDragPos.set(point);
+  const index = hitTestSpaceReorder(point.x, point.y, spaceId);
+  if (index !== cur.index) spaceDrag.set({ ...cur, index });
+}
+
+function finishSpaceDrag(spaceId: string) {
+  spaceDragGeneration++;
+  const d = spaceDrag();
+  if (d?.spaceId === spaceId) {
+    const index = hitTestSpaceReorder(spaceDragPos().x, spaceDragPos().y, spaceId);
+    if (index != null) reorderSpaces(spaceId, index);
+  }
+  spaceDrag.set(null);
+}
+
+function cancelSpaceDrag() {
+  spaceDragGeneration++;
+  spaceDrag.set(null);
+}
+
+const spaceDragSource: { current: string | null } = { current: null };
+export function spaceDragTouchHandlers(spaceId: string): TouchProps {
+  return dragSourceTouchHandlers(spaceDragSource, spaceId);
+}
+
+const spaceDragLifecycle: DragLifecycle = { start: (id, p) => void startSpaceDrag(id, p), currentId: () => spaceDrag()?.spaceId ?? null, update: updateSpaceDrag, finish: finishSpaceDrag, cancel: cancelSpaceDrag };
+
+export function spaceGridDragHandlers(): TouchProps {
+  return containerDragHandlers(spaceDragSource, spaceDragLifecycle);
+}
+
+// spaces in their would-be order while a drag hovers a reorder, same model as
+// the rows: the mover reinserts at the insertion index and every other tile
+// physically shifts around the gap
+export function previewOrderSpaces(list: Space[]): Space[] {
+  const d = spaceDrag();
+  if (!d || d.index == null) return list;
+  const mover = list.find((s) => s.id === d.spaceId);
+  if (!mover) return list;
+  const stationary = list.filter((s) => s.id !== d.spaceId);
+  const idx = Math.max(0, Math.min(stationary.length, d.index));
+  return [...stationary.slice(0, idx), mover, ...stationary.slice(idx)];
 }
