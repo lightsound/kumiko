@@ -215,14 +215,13 @@ function hitTestFavorites(x: number, y: number, tabId: string): DragTargetInfo |
   return { groupId: -1, kind: "favorite", rect: { ...r } };
 }
 
-interface FavoriteMetric { id: string; x: number; y: number; midX: number; midY: number }
 interface FavoriteGeometry { left: number; top: number; colPitch: number; rowPitch: number; cols: number }
 interface FavoriteMeasurements {
-  metrics: FavoriteMetric[];
+  ids: string[];
   geo: FavoriteGeometry;
 }
 const emptyFavoriteGeometry = (): FavoriteGeometry => ({ left: 0, top: 0, colPitch: 40, rowPitch: 32, cols: 1 });
-let favMetrics: FavoriteMetric[] = [];
+let favIds: string[] = [];
 let favGeo = emptyFavoriteGeometry();
 
 async function measureFavItems(): Promise<FavoriteMeasurements> {
@@ -235,10 +234,9 @@ async function measureFavItems(): Promise<FavoriteMeasurements> {
     const m = ms[i];
     if (m && m.pagePosition && isFinite(m.pagePosition.x)) pts.push({ id: f.id, x: m.pagePosition.x, y: m.pagePosition.y });
   });
-  const metrics = pts.map((p) => ({ ...p, midX: p.x + 18, midY: p.y + 14 }));
   // grid geometry for the arithmetic hit-test: origin, pitches and column
   // count are invariant during a drag, so they are captured once here
-  if (!pts.length) return { metrics, geo: emptyFavoriteGeometry() };
+  if (!pts.length) return { ids: [], geo: emptyFavoriteGeometry() };
   const left = Math.min(...pts.map((p) => p.x));
   const top = Math.min(...pts.map((p) => p.y));
   const xs = [...new Set(pts.map((p) => Math.round(p.x)))].sort((a, b) => a - b);
@@ -249,18 +247,18 @@ async function measureFavItems(): Promise<FavoriteMeasurements> {
   for (let i = 1; i < ys.length; i++) rowPitch = Math.min(rowPitch, ys[i] - ys[i - 1]);
   const firstRowY = Math.round(pts[0].y);
   const cols = Math.max(1, pts.filter((p) => Math.round(p.y) === firstRowY).length);
-  return { metrics, geo: { left, top, colPitch, rowPitch, cols } };
+  return { ids: pts.map((p) => p.id), geo: { left, top, colPitch, rowPitch, cols } };
 }
 
 // insertion index in the wrap grid, pure arithmetic: the grid origin, pitches
 // and column count were captured at drag start and never change mid-drag, so
 // the pointer maps straight to a cell — valid while the preview reorders live
 function hitTestFavReorder(x: number, y: number, tabId: string): { section: string; index: number } | null {
-  if (!favoritesRect || !favMetrics.length) return null;
+  if (!favoritesRect || !favIds.length) return null;
   const r = favoritesRect;
   if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
   const isFav = tabs()[tabId]?.kind === "favorite";
-  const stationaryCount = favMetrics.filter((m) => m.id !== tabId).length;
+  const stationaryCount = favIds.filter((id) => id !== tabId).length;
   const row = Math.max(0, Math.floor((y - favGeo.top) / favGeo.rowPitch + 0.5));
   const col = Math.max(0, Math.min(favGeo.cols, Math.floor((x - favGeo.left) / favGeo.colPitch + 0.5)));
   const index = Math.max(0, Math.min(stationaryCount, row * favGeo.cols + col));
@@ -317,7 +315,7 @@ async function startTabDrag(tabId: string, point: DragPoint) {
   dragRowMetrics = rowMeasurements.metrics;
   dragRowsSpan = rowMeasurements.span;
   favoritesRect = nextFavoritesRect;
-  favMetrics = favoriteMeasurements.metrics;
+  favIds = favoriteMeasurements.ids;
   favGeo = favoriteMeasurements.geo;
   const t = tabs()[tabId];
   tabDragPos.set(point);
