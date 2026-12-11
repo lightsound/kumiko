@@ -286,18 +286,14 @@ interface DragPoint { x: number; y: number }
 // React Native's responder events carry the touched finger; use the centroid
 // when several fingers are down so the preview stays under the gesture
 function eventPoint(e: GestureResponderEvent): DragPoint {
-  const points = Array.isArray(e?.touches) && e.touches.length ? e.touches : [e];
+  const points = e.touches.length ? e.touches : [e];
   let x = 0;
   let y = 0;
-  let n = 0;
   for (const p of points) {
-    if (p && isFinite(p.pageX) && isFinite(p.pageY)) {
-      x += p.pageX;
-      y += p.pageY;
-      n++;
-    }
+    x += p.pageX;
+    y += p.pageY;
   }
-  return n ? { x: x / n, y: y / n } : { x: 0, y: 0 };
+  return { x: x / points.length, y: y / points.length };
 }
 
 // measurement is async, so a quick release/terminate can happen before the
