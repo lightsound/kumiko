@@ -12,28 +12,33 @@ function tileBoxes(app: App, count: number): ViewLayout[] {
   return Array.from({ length: count }, (_, i) => requiredLayout(app, `id:favorite-tile >> nth=${i}`));
 }
 
-function expectUniformWidth(boxes: ViewLayout[], expectedWidth: number) {
+function expectUniformTileSize(boxes: ViewLayout[], expectedWidth: number) {
   const widths = boxes.map((b) => b.width);
-  if (!widths.every((w) => close(w, expectedWidth))) {
-    throw new Error(`favorite tiles are not uniform full-row cells: widths=${widths.join(",")} expected=${expectedWidth}`);
+  const heights = boxes.map((b) => b.height);
+  if (!widths.every((w) => close(w, expectedWidth)) || !heights.every((h) => close(h, 44))) {
+    throw new Error(`favorite tiles are not uniform full-row cells: widths=${widths.join(",")} heights=${heights.join(",")} expectedWidth=${expectedWidth}`);
   }
 }
 
 function expectedGridWidth(gridWidth: number) {
   const inner = gridWidth - 24;
-  const cols = Math.max(1, Math.floor((inner + 8) / 64));
+  const cols = Math.max(1, Math.floor((inner + 8) / 52));
   return (inner - 8 * (cols - 1)) / cols;
 }
 
 test("favorite tiles share one width and fill the favorites grid row", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);
+  const panel = requiredLayout(app, "id:favorites-panel");
   const grid = requiredLayout(app, "id:favorites-grid");
+  if (!close(grid.x, panel.x) || !close(grid.width, panel.width)) {
+    throw new Error(`favorites grid does not span its panel: panel=${JSON.stringify(panel)} grid=${JSON.stringify(grid)}`);
+  }
   const count = app.count("id:favorite-tile");
   if (count !== 4) throw new Error(`expected 4 seeded favorite tiles, got ${count}`);
   const boxes = tileBoxes(app, count);
   const expectedWidth = expectedGridWidth(grid.width);
-  expectUniformWidth(boxes, expectedWidth);
+  expectUniformTileSize(boxes, expectedWidth);
 
   const firstRowY = boxes[0]?.y ?? 0;
   const lastRowY = boxes[boxes.length - 1]?.y ?? 0;
@@ -70,6 +75,6 @@ test("favorite drag phantom uses the same grid cell width", async () => {
     throw new Error(`expected one favorite phantom during drag: before=${before} during=${count}`);
   }
   const boxes = tileBoxes(app, count);
-  expectUniformWidth(boxes, expectedGridWidth(grid.width));
+  expectUniformTileSize(boxes, expectedGridWidth(grid.width));
   await app.drop();
 }, 25000);

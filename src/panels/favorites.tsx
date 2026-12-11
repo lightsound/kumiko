@@ -5,6 +5,8 @@ import { Button } from "nsh/base";
 import { tabs, activateTab } from "../store";
 import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
 
+const ICON_SIZE = 22;
+
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
   const src = () => {
@@ -13,7 +15,7 @@ function FavIcon(props: { tab: any }) {
   };
   if (failed() || !src()) {
     return (
-      <View class="items-center justify-center bg-muted" style={{ width: 20, height: 20, borderRadius: 4 }}>
+      <View class="items-center justify-center bg-muted" style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}>
         <Text class="text-xs text-muted-foreground">{(hostOf(props.tab.url) || "?").replace(/^www\./, "").charAt(0).toUpperCase()}</Text>
       </View>
     );
@@ -21,7 +23,7 @@ function FavIcon(props: { tab: any }) {
   return (
     <Image
       src={src()}
-      style={{ width: 20, height: 20, borderRadius: 4 }}
+      style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}
       onError={() => failed.set(true)}
     />
   );
@@ -44,16 +46,14 @@ function FavItem(props: { tabId: string }) {
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ width: "100%", height: TILE_H }} accessibilityLabel={tt()?.title || tt()?.url || ""} testID="favorite-tile">
-        <View style={{ transform: [{ scale: 1.4 }] }}>
-          <FavIcon tab={tt()} />
-        </View>
+        <FavIcon tab={tt()} />
       </Button>
     </View>
   );
 }
 
-const TILE_MIN = 56;
-const TILE_H = 56;
+const TILE_MIN = 44;
+const TILE_H = 44;
 
 export function FavoritesPanel() {
   const gridDragHandlers = rowDragHandlers();
@@ -64,6 +64,7 @@ export function FavoritesPanel() {
       class="flex-1 flex-col bg-background"
       style={{ position: "relative", overflow: "hidden" }}
       ref={(r) => { favoritesRootRef.current = r; }}
+      testID="favorites-panel"
     >
       <Scroll class="flex-1">
         <View
