@@ -89,6 +89,7 @@ sleep直前にJS注入で取得する方式は、injectJavaScriptの戻り値を
 - `nsh test`のヘッドレスハーネスは高速（3秒/回）でconsole.logが見える。ただしwebviewの実レンダリングとドックは検証できない
 - 実機GUIは`screencapture`で検証可能。ホットリロードはmodule-level副作用（bootstrap等）を再実行しないため、大きな変更時は`nsh run`を kill&restart する
 - Input要素はaccessibility tree/texts()に現れないが、`type`/`submit`はplaceholderやtestIDでマッチする。**controlled valueが空でない入力はplaceholderでマッチしない**（表示テキスト優先）→ テストでは`testID`を使う
+- 常駐している実機`nsh run`には、stepsのJSをstdinへ流す`nsh test --attach=8790`でattachできる。スクリーンショットと`layout()`を実アプリ状態のまま取得でき、ホットリロード後の検証に速い
 
 ## 夜間作業の状態（朝のユーザーへ）
 
@@ -105,6 +106,8 @@ Model decision (user): tabs live ONLY in the vertical list, Arc-style. The strip
 returning a zero-size view from `renderTab` for `tab:` panels — the bar sizes purely to content,
 so it vanishes. Tool panels keep normal tabs, so their drag rearrangement still works natively.
 `tabBarClass` must carry no vertical padding/border, or a line survives on collapsed bars.
+Update 2025-12-11: the strip still has no visible tab ui, but browser tabs keep a zero-width
+12pt spacer so the bar row survives as the island's top inset; see the focus-ring entry below.
 
 ### Node ids must be allocated by the app
 DockArea assigns missing node ids internally but NEVER reports them into the controlled layout
@@ -147,3 +150,11 @@ Positions are consistently valid.
   `fallow audit` gates only NEW problems. Dead code stays at zero, unbaselined.
 - measure() `size` does not exist on its result type at all (bounds/pagePosition only,
   sizes NaN): the probe technique is the only way. Confirmed again for the find field.
+
+## 2025-12-11: フォーカスリングは renderToolbar + content overlay
+
+**旧2ピース実装の失敗原因はクリップではなくタブ幅だった。**DockAreaのタブはhorizontal scroll view内でshrink-to-fitされる。`renderTab`が返すviewの`width: "100%"`はグループ幅に解決されず、レイアウト上は実質0幅になる（最小probeでは`width: "100%"`でview自体が`count=0`、固定`width: 200`では描画されることを確認）。高さだけは残るため「見えない12ptバー」は存在していた。`borderTopWidth`自体はmacOS実機で描画される。content overlayやin-flowバーの実験で見えた水平線はisland上端ではなく、その12pt下にあるcontent frameの上端だった。したがって`overflow: hidden`や角丸クリップが上辺だけを消しているわけではない。
+
+**採用方式**: browserタブは横タブUIを出さないまま、先頭タブだけ幅0・高さ12ptのspacerにしてタブバー行を残す。フォーカスリングの上辺と左右の上端はDockAreaの`renderToolbar`で描く。toolbarはtab stripの後ろで`flexGrow(1)`/`flexShrink(0)`を持つbar partなので、幅0のタブが残す全幅をDockArea自身のレイアウトで埋められる。下3辺は従来通りcontent overlayが描く。measure()やレイアウト往復を使わないため、resize時に測定ラグ・座標ズレが起きない。
+
+**検証**: `focus-ring-cap`/`focus-ring-sides`のtestIDを持つheadless regression testが、初期サイズと`setViewport`後で両ピースのx/width一致とcap下端=sides上端を確認する。実機PIL計測では、focus移動後のリングが対象groupだけを囲み、角丸・上下辺・左右縦線が連続することを確認。compact width(<600pt)でも同様に描画される。

@@ -6,6 +6,23 @@ test("wide window shows docks", async () => {
   console.log("WIDE TEXTS:", JSON.stringify(app.texts()).slice(0, 600));
 }, 20000);
 
+test("focus ring pieces stay aligned through resize", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
+  await app.wait(1200);
+  const assertAligned = () => {
+    const cap = app.layout("focus-ring-cap");
+    const sides = app.layout("focus-ring-sides");
+    if (!cap || !sides) throw new Error(`missing focus ring pieces: cap=${JSON.stringify(cap)} sides=${JSON.stringify(sides)}`);
+    const close = (a: number, b: number) => Math.abs(a - b) <= 0.51;
+    if (!close(cap.x, sides.x) || !close(cap.width, sides.width) || !close(cap.y + cap.height, sides.y)) {
+      throw new Error(`misaligned focus ring: cap=${JSON.stringify(cap)} sides=${JSON.stringify(sides)}`);
+    }
+  };
+  assertAligned();
+  await app.setViewport(900, 700);
+  assertAligned();
+}, 20000);
+
 test("drag shows preview and drop indicator", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);

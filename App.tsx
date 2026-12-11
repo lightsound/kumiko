@@ -234,13 +234,13 @@ function topLeftPanelKey(): string | null {
         }}
       >
         {inner}
-        {/* lower three sides of the focused island's ring — the tab bar draws
-            the top cap; both fragments live inside the group's own layout, so
-            resizing moves them in the same frame with no measuring and no lag.
-            the verticals start a little high so the two pieces overlap rather
-            than risk a seam gap */}
+        {/* lower three sides of the focused island's ring — the tab bar's
+            toolbar strip draws the top cap; both fragments live inside the
+            group's own layout, so resizing moves them in the same frame with
+            no measuring and no lag */}
         <View
           class="absolute inset-0"
+          testID={tid ? "focus-ring-sides" : undefined}
           style={{
             borderLeftWidth: 2,
             borderRightWidth: 2,
@@ -284,26 +284,14 @@ function DragIcon(props: { tabId: string }) {
   const renderTab = (tab: DockTab) => {
     const key = tab.panel;
     const tid = tabIdOf(key);
-    // browser panels: no horizontal strip — the vertical tab list is the only tab UI.
-    // a zero-size tab collapses the whole bar, which sizes purely to its content.
-    // browser panels never show a strip — the vertical tab list is their ui.
-    // tool panels get a slim transparent grab strip: it reads as the panel's
-    // own top padding, but the dock's panel drag starts from it. the strip of
-    // whatever panel sits at the left dock's top grows to clear the lights
+    // browser panels never show horizontal tab ui — the vertical tab list is
+    // their ui — but the first one keeps a zero-width twelve-point spacer so
+    // the tab bar row itself remains as the island's top inset. tool panels
+    // get a slim transparent grab strip; the strip of whatever panel sits at
+    // the left dock's top grows to clear the lights
     if (tid) {
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
-      // transparent hit area: the group frame is the island now, so no width
-      // needs measuring — the strip row clips the overshoot inside it.
-      // doubled as the top cap of the focus ring: the strip already spans the
-      // island's full width in the frame's own layout, so the edge it paints
-      // cannot lag or drift — the content box draws the lower three sides
-      const focused = focusedGroupId() === tab.group;
-      return <View style={{
-        height: 12, width: "100%", backgroundColor: "transparent",
-        borderTopWidth: 2, borderLeftWidth: 2, borderRightWidth: 2,
-        borderColor: focused ? "#3b82f6" : "transparent",
-        borderTopLeftRadius: 8, borderTopRightRadius: 8,
-      }} />;
+      return <View style={{ height: 12, width: 0, backgroundColor: "transparent" }} />;
     }
     return (
       <View
@@ -321,6 +309,30 @@ function DragIcon(props: { tabId: string }) {
     if (!tid) return TOOL_TITLES[key] ?? key;
     const t = tabs()[tid];
     return t ? (t.title || t.url || "New tab") : "?";
+  };
+
+  // the browser group's toolbar is empty chrome, but unlike a tab it grows
+  // into the whole width the zero-width tabs leave in the bar. that makes it
+  // the one place inside DockArea's own layout that can draw the ring's top
+  // cap without measuring: the content frame below draws the other three sides
+  const renderToolbar = (tab: DockTab) => {
+    const tid = tabIdOf(tab.panel);
+    if (!tid) return <View style={{ width: 0, height: 0 }} />;
+    return (
+      <View
+        testID="focus-ring-cap"
+        style={{
+          height: 12,
+          borderTopWidth: 2,
+          borderLeftWidth: 2,
+          borderRightWidth: 2,
+          borderColor: focusedGroupId() === tab.group ? "#3b82f6" : "transparent",
+          borderTopLeftRadius: 8,
+          borderTopRightRadius: 8,
+          pointerEvents: "none",
+        }}
+      />
+    );
   };
 
   const renderDragPreview = (tab: DockTab) => {
@@ -415,6 +427,7 @@ function DragIcon(props: { tabId: string }) {
       renderDropIndicator={renderDropIndicator}
       renderDragPreview={renderDragPreview}
       renderTab={renderTab}
+      renderToolbar={renderToolbar}
       renderPanel={renderPanel}
     />
     </If>
