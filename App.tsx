@@ -1,6 +1,6 @@
 // kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
-import { mount, signal, effect, View, Text, Image, keymap } from "nsh";
-import { DockArea, type DockAreaLayout, type DockTab, type DockDropIndicator } from "nsh/base";
+import { mount, signal, effect, View, Text, Image, keymap, windowSize } from "nsh";
+import { DockArea, TitleBar, type DockAreaLayout, type DockNode, type DockTab, type DockDropIndicator, type DockInfo } from "nsh/base";
 import { Window, Menu } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
@@ -14,6 +14,18 @@ import { signal as signal2 } from "nsh";
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
 const ISLAND_RADIUS = 10;
+const WINDOW_PADDING = 4;
+const COMPACT_DOCK_WIDTH = 600;
+
+function dockPanelVisible(key: string): boolean {
+  return panelsOptions().find((panel) => panel.id === key)?.visible ?? true;
+}
+
+function dockNodeHasVisiblePanels(node: DockNode | null | undefined): boolean {
+  if (!node) return false;
+  if (node.type === "tabs") return (node.panels ?? []).some(dockPanelVisible);
+  return (node.children ?? []).some(dockNodeHasVisiblePanels);
+}
 
 // true while a dock tab drag is in progress (tracked from the drag preview's lifetime)
 const dockDragging = signal2(false);
@@ -191,18 +203,6 @@ function App() {
   });
 
 
-// the panel showing at the top of the left dock: the first leaf down the tree.
-// it sits under the window's traffic lights, so its strip grows to clear them
-function topLeftPanelKey(): string | null {
-  const l = layout();
-  let node: any = (l as any)?.left?.layout;
-  while (node && node.type === "split") node = (node.children ?? [])[0];
-  if (!node || node.type !== "tabs") return null;
-  const keys = (node.panels ?? []) as string[];
-  return keys[Math.min(node.activeIndex ?? 0, keys.length - 1)] ?? null;
-}
-
-
   // islands: every panel floats on a muted canvas, so each rounded surface
   // reads as its own area (the jetbrains islands separation)
   // a browser panel's group is focused when the group that contains it in
@@ -291,8 +291,7 @@ function DragIcon(props: { tabId: string }) {
     // browser panels never show horizontal tab ui — the vertical tab list is
     // their ui — but the first one keeps a zero-width twelve-point spacer so
     // the tab bar row itself remains as the island's top inset. tool panels
-    // get a slim transparent grab strip; the strip of whatever panel sits at
-    // the left dock's top grows to clear the lights
+    // get a slim transparent grab strip
     if (tid) {
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
       return <View style={{ height: 12, width: 0, backgroundColor: "transparent" }} />;
@@ -300,12 +299,32 @@ function DragIcon(props: { tabId: string }) {
     return (
       <View
         style={{
-          height: tab.panel === topLeftPanelKey() ? 30 : 12,
+          height: 12,
           width: "100%",
           backgroundColor: "transparent",
         }}
       />
     );
+  };
+
+  const titleStrip = (testID: string) => (
+    <TitleBar testID={testID}>
+      <View class="flex-1 flex-row items-start pl-1 h-8" style={{ paddingTop: WINDOW_PADDING }}>
+        <Text class="text-xs font-semibold text-muted-foreground">kumiko</Text>
+      </View>
+    </TitleBar>
+  );
+
+  const dockAreaCompact = () => windowSize().width - WINDOW_PADDING * 2 < COMPACT_DOCK_WIDTH;
+
+  const leftDockCoversControls = () => {
+    const left = layout()?.left;
+    return !dockAreaCompact() && left?.open !== false && dockNodeHasVisiblePanels(left?.layout);
+  };
+
+  const renderDock = (dock: DockInfo) => {
+    if (dock.placement !== "left") return <View style={{ width: 0, height: 0 }} />;
+    return titleStrip("traffic-light-titlebar");
   };
 
   const panelTitle = (key: string): string => {
@@ -373,7 +392,11 @@ function DragIcon(props: { tabId: string }) {
 
   return (
     <View class="size-full" style={{ cursor: dockDragging() ? "grabbing" : "default" }}>
-    <View class="flex-1" style={{ padding: 4, backgroundColor: "#ccd5e0" }}>
+    <View class="flex-1" style={{ padding: WINDOW_PADDING, backgroundColor: "#ccd5e0" }}>
+    <If when={!leftDockCoversControls()}>
+      {titleStrip("window-titlebar")}
+    </If>
+    <View class="flex-1" style={{ minHeight: 0 }}>
     <If
       when={booted() && !!layout()}
       else={
@@ -433,9 +456,11 @@ function DragIcon(props: { tabId: string }) {
       renderDragPreview={renderDragPreview}
       renderTab={renderTab}
       renderToolbar={renderToolbar}
+      renderDock={renderDock}
       renderPanel={renderPanel}
     />
     </If>
+    </View>
     </View>
     {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
         boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
