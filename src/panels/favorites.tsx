@@ -6,6 +6,9 @@ import { tabs, activateTab } from "../store";
 import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef } from "../dnd";
 
 const ICON_SIZE = 22;
+const TILE_MIN = 44;
+const TILE_H = 44;
+const TILE_CLASS = "flex-col items-center justify-center rounded-xl bg-muted";
 
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
@@ -29,6 +32,22 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
+function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string }) {
+  const shell = {
+    class: TILE_CLASS + (props.ghost ? " opacity-50" : " hover:bg-background"),
+    style: { width: "100%", height: TILE_H },
+    testID: "favorite-tile",
+  } as const;
+  if (props.ghost) {
+    return <View {...shell}>{props.children}</View>;
+  }
+  return (
+    <Button {...shell} onPress={props.onPress} accessibilityLabel={props.accessibilityLabel}>
+      {props.children}
+    </Button>
+  );
+}
+
 function FavItem(props: { tabId: string }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => {
@@ -45,15 +64,24 @@ function FavItem(props: { tabId: string }) {
       {...rowDragTouchHandlers(props.tabId)}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <Button onPress={() => activateTab(props.tabId)} class="flex-col items-center justify-center rounded-xl bg-muted hover:bg-background" style={{ width: "100%", height: TILE_H }} accessibilityLabel={tt()?.title || tt()?.url || ""} testID="favorite-tile">
+      <TileShell onPress={() => activateTab(props.tabId)} accessibilityLabel={tt()?.title || tt()?.url || ""}>
         <FavIcon tab={tt()} />
-      </Button>
+      </TileShell>
     </View>
   );
 }
 
-const TILE_MIN = 44;
-const TILE_H = 44;
+function FavCell(props: { entry: any }) {
+  const e = props.entry;
+  if (e.__phantom) {
+    return (
+      <TileShell ghost>
+        <FavIcon tab={tabs()[e.sourceId ?? ""]} />
+      </TileShell>
+    );
+  }
+  return <FavItem tabId={e.id} />;
+}
 
 export function FavoritesPanel() {
   const gridDragHandlers = rowDragHandlers();
@@ -74,13 +102,7 @@ export function FavoritesPanel() {
           {...gridDragHandlers}
           testID="favorites-grid"
         >
-          {favs().map((t) => (
-            t.__phantom
-              ? <View class="items-center justify-center opacity-50 rounded-xl bg-muted" style={{ height: TILE_H }} testID="favorite-tile">
-                  <FavIcon tab={tabs()[t.sourceId ?? ""]} />
-                </View>
-              : <FavItem tabId={t.id} />
-          ))}
+          {favs().map((t) => <FavCell entry={t} />)}
         </View>
       </Scroll>
       {/* islands: this panel is a rounded surface over the window canvas */}
