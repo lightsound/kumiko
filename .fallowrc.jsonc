@@ -9,7 +9,15 @@
     "reorder2.test.tsx",
     "smoke.test.tsx",
     "traffic-lights.test.tsx",
-    "spaces-reorder.test.tsx"
+    "spaces-reorder.test.tsx",
+    "tab-ops.test.tsx",
+    "downloads.test.ts",
+    "auto-sleep.test.ts",
+    "recovery.test.ts",
+    "history.test.tsx",
+    "webnav.test.ts",
+    "zoom-media.test.ts",
+    "space-favorites.test.tsx"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,

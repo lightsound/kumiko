@@ -2,7 +2,8 @@
 // hostOf helper shared by the favicon fallback
 import { signal, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
-import { tabs, activateTab, tabOnScreen } from "../store";
+import { Menu } from "nsh/desktop";
+import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
 import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef, registerRef } from "../dnd";
 
 const ICON_SIZE = 22;
@@ -59,10 +60,16 @@ function FavItem(props: { tabId: string }) {
     if (!d) return false;
     return dragMovers(d).has(props.tabId);
   };
+  const openMenu = (e: any) => {
+    Menu.popup([
+      { label: "Remove Favorite", destructive: true, onSelect: () => removeFavorite(props.tabId) },
+    ], e?.pagePosition);
+  };
   return (
     <View
       ref={registerRef(favRefs, props.tabId)}
       {...rowDragTouchHandlers(props.tabId)}
+      onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
       <TileShell tabId={props.tabId} onPress={() => activateTab(props.tabId)} accessibilityLabel={tt()?.title || tt()?.url || ""}>

@@ -20,6 +20,8 @@ export interface TabEntity {
   order: number;
   // the page's icon URL, reported by the injected script; "" when unknown
   favicon: string;
+  // page-local css zoom, absent on pre-zoom saves; 1 is the default
+  zoom?: number;
 }
 
 export interface Space {
@@ -109,4 +111,43 @@ export function awakeKeysOfSpace(spaceId: string): Set<string> {
     if (t.kind === "favorite" || t.spaceId === spaceId) s.add(panelKey(t.id));
   }
   return s;
+}
+
+// recently closed tabs, newest last; persisted under its own storage key,
+// capped at 25 by the operations that push to it
+export interface ClosedTab {
+  url: string;
+  title: string;
+  favicon: string;
+  order: number;
+  spaceId: string;
+}
+export const closedStack = signal<ClosedTab[]>([]);
+
+// tab activation order across the app, most recent first. closeTab focuses
+// the newest entry still usable in the active space, not the layout neighbour
+export const tabMru = signal<string[]>([]);
+const MRU_CAP = 100;
+
+export function touchTabMru(tabId: string) {
+  tabMru.set([tabId, ...tabMru().filter((x) => x !== tabId)].slice(0, MRU_CAP));
+}
+
+export function forgetTabMru(tabId: string) {
+  const cur = tabMru();
+  if (cur.includes(tabId)) tabMru.set(cur.filter((x) => x !== tabId));
+}
+
+// the most recently activated tab that can take focus in `spaceId`: it must
+// still exist and belong to the space — favorites are global, everything else
+// is per-space. sleeping tabs qualify; activateTab wakes them.
+export function mruFocusCandidate(spaceId: string, excludeId?: string): string | null {
+  for (const id of tabMru()) {
+    if (id === excludeId) continue;
+    const t = tabs()[id];
+    if (!t) continue;
+    if (t.kind !== "favorite" && t.spaceId !== spaceId) continue;
+    return id;
+  }
+  return null;
 }

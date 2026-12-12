@@ -4,11 +4,14 @@
 import { Storage } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
-  TabEntity, Space, tabs, spaces, activeSpaceId, layout, booted,
+  TabEntity, Space, ClosedTab, tabs, spaces, activeSpaceId, layout, booted, closedStack,
   newId, newOrder, seedOrderSeq, ensureNodeIds,
 } from "./state";
+import { loadHistory } from "./history";
 
 const SAVE_KEY = "kumiko-state-v4";
+const CLOSED_KEY = "kumiko-closed-v1";
+const CLOSED_CAP = 25;
 
 interface Persisted {
   tabs: Record<string, TabEntity>;
@@ -29,6 +32,7 @@ export function scheduleSave() {
       layout: layout(),
     };
     Storage.setItem(SAVE_KEY, JSON.stringify(data));
+    Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
   }, 400);
 }
 
@@ -42,10 +46,26 @@ async function loadState(): Promise<Persisted | null> {
   }
 }
 
+async function loadClosedStack(): Promise<ClosedTab[]> {
+  try {
+    const raw = await Storage.getItem(CLOSED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((c: any) => c && typeof c.url === "string")
+      .slice(-CLOSED_CAP) as ClosedTab[];
+  } catch {
+    return [];
+  }
+}
+
 export async function bootstrap() {
   console.log("bootstrap: start");
   const saved = await loadState();
   console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
+  closedStack.set(await loadClosedStack());
+  await loadHistory();
   if (saved && saved.spaces?.length) {
     const loaded = saved.tabs ?? {};
     {

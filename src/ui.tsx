@@ -1,9 +1,9 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { signal, View, Text } from "nsh";
 import { Command } from "nsh/base";
-import { tabs, createTab, activateTab } from "./store";
+import { tabs, createTab, activateTab, history } from "./store";
 // re-exports for App.tsx, which imports everything through this module
-export { ViewportPanel, findBar, addrRefs } from "./panels/viewport";
+export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
 import { IconBtn } from "./panels/viewport";
@@ -32,6 +32,8 @@ function queryToUrl(q: string): string {
 
 // computed inside the JSX expression so it re-evaluates with the query: the
 // action row embeds the query verbatim, so the native filter never hides it
+const PALETTE_HISTORY_LIMIT = 50;
+
 function paletteItems() {
   const q = commandQuery();
   const action = {
@@ -48,7 +50,28 @@ function paletteItems() {
       keywords: [t.url, t.kind === "favorite" ? "favorite" : ""].filter(Boolean) as string[],
       group: "Tabs",
     }));
-  return [action, ...tabItems];
+  // urls already open live in the Tabs group; history fills the rest, recent first
+  const tabUrls = new Set(Object.values(tabs()).map((t) => t.url));
+  const histItems = history()
+    .filter((e) => !tabUrls.has(e.url))
+    .slice(0, PALETTE_HISTORY_LIMIT)
+    .map((e) => ({
+      id: "hist:" + e.id,
+      label: e.title || e.url,
+      keywords: [e.url],
+      group: "History",
+    }));
+  return [action, ...tabItems, ...histItems];
+}
+
+// a history pick prefers a live tab on the same url, else opens a new one in
+// the target viewport like any other new tab
+function openHistoryEntry(entryId: string) {
+  const e = history().find((x) => x.id === entryId);
+  if (!e) return;
+  const existing = Object.values(tabs()).find((t) => t.url === e.url && !t.sleeping);
+  if (existing) activateTab(existing.id);
+  else createTab(e.url);
 }
 
 export function CommandPaletteOverlay() {
@@ -70,6 +93,8 @@ export function CommandPaletteOverlay() {
                 createTab(qq ? queryToUrl(qq) : "");
               } else if (id.startsWith("tab:")) {
                 activateTab(id.slice(4));
+              } else if (id.startsWith("hist:")) {
+                openHistoryEntry(id.slice(5));
               }
             }}
             onCancel={() => commandBarOpen.set(false)}

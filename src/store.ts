@@ -1,13 +1,17 @@
 // kumiko operations: every mutation of tabs, spaces and the dock layout.
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
-import { signal } from "nsh";
-import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
+import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
 import {
   TabEntity, Space, TabKind, tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
   panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS,
+  closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
 import { scheduleSave, bootstrap } from "./persist";
+import { downloadingTabs } from "./downloads";
+import { clearTabMedia, mediaPlayingTabs } from "./media";
+import { autoSleepDueIds } from "./autosleep";
+import { history, recordVisit, updateVisitTitle } from "./history";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -15,7 +19,7 @@ export { centerOf, findGroupOfPanel, allGroupsInCenter, isBrowserPanel };
 export type { Tree };
 export {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
-  newNodeId, panelsOptions, scheduleSave, bootstrap,
+  newNodeId, panelsOptions, scheduleSave, bootstrap, closedStack, touchTabMru, history,
 };
 export type { TabEntity, Space, TabKind };
 
@@ -26,6 +30,11 @@ export function updateTab(id: string, patch: Partial<TabEntity>) {
   const t = tabs()[id];
   if (!t) return;
   tabs.set({ ...tabs(), [id]: { ...t, ...patch } });
+  if (typeof patch.url === "string" && patch.url !== t.url) {
+    recordVisit(id, patch.url, patch.title ?? t.title, t.spaceId);
+  } else if (typeof patch.title === "string") {
+    updateVisitTitle(id, t.url, patch.title);
+  }
   scheduleSave();
 }
 
@@ -73,6 +82,7 @@ function openTabInGroup(tabId: string, groupId: number | null) {
     }
     layout.set(copy);
   }
+  touchTabMru(tabId);
   updateTab(tabId, { sleeping: false, lastActiveAt: Date.now() });
   scheduleSave();
 }
@@ -93,6 +103,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     favicon: "",
   };
   tabs.set({ ...tabs(), [id]: ent });
+  recordVisit(id, url, "", spaceId);
   if (opts.activate !== false) {
     openTabInGroup(id, targetGroupId());
   }
@@ -100,27 +111,64 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
   return id;
 }
 
-// recently closed tabs, newest last; reopening pops one back into place
-export interface ClosedTab {
-  url: string;
-  title: string;
-  favicon: string;
-  order: number;
-  spaceId: string;
-}
-export const closedStack = signal<ClosedTab[]>([]);
-
-export function closeTab(id: string) {
-  const t = tabs()[id];
-  if (!t) return;
-  if (t.kind !== "normal") return; // pinned/favorites cannot close
+// a url activated inside web content (link click, window.open, the page's
+// context menu): opens as a new tab of the source tab's space, placed in the
+// group the source panel sits in — the clicked webview is not necessarily the
+// focused one, so targetGroupId() alone would pick the wrong group.
+// background appends the panel without activating it.
+export function openUrlInNewTab(url: string, sourceTabId: string, opts: { background?: boolean } = {}): string | null {
+  const source = tabs()[sourceTabId];
+  if (!source) return null;
+  const id = createTab(url, { activate: false, spaceId: source.spaceId });
   const l = layout();
-  if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  const grp = l ? findGroupOfPanel(centerOf(l), panelKey(sourceTabId)) : null;
+  const groupId = grp ? (grp.id as number) : targetGroupId();
+  if (opts.background && groupId != null && l) {
+    layout.set(withPanelAppended(l, groupId, panelKey(id)));
+  } else {
+    openTabInGroup(id, groupId);
+  }
+  return id;
+}
+
+// the panel is the one on screen in its center group right now
+function panelOnScreen(l: DockAreaLayout | null, key: string): boolean {
+  const grp = l ? findGroupOfPanel(centerOf(l), key) : null;
+  return !!grp && panelVisible(key) && (grp.panels ?? [])[grp.activeIndex ?? 0] === key;
+}
+
+// after the on-screen tab closes, focus goes to the most recently used tab
+// still usable in the active space; nothing happens when there is none
+function focusMruAfterClose(closedId: string, wasActive: boolean) {
+  if (!wasActive) return;
+  const next = mruFocusCandidate(activeSpaceId(), closedId);
+  if (next) activateTab(next);
+}
+
+// entity teardown once a closing normal tab's panel is already out of the
+// layout: closeTab removes the panel itself, the dock UI's remove path has
+// DockArea do it — both end here so the closed stack and the runtime
+// bookkeeping never diverge
+export function finalizeClosedTab(id: string) {
+  const t = tabs()[id];
+  if (!t || t.kind !== "normal") return;
+  forgetTabMru(id);
+  clearTabMedia(id);
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
   closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
   scheduleSave();
+}
+
+export function closeTab(id: string) {
+  const t = tabs()[id];
+  if (!t || t.kind !== "normal") return; // pinned/favorites cannot close
+  const l = layout();
+  const wasActive = panelOnScreen(l, panelKey(id));
+  if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  finalizeClosedTab(id);
+  focusMruAfterClose(id, wasActive);
 }
 
 // restores the most recently closed tab at its original order position
@@ -140,9 +188,27 @@ export function reopenClosedTab(): string | null {
     favicon: c.favicon,
   };
   tabs.set({ ...tabs(), [id]: ent });
+  recordVisit(id, c.url, c.title, ent.spaceId);
   openTabInGroup(id, targetGroupId());
   scheduleSave();
   return id;
+}
+
+// pin flips a tab between the normal and pinned sections of its space;
+// favorites are global and untouched. order and spaceId are preserved.
+export function togglePin(id: string) {
+  const t = tabs()[id];
+  if (!t || t.kind === "favorite") return;
+  updateTab(id, { kind: t.kind === "pinned" ? "normal" : "pinned" });
+}
+
+// close every normal tab of the active space except the kept ids;
+// pinned and favorite tabs are never touched
+export function closeOtherTabs(keepIds: Set<string>) {
+  const sid = activeSpaceId();
+  for (const t of Object.values(tabs())) {
+    if (t.kind === "normal" && t.spaceId === sid && !keepIds.has(t.id)) closeTab(t.id);
+  }
 }
 
 export function sleepTab(id: string) {
@@ -150,6 +216,7 @@ export function sleepTab(id: string) {
   if (!t || t.sleeping) return;
   const l = layout();
   if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  clearTabMedia(id);
   updateTab(id, { sleeping: true });
 }
 
@@ -322,6 +389,7 @@ export function moveTabToSplit(id: string, groupId: number, side: "left" | "righ
   const next = withGroupSplitBeside(l, groupId, key, axis, after);
   if (!next) return;
   layout.set(next);
+  touchTabMru(id);
   updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
   scheduleSave();
 }
@@ -337,6 +405,7 @@ export function splitViewportWithNewTab(tabId: string, axis: "horizontal" | "ver
   const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
   if (!next) return null;
   layout.set(next);
+  touchTabMru(id);
   updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
   scheduleSave();
   return id;
@@ -358,6 +427,7 @@ export function moveTabToGroup(id: string, groupId: number) {
   if (cur) l = withPanelRemoved(l, key);
   layout.set(withPanelInserted(l, groupId, key));
   focusedGroupId.set(groupId);
+  touchTabMru(id);
   updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
   scheduleSave();
 }
@@ -384,6 +454,7 @@ export function activateTab(id: string) {
     });
     layout.set(copy);
     focusedGroupId.set(grp.id);
+    touchTabMru(id);
     updateTab(id, { lastActiveAt: Date.now() });
   } else {
     // awake but not placed (edge case): place into target group
@@ -412,11 +483,34 @@ export function createTabsBelow(urls: string[], afterId: string | null): string 
       favicon: "",
     };
     tabs.set({ ...tabs(), [id]: ent });
+    recordVisit(id, u, "", ent.spaceId);
     last = id;
   });
   if (last) openTabInGroup(last, targetGroupId());
   scheduleSave();
   return last;
+}
+
+// duplicate: a normal copy of the same page, listed right after the source
+// and opened in the focused viewport
+export function duplicateTab(id: string): string | null {
+  const t = tabs()[id];
+  if (!t) return null;
+  const successor = Object.values(tabs())
+    .filter((x) => x.kind === "normal" && x.spaceId === t.spaceId && x.order > t.order)
+    .sort((a, b) => a.order - b.order)[0];
+  const nid = newId();
+  const ent: TabEntity = {
+    id: nid, url: t.url, title: t.title, kind: "normal", spaceId: t.spaceId,
+    sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
+    order: successor ? (t.order + successor.order) / 2 : t.order + 0.001,
+    favicon: t.favicon,
+  };
+  tabs.set({ ...tabs(), [nid]: ent });
+  recordVisit(nid, t.url, t.title, t.spaceId);
+  openTabInGroup(nid, targetGroupId());
+  scheduleSave();
+  return nid;
 }
 
 // lines of a clipboard text that are web urls; anything else is rejected
@@ -425,6 +519,59 @@ export function urlsOfClipboardText(text: string): string[] {
 }
 
 // ---------- spaces ----------
+
+function arrangementTemplateGroups(nextKeys: Set<string>, arrangement: string[][] | null): { groups: Tree[]; placed: Set<string> } {
+  const placed = new Set<string>();
+  const groups: Tree[] = [];
+  if (!arrangement) return { groups, placed };
+  for (const groupKeys of arrangement) {
+    const keys = groupKeys.filter((k) => nextKeys.has(k) && !placed.has(k));
+    if (!keys.length) continue;
+    keys.forEach((k) => placed.add(k));
+    groups.push({ type: "tabs", id: newNodeId(), panels: keys, activeIndex: 0 });
+  }
+  return { groups, placed };
+}
+
+function appendRestToFirstGroup(groups: Tree[], rest: string[]) {
+  if (!rest.length) return;
+  if (groups.length) groups[0].panels.push(...rest);
+  else groups.push({ type: "tabs", id: newNodeId(), panels: rest, activeIndex: 0 });
+}
+
+function toolPanelStrays(l: DockAreaLayout): string[] {
+  const strays: string[] = [];
+  walkNodes(centerOf(l), (n) => {
+    if (n.type !== "tabs") return;
+    for (const k of n.panels ?? []) {
+      if (TOOL_PANELS.has(k)) strays.push(k);
+    }
+  });
+  return strays;
+}
+
+// center tree for a space becoming visible: its saved arrangement first,
+// unplaced awake tabs of the space in the first group, then parking groups
+// for the other awake tabs and any tool panels dragged into the center
+function rebuiltCenterForSpace(l: DockAreaLayout, nextId: string, arrangement: string[][] | null): Tree {
+  const nextKeys = awakeKeysOfSpace(nextId);
+  const allAwake = new Set<string>();
+  for (const t of Object.values(tabs())) if (!t.sleeping) allAwake.add(panelKey(t.id));
+
+  const { groups, placed } = arrangementTemplateGroups(nextKeys, arrangement);
+  // incoming tabs not in template go into first group (or new one)
+  const rest = [...nextKeys].filter((k) => !placed.has(k));
+  appendRestToFirstGroup(groups, rest);
+  // parking: everything awake not placed (other spaces' tabs) — invisible panels keep webviews alive
+  const parked = [...allAwake].filter((k) => !placed.has(k) && !rest.includes(k));
+  if (parked.length) groups.push({ type: "tabs", id: newNodeId(), panels: parked, activeIndex: 0 });
+  // tool panels the user dragged into the center must survive the rebuild
+  const strays = toolPanelStrays(l);
+  if (strays.length) groups.push({ type: "tabs", id: newNodeId(), panels: strays, activeIndex: 0 });
+  // ensure at least one group exists so center never vanishes
+  if (!groups.length) groups.push({ type: "tabs", id: newNodeId(), panels: [], activeIndex: 0 });
+  return { type: "split", id: newNodeId(), axis: "horizontal", children: groups, sizes: groups.map(() => null) };
+}
 
 export function switchSpace(nextId: string) {
   const cur = activeSpaceId();
@@ -440,46 +587,8 @@ export function switchSpace(nextId: string) {
   const sps = spaces().map((s) => (s.id === cur ? { ...s, arrangement: arr.length ? arr : s.arrangement } : s));
 
   // 2. build new center: incoming space arrangement + parking group for everything else awake
-  const nextKeys = awakeKeysOfSpace(nextId);
   const nextSpace = sps.find((s) => s.id === nextId);
-  const allAwake = new Set<string>();
-  for (const t of Object.values(tabs())) if (!t.sleeping) allAwake.add(panelKey(t.id));
-
-  const placed = new Set<string>();
-  const groups: Tree[] = [];
-  const template = nextSpace?.arrangement ?? null;
-  if (template) {
-    for (const groupKeys of template) {
-      const keys = groupKeys.filter((k) => nextKeys.has(k) && !placed.has(k));
-      if (keys.length) {
-        keys.forEach((k) => placed.add(k));
-        groups.push({ type: "tabs", id: newNodeId(), panels: keys, activeIndex: 0 });
-      }
-    }
-  }
-  // incoming tabs not in template go into first group (or new one)
-  const rest = [...nextKeys].filter((k) => !placed.has(k));
-  if (rest.length) {
-    if (groups.length) groups[0].panels.push(...rest);
-    else groups.push({ type: "tabs", id: newNodeId(), panels: rest, activeIndex: 0 });
-  }
-  // parking: everything awake not placed (other spaces' tabs) — invisible panels keep webviews alive
-  const parked = [...allAwake].filter((k) => !placed.has(k) && !rest.includes(k));
-  if (parked.length) groups.push({ type: "tabs", id: newNodeId(), panels: parked, activeIndex: 0 });
-  // tool panels the user dragged into the center must survive the rebuild
-  const strays: string[] = [];
-  walkNodes(centerOf(l), (n) => {
-    if (n.type === "tabs") {
-      for (const k of n.panels ?? []) {
-        if (TOOL_PANELS.has(k)) strays.push(k);
-      }
-    }
-  });
-  if (strays.length) groups.push({ type: "tabs", id: newNodeId(), panels: strays, activeIndex: 0 });
-  // ensure at least one group exists so center never vanishes
-  if (!groups.length) groups.push({ type: "tabs", id: newNodeId(), panels: [], activeIndex: 0 });
-
-  const center: Tree = { type: "split", id: newNodeId(), axis: "horizontal", children: groups, sizes: groups.map(() => null) };
+  const center = rebuiltCenterForSpace(l, nextId, nextSpace?.arrangement ?? null);
 
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   (copy as any).center = center;
@@ -495,6 +604,88 @@ export function createSpace(name: string, icon: string) {
   spaces.set([...spaces(), sp]);
   scheduleSave();
   return sp.id;
+}
+
+function patchSpace(spaceId: string, patch: Partial<Pick<Space, "name" | "icon">>) {
+  spaces.set(spaces().map((s) => (s.id === spaceId ? { ...s, ...patch } : s)));
+  scheduleSave();
+}
+
+export function renameSpace(spaceId: string, name: string) {
+  const trimmed = name.trim();
+  if (trimmed) patchSpace(spaceId, { name: trimmed });
+}
+
+export function setSpaceIcon(spaceId: string, icon: string) {
+  const trimmed = icon.trim();
+  if (trimmed) patchSpace(spaceId, { icon: trimmed });
+}
+
+function deleteTargetOf(sps: Space[], index: number): { remaining: Space[]; target: Space } {
+  const remaining = sps.filter((s) => s.id !== sps[index]?.id);
+  const existing = remaining[index] ?? remaining[index - 1];
+  if (existing) return { remaining, target: existing };
+  const target: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
+  return { remaining: [...remaining, target], target };
+}
+
+function tabsMovedToSpace(spaceId: string, targetId: string): { nextTabs: Record<string, TabEntity>; movedAwake: boolean } {
+  let movedAwake = false;
+  const nextTabs: Record<string, TabEntity> = {};
+  for (const [id, t] of Object.entries(tabs())) {
+    if (t.kind !== "favorite" && t.spaceId === spaceId) {
+      nextTabs[id] = { ...t, spaceId: targetId };
+      if (!t.sleeping) movedAwake = true;
+    } else {
+      nextTabs[id] = t;
+    }
+  }
+  return { nextTabs, movedAwake };
+}
+
+function arrangementAfterSpaceDelete(cur: string, nextActiveId: string, activeArrangement: string[][] | null, nextSpace: Space | undefined): string[][] | null {
+  if (nextActiveId !== cur) return nextSpace?.arrangement ?? null;
+  return activeArrangement?.length ? activeArrangement : nextSpace?.arrangement ?? null;
+}
+
+function rebuildAfterSpaceDelete(
+  l: DockAreaLayout | null,
+  cur: string,
+  nextActiveId: string,
+  targetId: string,
+  movedAwake: boolean,
+  activeArrangement: string[][] | null,
+  remaining: Space[],
+) {
+  const shouldRebuild = nextActiveId !== cur || (movedAwake && targetId === nextActiveId);
+  if (!l || !shouldRebuild) return;
+  const nextSpace = remaining.find((s) => s.id === nextActiveId);
+  const arrangement = arrangementAfterSpaceDelete(cur, nextActiveId, activeArrangement, nextSpace);
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  (copy as any).center = rebuiltCenterForSpace(l, nextActiveId, arrangement);
+  layout.set(copy);
+  focusedGroupId.set(null);
+}
+
+// delete a space without closing its tabs: normal and pinned tabs keep their
+// order values and move into the next remaining space (the previous one when
+// there is no next, a fresh Main space when none remains); favorites are global
+export function deleteSpace(spaceId: string): boolean {
+  const sps = spaces();
+  const index = sps.findIndex((s) => s.id === spaceId);
+  if (index < 0) return false;
+  const cur = activeSpaceId();
+  const { remaining, target } = deleteTargetOf(sps, index);
+  const nextActiveId = remaining.some((s) => s.id === cur) ? cur : target.id;
+  const l = layout();
+  const activeArrangement = l && nextActiveId === cur ? extractArrangement(l, awakeKeysOfSpace(cur)) : null;
+  const { nextTabs, movedAwake } = tabsMovedToSpace(spaceId, target.id);
+  tabs.set(nextTabs);
+  spaces.set(remaining);
+  activeSpaceId.set(nextActiveId);
+  rebuildAfterSpaceDelete(l, cur, nextActiveId, target.id, movedAwake, activeArrangement, remaining);
+  scheduleSave();
+  return true;
 }
 
 // reorder spaces within their row: the array order is the display order, and
@@ -518,6 +709,7 @@ export function convertToFavorite(id: string) {
   const dup = Object.values(tabs()).find((x) => x.kind === "favorite" && x.url === t.url);
   const l = layout();
   if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  clearTabMedia(id);
   if (dup) {
     const m = { ...tabs() };
     delete m[id];
@@ -528,7 +720,7 @@ export function convertToFavorite(id: string) {
   scheduleSave();
 }
 
-function addFavorite(url: string, title: string) {
+export function addFavorite(url: string, title: string) {
   // dedupe by url
   for (const t of Object.values(tabs())) {
     if (t.kind === "favorite" && t.url === url) return t.id;
@@ -542,11 +734,12 @@ function addFavorite(url: string, title: string) {
   return id;
 }
 
-function removeFavorite(id: string) {
+export function removeFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "favorite") return;
   const l = layout();
   if (l) layout.set(withPanelRemoved(l, panelKey(id)));
+  clearTabMedia(id);
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
@@ -557,27 +750,27 @@ function removeFavorite(id: string) {
 
 const AUTO_SLEEP_MS = 30 * 60 * 1000;
 
+// the normal tabs a sleep pass would take right now: awake, idle past the
+// threshold, no download in flight, no playing media, and not the panel
+// actually on screen — a group's active panel counts only while panelVisible
+// says it is (a parked group's index panel belongs to another space and is not showing)
+export function autoSleepDue(now: number = Date.now()): string[] {
+  const l = layout();
+  if (!l) return [];
+  const activeIds = new Set<string>();
+  for (const g of allGroupsInCenter(l)) {
+    const keys = (g.panels ?? []) as string[];
+    const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
+    const key = keys[idx];
+    const id = key ? tabIdOf(key) : null;
+    if (key && id && panelVisible(key)) activeIds.add(id);
+  }
+  return autoSleepDueIds(Object.values(tabs()), activeIds, downloadingTabs(), mediaPlayingTabs(), now, AUTO_SLEEP_MS);
+}
+
 export function startAutoSleep() {
-  const tick = () => {
-    const now = Date.now();
-    const l = layout();
-    if (!l) return;
-    // active browser keys across all groups (the displayed tab of each group is active)
-    const activeKeys = new Set<string>();
-    for (const g of allGroupsInCenter(l)) {
-      const keys = (g.panels ?? []) as string[];
-      const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
-      if (keys[idx]) activeKeys.add(keys[idx]);
-    }
-    for (const t of Object.values(tabs())) {
-      if (t.sleeping || t.kind !== "normal") continue;
-      if (!t.lastActiveAt) continue;
-      if (activeKeys.has(panelKey(t.id))) continue;
-      if (now - t.lastActiveAt > AUTO_SLEEP_MS) sleepTab(t.id);
-    }
-  };
   const loop = () => {
-    tick();
+    for (const id of autoSleepDue()) sleepTab(id);
     setTimeout(loop, 60_000);
   };
   setTimeout(loop, 60_000);

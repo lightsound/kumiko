@@ -1,16 +1,20 @@
 // the vertical tabs panel: spaces row, pinned/normal sections, row interactions.
 import { signal, View, Text, Scroll, Image, Clipboard } from "nsh";
-import { Menu } from "nsh/desktop";
-import { Button } from "nsh/base";
+import { Menu, type MenuItem } from "nsh/desktop";
+import { AlertDialog, Button } from "nsh/base";
+import type { TabKind } from "../store";
 import {
   tabs, spaces, activeSpaceId, activateTab, closeTab, sleepTab, tabOnScreen,
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
+  togglePin, closeOtherTabs, duplicateTab, addFavorite, renameSpace, setSpaceIcon, deleteSpace,
 } from "../store";
 import {
   rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs, registerRef,
   spaceDrag, spaceRefs, spacesGridRootRef, spacesGridProbeRef, spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
 } from "../dnd";
 import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
+import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
+import { webRefs } from "./viewport";
 
 
 // the placeholder gap for an incoming tab, rendered as the row it would
@@ -56,6 +60,86 @@ function PhantomRow(props: { sourceId?: string }) {
   );
 }
 
+// the context menu's clipboard rows: plain urls or markdown link lines
+async function copyTabs(ids: string[], markdown: boolean) {
+  const text = ids
+    .map((id) => {
+      const t = tabs()[id];
+      if (!t?.url) return "";
+      return markdown ? `- [${t.title || t.url}](${t.url})` : t.url;
+    })
+    .filter(Boolean)
+    .join("\n");
+  if (text) await Clipboard.writeText(text);
+}
+
+function clipboardMenuItems(n: number, ids: string[], pasteCount: number, pasteBelow: () => void): MenuItem[] {
+  return [
+    { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: () => copyTabs(ids, false) },
+    { label: n > 1 ? `Copy ${n} as Markdown` : "Copy as Markdown", onSelect: () => copyTabs(ids, true) },
+    { label: "Paste Copied URLs Below", disabled: pasteCount === 0, onSelect: pasteBelow },
+  ];
+}
+
+// pin flips the whole kept set between the normal and pinned sections;
+// the label follows the right-clicked row's kind
+function pinMenuItem(n: number, ids: string[], kind: TabKind | undefined): MenuItem {
+  const unpin = kind === "pinned";
+  return {
+    label: n > 1 ? `${unpin ? "Unpin" : "Pin"} ${n} Tabs` : unpin ? "Unpin Tab" : "Pin Tab",
+    onSelect: () => {
+      for (const id of ids) {
+        const t = tabs()[id];
+        if (t && (unpin ? t.kind === "pinned" : t.kind === "normal")) togglePin(id);
+      }
+      selectedTabIds.set(new Set());
+    },
+  };
+}
+
+// bookmark the rows' urls without turning their tabs into favorites; the
+// store's url dedupe keeps repeat or overlapping multi-selections single
+function addFavoritesMenuItem(ids: string[]): MenuItem {
+  const rows = ids.flatMap((id) => {
+    const t = tabs()[id];
+    return t?.url ? [t] : [];
+  });
+  return {
+    label: rows.length > 1 ? `Add ${rows.length} to Favorites` : "Add to Favorites",
+    disabled: rows.length === 0,
+    onSelect: () => {
+      for (const t of rows) addFavorite(t.url, t.title);
+    },
+  };
+}
+
+function muteMenuItem(tabId: string): MenuItem {
+  const muted = mutedTabs().has(tabId);
+  return {
+    label: muted ? "Unmute Tab" : "Mute Tab",
+    onSelect: () => toggleTabMuted(tabId, webRefs.get(tabId)),
+  };
+}
+
+// sleep and close: normal rows also get Close; anything else only sleeps
+function sleepCloseItems(n: number, ids: string[], tabId: string, kind: TabKind | undefined): MenuItem[] {
+  const sleep: MenuItem = n > 1
+    ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of ids) sleepTab(id); selectedTabIds.set(new Set()); } }
+    : { label: "Sleep", onSelect: () => sleepTab(tabId) };
+  if (kind !== "normal") return [sleep];
+  return [sleep, { label: "Close", destructive: true, onSelect: () => closeTab(tabId) }];
+}
+
+// closes the active space's normal tabs outside the kept set, when any exist
+function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean): MenuItem[] {
+  if (!hasOtherNormals) return [];
+  return [{
+    label: n > 1 ? "Close Unselected Tabs" : "Close Other Tabs",
+    destructive: true,
+    onSelect: () => { closeOtherTabs(new Set(ids)); selectedTabIds.set(new Set()); },
+  }];
+}
+
 function TabRow(props: { tabId: string }) {
   const t = () => tabs()[props.tabId];
   const tt = t();
@@ -75,40 +159,36 @@ function TabRow(props: { tabId: string }) {
     return dragMovers(d).has(props.tabId);
   };
 
-  const copySelection = async () => {
-    const ids = selectedTabIds();
-    const list = ids.size && ids.has(props.tabId) ? [...ids] : [props.tabId];
-    const text = list.map((id) => tabs()[id]?.url).filter(Boolean).join("\n");
-    if (text) await Clipboard.writeText(text);
-  };
-
-  const pasteBelow = async () => {
-    const text = await Clipboard.readText();
-    if (!text) return;
-    const urls = urlsOfClipboardText(text);
-    if (urls.length) createTabsBelow(urls, props.tabId);
-  };
-
   const openMenu = async (e: any) => {
     // a right-clicked row joins the selection when none is
     if (!selectedTabIds().has(props.tabId) && selectedTabIds().size === 0) {
       selectedTabIds.set(new Set([props.tabId]));
     }
-    const n = Math.max(1, selectedTabIds().size);
+    const ids = [...(selectedTabIds().has(props.tabId) ? selectedTabIds() : [props.tabId])];
+    const n = Math.max(1, ids.length);
+    const kind = tabs()[props.tabId]?.kind;
     const clip = (await Clipboard.readText()) ?? "";
     const pasteCount = urlsOfClipboardText(clip).length;
+    // "other tabs" are the active space's normal tabs outside the kept set;
+    // pinned and favorite tabs are never touched
+    const hasOtherNormals = Object.values(tabs()).some(
+      (t) => t.kind === "normal" && t.spaceId === activeSpaceId() && !ids.includes(t.id)
+    );
+    const pasteBelow = async () => {
+      const text = await Clipboard.readText();
+      if (!text) return;
+      const urls = urlsOfClipboardText(text);
+      if (urls.length) createTabsBelow(urls, props.tabId);
+    };
     Menu.popup([
-      { label: n > 1 ? `Copy ${n} URLs` : "Copy URL", onSelect: copySelection },
-      { label: "Paste Copied URLs Below", disabled: pasteCount === 0, onSelect: pasteBelow },
+      ...clipboardMenuItems(n, ids, pasteCount, pasteBelow),
       { type: "separator" },
-      ...(tt.kind === "normal"
-        ? [
-            n > 1
-              ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of selectedTabIds()) sleepTab(id); selectedTabIds.set(new Set()); } }
-              : { label: "Sleep", onSelect: () => sleepTab(props.tabId) },
-            { label: "Close", destructive: true, onSelect: () => closeTab(props.tabId) },
-          ]
-        : [{ label: "Sleep", onSelect: () => sleepTab(props.tabId) }]),
+      pinMenuItem(n, ids, kind),
+      muteMenuItem(props.tabId),
+      addFavoritesMenuItem(ids),
+      { label: "Duplicate Tab", onSelect: () => duplicateTab(props.tabId) },
+      ...sleepCloseItems(n, ids, props.tabId, kind),
+      ...closeOthersItems(n, ids, hasOtherNormals),
     ], e?.pagePosition);
   };
 
@@ -146,6 +226,8 @@ function TabRow(props: { tabId: string }) {
       }}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
           {tt.sleeping ? "💤 " : ""}
+          {mediaPlayingTabs().has(props.tabId) ? "▶ " : ""}
+          {mutedTabs().has(props.tabId) ? "🔇 " : ""}
           {tt.title || tt.url || "New tab"}
         </Text>
       </View>
@@ -176,13 +258,64 @@ function TabRow(props: { tabId: string }) {
 // below it, nothing on top of the active tile (same as the rows)
 const SPACE_TILE_H = 44;
 
+async function promptSpaceText(title: string, initial: string, actionLabel: string): Promise<string | null> {
+  const result = await AlertDialog.show({
+    title,
+    input: { defaultValue: initial, selectTextOnFocus: true, required: true },
+    actions: [
+      { label: "Cancel", id: "cancel", role: "cancel" },
+      { label: actionLabel, id: "save", role: "default" },
+    ],
+    closeOnEscape: true,
+  });
+  if (result.action !== "save" || typeof result.value !== "string") return null;
+  const trimmed = result.value.trim();
+  return trimmed || null;
+}
+
+function promptSpaceValue(title: string, initial: string, actionLabel: string, apply: (value: string) => void) {
+  void promptSpaceText(title, initial, actionLabel).then((value) => {
+    if (value) apply(value);
+  });
+}
+
+async function confirmDeleteSpace(space: { id: string; name: string }) {
+  const result = await AlertDialog.show({
+    title: `Delete “${space.name}”?`,
+    description: "Its pinned and normal tabs move to an adjacent space, or a new Main space when none remains. Favorites are unchanged.",
+    actions: [
+      { label: "Cancel", id: "cancel", role: "cancel" },
+      { label: "Delete Space", id: "delete", role: "destructive" },
+    ],
+    closeOnEscape: true,
+  });
+  if (result.action === "delete") deleteSpace(space.id);
+}
+
 function SpaceTile(props: { spaceId: string }) {
   const s = () => spaces().find((x) => x.id === props.spaceId);
   const dimmed = () => spaceDrag()?.spaceId === props.spaceId;
+  const openMenu = (e: any) => {
+    const sp = s();
+    if (!sp) return;
+    Menu.popup([
+      {
+        label: "Rename Space…",
+        onSelect: () => promptSpaceValue("Rename Space", sp.name, "Rename", (name) => renameSpace(sp.id, name)),
+      },
+      {
+        label: "Change Icon…",
+        onSelect: () => promptSpaceValue("Change Space Icon", sp.icon, "Change", (icon) => setSpaceIcon(sp.id, icon)),
+      },
+      { type: "separator" },
+      { label: "Delete Space", destructive: true, onSelect: () => void confirmDeleteSpace(sp) },
+    ], e?.pagePosition);
+  };
   return (
     <View
       ref={registerRef(spaceRefs, props.spaceId)}
       {...spaceDragTouchHandlers(props.spaceId)}
+      onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button

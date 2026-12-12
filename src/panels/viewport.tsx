@@ -9,8 +9,26 @@ import {
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
 } from "../store";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
+import { handleTabDownload, clearTabDownloads } from "../downloads";
+import { claimRecovery, resetRecovery } from "../recovery";
+import { NAV_BRIDGE_SCRIPT, handleWebNavMessage } from "../webnav";
+import { applyPageZoom } from "../zoom";
+import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
+// webview refs by tab id: app-level commands (back/forward/reload) reach the
+// focused viewport's page through here
+export const webRefs = new Map<string, WebViewRef>();
+
+// a ref callback keeping a per-tab map entry in sync with a local variable:
+// registered on mount, dropped on unmount
+function keyedRef(map: Map<string, any>, tabId: string, assign: (r: any) => void) {
+  return (r: any) => {
+    assign(r);
+    if (r) map.set(tabId, r);
+    else map.delete(tabId);
+  };
+}
 
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
 let unbindFindKeys: (() => void) | null = null;
@@ -296,6 +314,48 @@ export function IconBtn(props: { label: string; onPress: () => void; dim?: boole
   );
 }
 
+// scroll/favicon/title reports share one shape: a single entity field that
+// only patches when the value actually moved (scroll gets a noise threshold)
+function entityPatchFor(m: any, tt: any): Record<string, unknown> | null {
+  if (m.type === "scroll" && typeof m.y === "number" && Math.abs((tt.scrollY ?? 0) - m.y) > 4) return { scrollY: m.y };
+  if (m.type === "favicon" && typeof m.url === "string" && tt.favicon !== m.url) return { favicon: m.url };
+  if (m.type === "title" && typeof m.title === "string" && tt.title !== m.title) return { title: m.title };
+  return null;
+}
+
+// one postMessage payload from a viewport's page: bare types are the scroll,
+// favicon, title and find reports, media state goes to the media module, and
+// "kumiko:*" is the navigation bridge's own namespace
+function handlePageMessage(
+  tabId: string,
+  data: string,
+  tab: () => any,
+  web: () => { injectJavaScript(script: string): void } | null,
+  findCount: { set(v: number): void },
+  findPos: { set(v: number): void },
+) {
+  let m: any;
+  try { m = JSON.parse(data); } catch { return; }
+  if (!m || typeof m.type !== "string") return;
+  if (m.type.startsWith("kumiko:")) {
+    handleWebNavMessage(tabId, m);
+    return;
+  }
+  if (m.type === "media") {
+    handleMediaMessage(tabId, m);
+    if (mutedTabs().has(tabId)) applyTabMute(web(), true);
+    return;
+  }
+  if (m.type === "findcount" && typeof m.count === "number") {
+    findCount.set(m.count);
+    if (typeof m.pos === "number") findPos.set(m.pos);
+    return;
+  }
+  const tt = tab();
+  const patch = tt ? entityPatchFor(m, tt) : null;
+  if (patch) updateTab(tabId, patch);
+}
+
 export function ViewportPanel(props: { tabId: string }) {
   const tabId = props.tabId;
   let web!: WebViewRef;
@@ -367,6 +427,14 @@ export function ViewportPanel(props: { tabId: string }) {
     wasOpen = open;
   });
 
+  // in-flight downloads, playback state and crash-recovery attempts are runtime
+  // state of this panel: they end with it
+  effect(() => () => {
+    clearTabDownloads(tabId);
+    clearTabMediaPlayback(tabId);
+    resetRecovery(tabId);
+  });
+
   const t0 = tab();
   let rootRef!: any;
   return (
@@ -386,11 +454,7 @@ export function ViewportPanel(props: { tabId: string }) {
         <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web?.stopLoading() : web?.reload())} />
         <View class="flex-1">
           <Input
-            ref={(r) => {
-              addrInput = r;
-              if (r) addrRefs.set(tabId, r);
-              else addrRefs.delete(tabId);
-            }}
+            ref={keyedRef(addrRefs, tabId, (r) => { addrInput = r; })}
             class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
             value={editing() ?? displayUrl(nav()?.url ?? tab()?.url ?? "")}
             placeholder="Search or enter address"
@@ -503,10 +567,11 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* web content */}
       <View class="flex-1">
         <WebView
-          ref={(r) => { web = r; }}
+          ref={keyedRef(webRefs, tabId, (r) => { web = r; })}
           src={t0?.url || "about:blank"}
           class="flex-1"
-          injectedJavaScript={SCROLL_REPORTER}
+          injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
+          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           onNavigationStateChange={(n) => {
             nav.set(n);
@@ -518,25 +583,25 @@ export function ViewportPanel(props: { tabId: string }) {
             if (n.title && n.title !== tt.title) patch.title = n.title;
             if (Object.keys(patch).length) updateTab(tabId, { ...patch, lastActiveAt: Date.now() });
           }}
-          onLoad={() => restoreScroll()}
-          onMessage={(e) => {
-            try {
-              const m = JSON.parse(e.data);
-              if (m?.type === "scroll" && typeof m.y === "number") {
-                const tt = tab();
-                if (tt && Math.abs((tt.scrollY ?? 0) - m.y) > 4) updateTab(tabId, { scrollY: m.y });
-              } else if (m?.type === "favicon" && typeof m.url === "string") {
-                const tt = tab();
-                if (tt && tt.favicon !== m.url) updateTab(tabId, { favicon: m.url });
-              } else if (m?.type === "title" && typeof m.title === "string") {
-                const tt = tab();
-                if (tt && tt.title !== m.title) updateTab(tabId, { title: m.title });
-              } else if (m?.type === "findcount" && typeof m.count === "number") {
-                findCount.set(m.count);
-                if (typeof m.pos === "number") findPos.set(m.pos);
-              }
-            } catch {}
+          onLoad={() => {
+            resetRecovery(tabId);
+            applyPageZoom(web, tab()?.zoom);
+            restoreScroll();
+            if (mutedTabs().has(tabId)) applyTabMute(web, true);
           }}
+          onError={(e) => {
+            // a dead web content process leaves the webview blank: reload it,
+            // rate-limited per tab so a crash-looping page cannot spin
+            if (e?.code !== "ERR_NSH_WEBVIEW_TERMINATED" || !web || !claimRecovery(tabId)) return;
+            try {
+              web.reload();
+            } catch {
+              const u = tab()?.url;
+              if (u) try { web.load({ src: u }); } catch {}
+            }
+          }}
+          onDownload={(e) => handleTabDownload(tabId, e)}
+          onMessage={(e) => handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos)}
         />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}

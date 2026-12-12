@@ -6,9 +6,11 @@ import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
   bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
-  reopenClosedTab, closedStack,
+  reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
+import { applyPageZoom, nextPageZoom, type PageZoomCommand } from "./src/zoom";
+import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
 
 // the white island's outer radius. the focus ring is flush with that edge,
@@ -62,12 +64,15 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
   } as any;
 }
 
+// the center tree's groups and the tracked focus, read together by the
+// focused-tab helpers below
+function centerGroupsAndFocus() {
+  return { groups: allGroupsInCenter(layout()), fg: focusedGroupId() };
+}
+
 // active browser tab id of the focused viewport group
 function focusedActiveTabId(): string | null {
-  const l = layout();
-  if (!l) return null;
-  const groups = allGroupsInCenter(l);
-  const fg = focusedGroupId();
+  const { groups, fg } = centerGroupsAndFocus();
   const g = groups.find((x) => x.id === fg) ?? groups.find((x) => (x.panels ?? []).some((k: string) => tabIdOf(k)));
   if (!g) return null;
   const keys = (g.panels ?? []) as string[];
@@ -84,20 +89,26 @@ function closeActiveOrSleep() {
   else sleepTab(id); // pinned/favorites: sleep instead of close
 }
 
-function nthTab(n: number) {
+function focusAddressBarActive() {
+  const id = focusedActiveTabId();
+  if (id) focusAddressBar(id);
+}
+
+// the group keyboard tab commands act on: the tracked focused group, else the first
+function focusedGroup(): any {
+  const { groups, fg } = centerGroupsAndFocus();
+  return groups.find((x) => x.id === fg) ?? groups[0] ?? null;
+}
+
+// point a group's active panel at `key`: panels may mix tab and tool keys,
+// so the index is resolved inside the group's own panel list
+function activateGroupKey(groupId: number, key: string) {
   const l = layout();
   if (!l) return;
-  const groups = allGroupsInCenter(l);
-  const fg = focusedGroupId();
-  const g = groups.find((x) => x.id === fg) ?? groups[0];
-  if (!g) return;
-  const keys = ((g.panels ?? []) as string[]).filter((k) => tabIdOf(k));
-  const key = keys[n - 1] ?? (n === 9 ? keys[keys.length - 1] : null);
-  if (!key) return;
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   const apply = (node: any) => {
     if (!node) return;
-    if (node.type === "tabs" && node.id === g.id) {
+    if (node.type === "tabs" && node.id === groupId) {
       const i = (node.panels ?? []).indexOf(key);
       if (i >= 0) node.activeIndex = i;
     }
@@ -105,6 +116,66 @@ function nthTab(n: number) {
   };
   apply((copy as any).center);
   layout.set(copy);
+  focusedGroupId.set(groupId);
+  const tid = tabIdOf(key);
+  if (tid) touchTabMru(tid);
+}
+
+function showGroupKey(g: any, key: string) {
+  activateGroupKey(g.id, key);
+  const tid = tabIdOf(key);
+  if (tid) updateTab(tid, { lastActiveAt: Date.now() });
+}
+
+function nthTab(n: number) {
+  const g = focusedGroup();
+  if (!g) return;
+  const keys = ((g.panels ?? []) as string[]).filter((k) => tabIdOf(k));
+  const key = keys[n - 1] ?? (n === 9 ? keys[keys.length - 1] : null);
+  if (key) showGroupKey(g, key);
+}
+
+// ctrl+tab / ctrl+shift+tab: cycle the tab panels of the focused group
+function cycleTab(dir: 1 | -1) {
+  const g = focusedGroup();
+  if (!g) return;
+  const panels = (g.panels ?? []) as string[];
+  const keys = panels.filter((k) => tabIdOf(k));
+  if (keys.length < 2) return;
+  const cur = panels[Math.min(g.activeIndex ?? 0, panels.length - 1)];
+  const pos = keys.indexOf(cur);
+  const key = keys[(pos < 0 ? 0 : pos + dir + keys.length) % keys.length];
+  showGroupKey(g, key);
+}
+
+// ctrl+digit: switch spaces in row order
+function nthSpace(n: number) {
+  const sps = spaces();
+  const s = sps[n - 1] ?? (n === 9 ? sps[sps.length - 1] : undefined);
+  if (s) switchSpace(s.id);
+}
+
+// the webview of the focused viewport's active tab, for ⌘[/⌘]/⌘R
+function focusedWeb() {
+  const id = focusedActiveTabId();
+  return id ? webRefs.get(id) ?? null : null;
+}
+
+function webCommand(cmd: "back" | "forward" | "reload") {
+  const w = focusedWeb();
+  if (!w) return;
+  if (cmd === "back") w.goBack();
+  else if (cmd === "forward") w.goForward();
+  else w.reload();
+}
+
+function zoomFocusedTab(command: PageZoomCommand) {
+  const id = focusedActiveTabId();
+  const t = id ? tabs()[id] : null;
+  if (!id || !t) return;
+  const zoom = nextPageZoom(t.zoom, command);
+  updateTab(id, { zoom });
+  applyPageZoom(focusedWeb(), zoom);
 }
 
 const TOOL_TITLES: Record<string, string> = {
@@ -147,7 +218,7 @@ function App() {
             label: "Close Tab",
             shortcut: "mod+w",
             disabled: !focusedTabKey(),
-            onSelect: () => { const key = focusedTabKey(); const id = key ? tabIdOf(key) : null; if (id) closeTab(id); },
+            onSelect: closeActiveOrSleep,
           },
         ],
       },
@@ -175,6 +246,21 @@ function App() {
         ],
       },
       {
+        label: "View",
+        submenu: [
+          { label: "Back", shortcut: "mod+[", disabled: !focusedTabKey(), onSelect: () => webCommand("back") },
+          { label: "Forward", shortcut: "mod+]", disabled: !focusedTabKey(), onSelect: () => webCommand("forward") },
+          { type: "separator" },
+          { label: "Reload", shortcut: "mod+r", disabled: !focusedTabKey(), onSelect: () => webCommand("reload") },
+          { type: "separator" },
+          { label: "Zoom In", shortcut: "mod+plus", disabled: !focusedTabKey(), onSelect: () => zoomFocusedTab("in") },
+          { label: "Zoom Out", shortcut: "mod+minus", disabled: !focusedTabKey(), onSelect: () => zoomFocusedTab("out") },
+          { label: "Reset Zoom", shortcut: "mod+0", disabled: !focusedTabKey(), onSelect: () => zoomFocusedTab("reset") },
+          { type: "separator" },
+          { label: "Focus Address Bar", shortcut: "mod+l", disabled: !focusedActiveTabId(), onSelect: focusAddressBarActive },
+        ],
+      },
+      {
         label: "Window",
         submenu: [
           { role: "minimize" },
@@ -184,6 +270,29 @@ function App() {
         ],
       },
     ]);
+  });
+
+  // app-wide shortcuts, bound once for the component's lifetime
+  effect(() => {
+    const digits: Record<string, () => void> = {};
+    for (let i = 1; i <= 9; i++) {
+      digits[`mod+${i}`] = () => nthTab(i);
+      digits[`ctrl+${i}`] = () => nthSpace(i);
+    }
+    const unbind = keymap.bind({
+      "mod+l": focusAddressBarActive,
+      "mod+w": closeActiveOrSleep,
+      "ctrl+tab": () => cycleTab(1),
+      "ctrl+shift+tab": () => cycleTab(-1),
+      "mod+[": () => webCommand("back"),
+      "mod+]": () => webCommand("forward"),
+      "mod+r": () => webCommand("reload"),
+      "mod+plus": () => zoomFocusedTab("in"),
+      "mod+minus": () => zoomFocusedTab("out"),
+      "mod+0": () => zoomFocusedTab("reset"),
+      ...digits,
+    });
+    return () => unbind();
   });
 
   effect(() => {
@@ -417,6 +526,7 @@ function DragIcon(props: { tabId: string }) {
         if (!active) return;
         const tid = tabIdOf(panel);
         if (tid) {
+          touchTabMru(tid);
           updateTab(tid, { lastActiveAt: Date.now() });
           const ll = layout();
           if (ll) {
@@ -437,12 +547,11 @@ function DragIcon(props: { tabId: string }) {
         // otherwise the user closed it via the dock UI: delete the entity (normal tabs only).
         if (t && !t.sleeping) {
           if (t.kind === "normal") {
-            const m = { ...tabs() };
-            delete m[tid];
-            tabsSignal.set(m);
-            scheduleSave();
+            // same end state as closeTab: the dock closed it, so ⇧⌘T must know
+            finalizeClosedTab(tid);
           } else {
             // pinned/favorite removed by user gesture: treat as sleep
+            clearTabMedia(tid);
             updateTab(tid, { sleeping: true });
           }
         }
