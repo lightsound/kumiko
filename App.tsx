@@ -9,7 +9,7 @@ import {
   reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
-import { applyPageZoom, nextPageZoom, type PageZoomCommand } from "./src/zoom";
+import { nextPageZoom, type PageZoomCommand } from "./src/zoom";
 import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
 
@@ -175,7 +175,6 @@ function zoomFocusedTab(command: PageZoomCommand) {
   if (!id || !t) return;
   const zoom = nextPageZoom(t.zoom, command);
   updateTab(id, { zoom });
-  applyPageZoom(focusedWeb(), zoom);
 }
 
 const TOOL_TITLES: Record<string, string> = {

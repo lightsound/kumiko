@@ -5,6 +5,18 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+#[cfg(target_os = "macos")]
+mod webview;
+
+/// The native components this crate registers on macOS.
+#[native_components(macos)]
+fn components(components: &nsh_platform_macos::Components) {
+    components.register(
+        "kumiko/webview",
+        std::rc::Rc::new(|cx| Box::new(webview::KumikoWebView::new(cx))),
+    );
+}
+
 /// What the nshm exports to TSX, imported from `kumiko-native`.
 #[native_module("kumiko-native")]
 fn native(registry: &mut Registry) {

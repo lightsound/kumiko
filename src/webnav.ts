@@ -1,6 +1,6 @@
-// web content navigation bridge: the before-content script captures link
-// activation, window.open and link/image context menus inside pages and
-// reports them over the same window.nsh.postMessage channel as the scroll,
+// web content navigation bridge: the before-content script captures middle
+// clicks and link/image context menus inside pages and reports them over the
+// same window.nsh.postMessage channel as the scroll,
 // title and favicon reports. its message types are "kumiko:*" namespaced so
 // they never collide with the bare names those reports use.
 import { Clipboard, openUrl } from "nsh";
@@ -32,10 +32,6 @@ export function installNavBridge(win: any): void {
       var h = a.href;
       return typeof h === "string" ? h : (h && h.baseVal) || "";
     };
-    var targetOf = function(a: any) {
-      var t = a.target;
-      return typeof t === "string" ? t : (t && t.baseVal) || "";
-    };
     var anchorOf = function(t: any) {
       if (!t || !t.closest) return null;
       try { return t.closest("a[href],area[href]"); } catch (e) { return null; }
@@ -47,27 +43,6 @@ export function installNavBridge(win: any): void {
     var postOpen = function(url: string, background: boolean) {
       if (isWeb(url)) post({ type: "kumiko:open-tab", url: url, background: !!background });
       else if (isExternal(url)) post({ type: "kumiko:open-external", url: url });
-    };
-    var onClick = function(e: any) {
-      var a = anchorOf(e.target);
-      if (!a) return;
-      var url = hrefOf(a);
-      if (!url) return;
-      if (isWeb(url)) {
-        // download links stay with the webview's own download flow
-        if (a.hasAttribute && a.hasAttribute("download")) return;
-        var blank = targetOf(a).toLowerCase() === "_blank";
-        var bg = !!(e.metaKey || e.ctrlKey);
-        if (blank || bg) {
-          e.preventDefault();
-          postOpen(url, bg);
-        }
-        // a plain click navigates inside the webview as usual
-      } else if (isExternal(url)) {
-        e.preventDefault();
-        postOpen(url, false);
-      }
-      // blocked schemes are left alone: the page keeps its own behavior
     };
     var onAux = function(e: any) {
       if (e.button !== 1) return; // middle click only; the right button is contextmenu
@@ -101,28 +76,8 @@ export function installNavBridge(win: any): void {
       if (imgUrl) m.image = { url: imgUrl };
       post(m);
     };
-    win.addEventListener("click", onClick, true);
     win.addEventListener("auxclick", onAux, true);
     win.addEventListener("contextmenu", onMenu, false);
-    var origOpen = win.open;
-    win.open = function(url: any, target: any, features: any) {
-      var frameTarget = typeof target === "string" ? target.toLowerCase() : "";
-      if (frameTarget === "_self" || frameTarget === "_parent" || frameTarget === "_top") {
-        if (typeof origOpen === "function") return origOpen.call(win, url, target, features);
-        return null;
-      }
-      try {
-        var u = typeof url === "string" ? url : (url && url.href) || "";
-        if (u) {
-          var abs = u;
-          try { if (win.URL) abs = new win.URL(u, win.location && win.location.href).href; } catch (e2) {}
-          postOpen(abs, false);
-        }
-      } catch (e) {}
-      // there is no createWebView yet: report the url and refuse the popup,
-      // which is what a popup blocker does — the page sees a blocked window
-      return null;
-    };
   };
   var tries = 0;
   var boot = function() {
@@ -160,8 +115,31 @@ export function sanitizeNavUrl(raw: unknown): string | null {
   return url;
 }
 
-function openExternal(url: string) {
-  void openUrl(url).catch(() => {});
+export type ExternalOpener = (url: string) => Promise<unknown>;
+
+function openExternal(url: string, opener: ExternalOpener = openUrl) {
+  void opener(url).catch(() => {});
+}
+
+// one untrusted url reported by page content or the native webview. web urls
+// become tabs of the source tab's group; external schemes go to the OS. the
+// classification is repeated here even when the native side already filtered
+// because both producers are ultimately page-triggered.
+export function openNavUrl(raw: unknown, sourceTabId: string, opts: { background?: boolean } = {}): string | null {
+  const url = sanitizeNavUrl(raw);
+  if (!url) return null;
+  if (classifyNavUrl(url) === "tab") return openUrlInNewTab(url, sourceTabId, opts);
+  openExternalNavUrl(url);
+  return null;
+}
+
+// the native externalNavigation event's entry point. the opener is injectable
+// so real-machine harnesses can prove the flow without launching a mailer.
+export function openExternalNavUrl(raw: unknown, opener: ExternalOpener = openUrl): boolean {
+  const url = sanitizeNavUrl(raw);
+  if (!url || classifyNavUrl(url) !== "external") return false;
+  openExternal(url, opener);
+  return true;
 }
 
 export function markdownLink(text: string, url: string): string {
@@ -204,15 +182,17 @@ export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkTe
   return items;
 }
 
+// page postMessage payloads are strings that may or may not be JSON. all
+// consumers share this non-throwing first step before looking at `type`.
+export function parsePageMessage(data: string): any | null {
+  try { return JSON.parse(data); } catch { return null; }
+}
+
 // one "kumiko:*" message from a viewport's webview. returns nothing; bad or
 // unknown payloads are dropped silently
 export function handleWebNavMessage(sourceTabId: string, m: any) {
   if (m?.type === "kumiko:open-tab" || m?.type === "kumiko:open-external") {
-    const url = sanitizeNavUrl(m.url);
-    if (!url) return;
-    const kind = classifyNavUrl(url);
-    if (kind === "tab") openUrlInNewTab(url, sourceTabId, { background: m.background === true });
-    else if (kind === "external") openExternal(url);
+    openNavUrl(m.url, sourceTabId, { background: m.background === true });
   } else if (m?.type === "kumiko:context-menu") {
     const items = webMenuItems(
       sourceTabId,

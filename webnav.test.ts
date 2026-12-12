@@ -1,5 +1,5 @@
 import { test, expect } from "nsh/test";
-import { classifyNavUrl, sanitizeNavUrl, webMenuItems, handleWebNavMessage, installNavBridge, markdownLink, NAV_BRIDGE_SCRIPT } from "./src/webnav";
+import { classifyNavUrl, sanitizeNavUrl, webMenuItems, handleWebNavMessage, installNavBridge, markdownLink, openExternalNavUrl, NAV_BRIDGE_SCRIPT } from "./src/webnav";
 import {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
   allGroupsInCenter, openUrlInNewTab,
@@ -30,6 +30,17 @@ test("sanitizeNavUrl refuses non-absolute and blocked urls", () => {
   expect(sanitizeNavUrl("")).toBe(null);
   expect(sanitizeNavUrl(42)).toBe(null);
   expect(sanitizeNavUrl(null)).toBe(null);
+});
+
+test("openExternalNavUrl sanitizes and uses the injected opener", () => {
+  const opened: string[] = [];
+  const opener = async (url: string) => { opened.push(url); };
+  expect(openExternalNavUrl("mailto:a@b.c", opener)).toBe(true);
+  expect(openExternalNavUrl("slack://channel", opener)).toBe(true);
+  expect(openExternalNavUrl("https://a.example", opener)).toBe(false);
+  expect(openExternalNavUrl("javascript:alert(1)", opener)).toBe(false);
+  expect(openExternalNavUrl("/relative", opener)).toBe(false);
+  expect(opened).toEqual(["mailto:a@b.c", "slack://channel"]);
 });
 
 const ent = (id: string, order: number) => ({
@@ -130,18 +141,8 @@ test("webMenuItems builds link and image sections", () => {
 function installBridge() {
   const listeners = new Map<string, any[]>();
   const posted: any[] = [];
-  const openCalls: any[] = [];
-  const openResult = { original: true };
   const timeouts: any[] = [];
-  class FakeURL {
-    href: string;
-    constructor(u: string, b?: string) {
-      this.href = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u) ? u : (b || "") + u;
-    }
-  }
   const win: any = {
-    location: { href: "https://page.example/dir/" },
-    URL: FakeURL,
     addEventListener(type: string, fn: any) {
       const arr = listeners.get(type) ?? [];
       arr.push(fn);
@@ -151,18 +152,12 @@ function installBridge() {
       timeouts.push({ fn, ms });
       return timeouts.length;
     },
-    open(...args: any[]) {
-      openCalls.push(args);
-      return openResult;
-    },
     nsh: { postMessage(d: string) { posted.push(JSON.parse(d)); } },
   };
   installNavBridge(win);
   return {
     win,
     posted,
-    openCalls,
-    openResult,
     fire(type: string, ev: any) {
       for (const fn of listeners.get(type) ?? []) fn(ev);
     },
@@ -193,6 +188,8 @@ test("NAV_BRIDGE_SCRIPT embeds the self-contained installer", () => {
   expect(NAV_BRIDGE_SCRIPT.includes("__kumikoNav")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("kumiko:open-tab")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("kumiko:context-menu")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("auxclick")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("win.open =")).toBe(false);
   expect(NAV_BRIDGE_SCRIPT.includes("win.setTimeout")).toBe(true);
 });
 
@@ -201,31 +198,26 @@ test("copy link as markdown uses the tab copy format", () => {
   expect(markdownLink("", "https://a.example/x")).toBe("- [https://a.example/x](https://a.example/x)");
 });
 
-test("nav bridge script opens target=_blank and modified clicks", () => {
+test("nav bridge leaves click activation to native capture", () => {
   const b = installBridge();
-  const blank = fakeEvent(fakeTarget(fakeAnchor("https://a.example/x", "_blank"), null));
-  b.fire("click", blank);
-  expect(blank.defaultPrevented).toBe(true);
-  expect(b.posted).toContainEqual({ type: "kumiko:open-tab", url: "https://a.example/x", background: false });
+  for (const [url, over] of [
+    ["https://a.example/x", {}],
+    ["https://b.example/y", { metaKey: true }],
+    ["mailto:a@b.c", {}],
+  ] as const) {
+    const click = fakeEvent(fakeTarget(fakeAnchor(url, "_blank"), null), over);
+    b.fire("click", click);
+    expect(click.defaultPrevented).toBe(false);
+  }
+  expect(b.posted).toEqual([]);
+});
 
-  b.posted.length = 0;
-  const mod = fakeEvent(fakeTarget(fakeAnchor("https://b.example/y"), null), { metaKey: true });
-  b.fire("click", mod);
-  expect(mod.defaultPrevented).toBe(true);
-  expect(b.posted).toContainEqual({ type: "kumiko:open-tab", url: "https://b.example/y", background: true });
-
-  b.posted.length = 0;
+test("nav bridge script keeps middle-click capture", () => {
+  const b = installBridge();
   const mid = fakeEvent(fakeTarget(fakeAnchor("https://c.example/z"), null), { button: 1 });
   b.fire("auxclick", mid);
   expect(mid.defaultPrevented).toBe(true);
   expect(b.posted).toContainEqual({ type: "kumiko:open-tab", url: "https://c.example/z", background: true });
-
-  // a plain click stays with the webview: nothing posted, nothing prevented
-  b.posted.length = 0;
-  const plain = fakeEvent(fakeTarget(fakeAnchor("https://d.example/w"), null));
-  b.fire("click", plain);
-  expect(plain.defaultPrevented).toBe(false);
-  expect(b.posted).toEqual([]);
 
   // middle button other than 1 is not ours
   b.posted.length = 0;
@@ -233,17 +225,17 @@ test("nav bridge script opens target=_blank and modified clicks", () => {
   expect(b.posted).toEqual([]);
 });
 
-test("nav bridge script routes external schemes and refuses dangerous ones", () => {
+test("nav bridge middle clicks route external schemes and refuse dangerous ones", () => {
   const b = installBridge();
-  const mail = fakeEvent(fakeTarget(fakeAnchor("mailto:a@b.c"), null));
-  b.fire("click", mail);
+  const mail = fakeEvent(fakeTarget(fakeAnchor("mailto:a@b.c"), null), { button: 1 });
+  b.fire("auxclick", mail);
   expect(mail.defaultPrevented).toBe(true);
   expect(b.posted).toContainEqual({ type: "kumiko:open-external", url: "mailto:a@b.c" });
 
   b.posted.length = 0;
-  const js = fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null));
-  b.fire("click", js);
-  expect(js.defaultPrevented).toBe(false);
+  const js = fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null), { button: 1 });
+  b.fire("auxclick", js);
+  expect(js.defaultPrevented).toBe(true);
   expect(b.posted).toEqual([]);
 });
 
@@ -272,29 +264,5 @@ test("nav bridge script reports context menus only over links and images", () =>
   b.posted.length = 0;
   const handled = fakeEvent(fakeTarget(fakeAnchor("https://a.example/x"), null), { defaultPrevented: true });
   b.fire("contextmenu", handled);
-  expect(b.posted).toEqual([]);
-});
-
-test("nav bridge script captures window.open as a foreground tab", () => {
-  const b = installBridge();
-  const ret = b.win.open("https://o.example/p?q=1", "_blank");
-  expect(ret).toBe(null);
-  expect(b.posted).toContainEqual({ type: "kumiko:open-tab", url: "https://o.example/p?q=1", background: false });
-  b.posted.length = 0;
-  b.win.open("", "_blank");
-  expect(b.posted).toEqual([]);
-});
-
-test("nav bridge script delegates same-frame window.open targets", () => {
-  const b = installBridge();
-  for (const target of ["_self", "_parent", "_top"]) {
-    const ret = b.win.open("https://same.example/x", target, "width=200");
-    expect(ret).toBe(b.openResult);
-  }
-  expect(b.openCalls).toEqual([
-    ["https://same.example/x", "_self", "width=200"],
-    ["https://same.example/x", "_parent", "width=200"],
-    ["https://same.example/x", "_top", "width=200"],
-  ]);
   expect(b.posted).toEqual([]);
 });

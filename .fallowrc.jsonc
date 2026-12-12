@@ -17,7 +17,9 @@
     "history.test.tsx",
     "webnav.test.ts",
     "zoom-media.test.ts",
-    "space-favorites.test.tsx"
+    "space-favorites.test.tsx",
+    "kumiko-webview.harness.tsx",
+    "kumiko-webview.test.tsx"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,

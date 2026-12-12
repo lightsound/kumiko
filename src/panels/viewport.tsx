@@ -1,6 +1,6 @@
 // the browser viewport panel: webview + address bar + the in-page find engine.
 // the find engine lives here because its UI is part of the viewport chrome.
-import { signal, effect, View, Text, WebView, Image, Clipboard, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
+import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
@@ -11,8 +11,9 @@ import {
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
-import { NAV_BRIDGE_SCRIPT, handleWebNavMessage } from "../webnav";
-import { applyPageZoom } from "../zoom";
+import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "../webnav";
+import { pageZoomOf } from "../zoom";
+import { KumikoWebView } from "./kumiko-webview";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
@@ -306,6 +307,25 @@ const SCROLL_REPORTER = `
 })();
 `;
 
+// native navigation events are page-triggered, so they re-enter through the
+// same sanitizing webnav helpers as the remaining script bridge. command-held
+// activations open in the background; everything else opens in the foreground.
+function nativeOpenInNewTab(tabId: string) {
+  return (e: { url: string; modifiers: { command: boolean } }) => {
+    openNavUrl(e.url, tabId, { background: e.modifiers.command === true });
+  };
+}
+
+function nativePopup(tabId: string) {
+  return (e: { url: string }) => {
+    openNavUrl(e.url, tabId);
+  };
+}
+
+function nativeExternalNavigation(e: { url: string }) {
+  openExternalNavUrl(e.url);
+}
+
 export function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
   return (
     <Button onPress={props.onPress} class="px-1.5 py-0.5 rounded hover:bg-muted" accessibilityLabel={props.label}>
@@ -334,8 +354,7 @@ function handlePageMessage(
   findCount: { set(v: number): void },
   findPos: { set(v: number): void },
 ) {
-  let m: any;
-  try { m = JSON.parse(data); } catch { return; }
+  const m = parsePageMessage(data);
   if (!m || typeof m.type !== "string") return;
   if (m.type.startsWith("kumiko:")) {
     handleWebNavMessage(tabId, m);
@@ -392,6 +411,7 @@ export function ViewportPanel(props: { tabId: string }) {
   };
 
   const findOpen = () => findBar().open && findBar().tabId === tabId;
+  const zoom = () => pageZoomOf(tab()?.zoom);
   const findQuery = signal("");
 
   const findCount = signal(0);
@@ -566,13 +586,14 @@ export function ViewportPanel(props: { tabId: string }) {
       )}
       {/* web content */}
       <View class="flex-1">
-        <WebView
+        <KumikoWebView
           ref={keyedRef(webRefs, tabId, (r) => { web = r; })}
           src={t0?.url || "about:blank"}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
           injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
+          pageZoom={zoom()}
           onNavigationStateChange={(n) => {
             nav.set(n);
             if (!n.loading) editing.set(null);
@@ -585,7 +606,6 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
           onLoad={() => {
             resetRecovery(tabId);
-            applyPageZoom(web, tab()?.zoom);
             restoreScroll();
             if (mutedTabs().has(tabId)) applyTabMute(web, true);
           }}
@@ -601,6 +621,9 @@ export function ViewportPanel(props: { tabId: string }) {
             }
           }}
           onDownload={(e) => handleTabDownload(tabId, e)}
+          onOpenInNewTab={nativeOpenInNewTab(tabId)}
+          onPopup={nativePopup(tabId)}
+          onExternalNavigation={nativeExternalNavigation}
           onMessage={(e) => handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos)}
         />
       </View>

@@ -1,0 +1,340 @@
+//! The custom web view's downloads: WebKit transfers written into the app's
+//! data directory and reported in the same shape as the built-in web view's
+//! download events.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use nsh_platform_apple::web_download;
+use nsh_platform_macos::ComponentContext;
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol},
+};
+use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLRequest, NSURLResponse};
+use serde_json::json;
+
+/// The downloads of one web view. The delegate is owned here; the delegate's
+/// callbacks reach only `State`, never the web view or its handler.
+pub struct Downloads {
+    state: Rc<State>,
+    delegate: Retained<KumikoDownloadDelegate>,
+}
+
+struct State {
+    cx: ComponentContext,
+    /// The app data directory the TS wrapper reports (`process.dataDir`);
+    /// WebKit's delegate callbacks run outside the engine context that could
+    /// otherwise answer it.
+    data_dir: RefCell<Option<PathBuf>>,
+    active: RefCell<HashMap<usize, Entry>>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    download: Retained<AnyObject>,
+    id: String,
+    url: String,
+    filename: String,
+    path: PathBuf,
+    offered: bool,
+}
+
+impl Downloads {
+    pub fn new(mtm: MainThreadMarker, cx: ComponentContext) -> Rc<Self> {
+        let state = Rc::new(State {
+            cx,
+            data_dir: RefCell::new(nsh_core::data_dir()),
+            active: RefCell::new(HashMap::new()),
+        });
+        let delegate = KumikoDownloadDelegate::new(mtm, state.clone());
+        Rc::new(Self { state, delegate })
+    }
+
+    /// Sets the directory under which `downloads/<id>/<filename>` is made.
+    pub fn set_data_dir(&self, dir: Option<&str>) {
+        *self.state.data_dir.borrow_mut() = dir.map(PathBuf::from);
+    }
+
+    /// Takes `download` as this view's: WebKit asks this transport for its
+    /// destination from now on.
+    pub fn adopt(&self, download: &AnyObject) {
+        let key = download_key(download);
+        if self.state.active.borrow().contains_key(&key) {
+            return;
+        }
+        // SAFETY: `download` is a live WKDownload; this transport's delegate
+        // outlives it because the web state owns both.
+        let _: () = unsafe { msg_send![download, setDelegate: &*self.delegate] };
+        // SAFETY: WKDownload's, NSUUID's and NSURLRequest's documented API.
+        let (id, url) = unsafe {
+            let uuid: Retained<AnyObject> =
+                msg_send![AnyClass::get(c"NSUUID").expect("Foundation"), UUID];
+            let id: Retained<NSString> = msg_send![&uuid, UUIDString];
+            let request: Option<Retained<NSURLRequest>> = msg_send![download, originalRequest];
+            let url = request
+                .as_ref()
+                .and_then(|r| r.URL())
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            (id.to_string().to_lowercase(), url)
+        };
+        // SAFETY: `download` is a live WKDownload this transport delegates.
+        let Some(download) =
+            (unsafe { Retained::retain(download as *const AnyObject as *mut AnyObject) })
+        else {
+            return;
+        };
+        self.state.active.borrow_mut().insert(
+            key,
+            Entry {
+                download,
+                id,
+                url,
+                filename: String::new(),
+                path: PathBuf::new(),
+                offered: false,
+            },
+        );
+    }
+
+    /// The web view is going away: stop every transfer WebKit is writing.
+    pub fn cancel_all(&self) {
+        let entries = std::mem::take(&mut *self.state.active.borrow_mut());
+        for entry in entries.into_values() {
+            let done = block2::RcBlock::new(|_resume: *mut NSData| {});
+            // SAFETY: the retained WKDownload is live; its completion block
+            // holds nothing. Clearing the delegate first keeps a cancellation
+            // failure from reporting after teardown.
+            unsafe {
+                let _: () = msg_send![&entry.download, setDelegate: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&entry.download, cancel: &*done];
+            }
+        }
+    }
+}
+
+struct DelegateIvars {
+    state: Rc<State>,
+}
+
+define_class!(
+    /// WebKit's `WKDownloadDelegate` for one web view's downloads. WebKit
+    /// holds it weakly (the downloads object owns it), and every callback
+    /// reaches only the download state.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DelegateIvars]
+    #[name = "KumikoWebDownloadDelegate"]
+    struct KumikoDownloadDelegate;
+
+    unsafe impl NSObjectProtocol for KumikoDownloadDelegate {}
+
+    impl KumikoDownloadDelegate {
+        /// WebKit has the response and waits for a destination: choose the
+        /// app-data `downloads/<id>/<filename>` path the built-in web view's
+        /// events promise, then report the started transfer.
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn decide_destination(
+            &self,
+            download: &AnyObject,
+            response: &NSURLResponse,
+            suggested: &NSString,
+            done: &block2::Block<dyn Fn(*mut NSURL)>,
+        ) {
+            let key = download_key(download);
+            let decision = {
+                let mut active = self.ivars().state.active.borrow_mut();
+                let Some(entry) = active.get_mut(&key) else {
+                    drop(active);
+                    done.call((std::ptr::null_mut(),));
+                    return;
+                };
+                if entry.offered {
+                    drop(active);
+                    done.call((std::ptr::null_mut(),));
+                    return;
+                }
+                entry.offered = true;
+                let url = response
+                    .URL()
+                    .and_then(|url| url.absoluteString())
+                    .map(|url| url.to_string())
+                    .unwrap_or_else(|| entry.url.clone());
+                entry.url = url;
+                entry.filename = web_download::file_name(&suggested.to_string());
+                let data_dir = self.ivars().state.data_dir.borrow().clone();
+                destination(entry, &data_dir)
+            };
+            match decision {
+                Ok((path, file_url)) => {
+                    let entry = {
+                        let mut active = self.ivars().state.active.borrow_mut();
+                        active.get_mut(&key).map(|entry| {
+                            entry.path = path.clone();
+                            entry.clone()
+                        })
+                    };
+                    if let Some(entry) = entry {
+                        emit_download(&self.ivars().state.cx, &entry, "started", None, None);
+                    }
+                    done.call((&*file_url as *const NSURL as *mut NSURL,));
+                }
+                Err(message) => {
+                    log::warn!("kumiko/webview download cannot start: {message}");
+                    let entry = self.ivars().state.active.borrow().get(&key).cloned();
+                    if let Some(entry) = entry {
+                        emit_download(
+                            &self.ivars().state.cx,
+                            &entry,
+                            "failed",
+                            None,
+                            Some(message.clone()),
+                        );
+                    }
+                    done.call((std::ptr::null_mut(),));
+                }
+            }
+        }
+
+        /// WebKit finished writing the file: report its size.
+        #[unsafe(method(downloadDidFinish:))]
+        fn finished(&self, download: &AnyObject) {
+            let Some(entry) = self
+                .ivars()
+                .state
+                .active
+                .borrow_mut()
+                .remove(&download_key(download))
+            else {
+                return;
+            };
+            if !entry.offered {
+                return;
+            }
+            match std::fs::metadata(&entry.path) {
+                Ok(metadata) => emit_download(
+                    &self.ivars().state.cx,
+                    &entry,
+                    "finished",
+                    Some(metadata.len()),
+                    None,
+                ),
+                Err(error) => emit_download(
+                    &self.ivars().state.cx,
+                    &entry,
+                    "failed",
+                    None,
+                    Some(format!(
+                        "cannot read the finished download `{}`: {error}",
+                        entry.path.display()
+                    )),
+                ),
+            }
+        }
+
+        /// WebKit stopped before finishing: report why.
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn failed(&self, download: &AnyObject, error: &NSError, _resume: Option<&NSData>) {
+            let Some(entry) = self
+                .ivars()
+                .state
+                .active
+                .borrow_mut()
+                .remove(&download_key(download))
+            else {
+                return;
+            };
+            if !entry.offered {
+                return;
+            }
+            emit_download(
+                &self.ivars().state.cx,
+                &entry,
+                "failed",
+                None,
+                Some(error.localizedDescription().to_string()),
+            );
+        }
+    }
+);
+
+impl KumikoDownloadDelegate {
+    fn new(mtm: MainThreadMarker, state: Rc<State>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars { state });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The destination path and its file URL. WebKit creates the leaf itself, so
+/// the parent is made here and an existing leaf is never chosen.
+fn destination(
+    entry: &Entry,
+    data_dir: &Option<PathBuf>,
+) -> Result<(PathBuf, Retained<NSURL>), String> {
+    let root = data_dir
+        .clone()
+        .ok_or_else(|| "the app has no data directory".to_owned())?;
+    let dir = root.join("downloads").join(&entry.id);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create `{}`: {error}", dir.display()))?;
+    let path = unique_path(&dir, &entry.filename);
+    let file_url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    Ok((path, file_url))
+}
+
+/// `dir/<filename>`, or a numbered variant when it exists. The download id's
+/// directory is unique already; this is defense against a partial retry.
+fn unique_path(dir: &Path, filename: &str) -> PathBuf {
+    let first = dir.join(filename);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, extension) = filename
+        .rsplit_once('.')
+        .filter(|(stem, extension)| !stem.is_empty() && !extension.is_empty())
+        .map(|(stem, extension)| (stem, format!(".{extension}")))
+        .unwrap_or((filename, String::new()));
+    for n in 2..1000 {
+        let candidate = dir.join(format!("{stem}-{n}{extension}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
+}
+
+fn emit_download(
+    cx: &ComponentContext,
+    entry: &Entry,
+    state: &str,
+    bytes: Option<u64>,
+    message: Option<String>,
+) {
+    let mut payload = json!({
+        "state": state,
+        "id": entry.id,
+        "url": entry.url,
+        "filename": entry.filename,
+        "path": entry.path.to_string_lossy(),
+        "source": "transfer",
+    });
+    if let Some(bytes) = bytes {
+        payload["bytes"] = bytes.into();
+    }
+    if let Some(message) = message {
+        payload["message"] = message.into();
+    }
+    cx.emit("download", payload);
+}
+
+fn download_key(download: &AnyObject) -> usize {
+    download as *const AnyObject as usize
+}

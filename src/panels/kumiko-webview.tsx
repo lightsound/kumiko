@@ -1,0 +1,243 @@
+// the custom native WKWebView component (`kumiko/webview`) and a thin
+// WebViewRef-compatible wrapper used by the browser viewport.
+import {
+  effect,
+  nativeComponent,
+  type DesktopProps,
+  type DesktopWebViewHostProps,
+  type NativeComponentRef,
+  type ViewProps,
+  type WebViewHostProps,
+  type WebViewNavigation,
+  type WebViewDownload,
+  type WebViewRef,
+} from "nsh";
+import process from "process";
+
+type KumikoWebViewNativeProps = {
+  src?: string;
+  html?: string;
+  baseUrl?: string;
+  injectedJavaScript?: string;
+  injectedJavaScriptBeforeContentLoaded?: string;
+  userAgent?: string;
+  javaScriptEnabled?: boolean;
+  allowsBackForwardNavigationGestures?: boolean;
+  pageZoom?: number;
+  downloadDirectory?: string;
+};
+
+export type KumikoWebViewOpenInNewTab = {
+  url: string;
+  modifiers: { command: boolean; shift: boolean; option: boolean; control: boolean };
+};
+
+export type KumikoWebViewPopup = { url: string };
+export type KumikoWebViewExternalNavigation = { url: string };
+export type KumikoWebViewDownload = WebViewDownload;
+
+type KumikoWebViewNativeEvents = {
+  load: WebViewNavigation;
+  loadStart: WebViewNavigation;
+  error: { message: string; code?: string };
+  message: { data: string };
+  navigationStateChange: WebViewNavigation;
+  evaluate: { id: number; data: string };
+  download: KumikoWebViewDownload;
+  openInNewTab: KumikoWebViewOpenInNewTab;
+  popup: KumikoWebViewPopup;
+  externalNavigation: KumikoWebViewExternalNavigation;
+};
+
+const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebViewNativeEvents>(
+  "kumiko/webview",
+  {
+    props: [
+      "src",
+      "html",
+      "baseUrl",
+      "injectedJavaScript",
+      "injectedJavaScriptBeforeContentLoaded",
+      "userAgent",
+      "javaScriptEnabled",
+      "allowsBackForwardNavigationGestures",
+      "pageZoom",
+      "downloadDirectory",
+    ],
+    events: [
+      "load",
+      "loadStart",
+      "error",
+      "message",
+      "navigationStateChange",
+      "evaluate",
+      "download",
+      "openInNewTab",
+      "popup",
+      "externalNavigation",
+    ],
+  },
+);
+
+export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" | "ios"> &
+  Pick<
+    WebViewHostProps,
+    | "src"
+    | "html"
+    | "baseUrl"
+    | "injectedJavaScript"
+    | "injectedJavaScriptBeforeContentLoaded"
+    | "userAgent"
+    | "javaScriptEnabled"
+    | "onLoadStart"
+    | "onLoad"
+    | "onError"
+    | "onMessage"
+    | "onNavigationStateChange"
+    | "onDownload"
+  > & {
+    ref?: WebViewRef | ((node: WebViewRef | null) => void);
+    allowsBackForwardNavigationGestures?: boolean;
+    pageZoom?: number;
+    onOpenInNewTab?: (e: KumikoWebViewOpenInNewTab) => void;
+    onPopup?: (e: KumikoWebViewPopup) => void;
+    onExternalNavigation?: (e: KumikoWebViewExternalNavigation) => void;
+    desktop?: DesktopProps & DesktopWebViewHostProps;
+  };
+
+type Evaluation = {
+  resolve: (value: { value: null | boolean | number | string | unknown[] | { [key: string]: unknown } }) => void;
+  reject: (error: Error) => void;
+  timer: any;
+};
+
+function evaluationError(code: string, message: string): Error {
+  const error = new Error(message) as Error & { code?: string };
+  error.code = code;
+  return error;
+}
+
+// the custom command channel bypasses the core webview's validation, so the
+// wrapper keeps the load() contract here
+function validateHeaders(headers: Record<string, string>) {
+  const token = /^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$/;
+  for (const [name, value] of Object.entries(headers)) {
+    if (!token.test(name)) throw new TypeError(`invalid HTTP header name: ${name}`);
+    if (/[\r\n]/.test(value)) throw new TypeError(`invalid HTTP header value for ${name}`);
+  }
+}
+
+// evaluation results are page-controlled JSON: keep the core's nesting bound
+function boundedJson(value: unknown, depth = 0): boolean {
+  if (depth > 64) return false;
+  if (Array.isArray(value)) return value.every((item) => boundedJson(item, depth + 1));
+  if (value && typeof value === "object") return Object.values(value).every((item) => boundedJson(item, depth + 1));
+  return true;
+}
+
+// one wrapper instance owns one native ref and its evaluation callbacks. the
+// public ref forwards the view methods and implements the webview commands in
+// terms of nativeComponent's command channel.
+export function KumikoWebView(props: KumikoWebViewProps) {
+  let native: NativeComponentRef | null = null;
+  let evaluationId = 1;
+  const evaluations = new Map<number, Evaluation>();
+  const userRef = (props as any).ref;
+
+  const command = (name: string, args?: unknown) => {
+    if (!native) return;
+    native.command(name, args);
+  };
+
+  const settleEvaluations = (error: (id: number) => Error) => {
+    const pending = [...evaluations.entries()];
+    evaluations.clear();
+    for (const [id, evaluation] of pending) {
+      clearTimeout(evaluation.timer);
+      evaluation.reject(error(id));
+    }
+  };
+
+  const api: WebViewRef = {
+    focus: () => native?.focus(),
+    blur: () => native?.blur(),
+    clearSelection: () => native?.clearSelection(),
+    selectAll: () => native?.selectAll(),
+    measure: () => (native ? native.measure() : Promise.resolve(null)),
+    reveal: (options) => native?.reveal(options),
+    animateLayout: (transition) => native?.animateLayout(transition),
+    reload: () => command("reload"),
+    goBack: () => command("goBack"),
+    goForward: () => command("goForward"),
+    stopLoading: () => command("stopLoading"),
+    injectJavaScript: (script) => command("injectJavaScript", { script }),
+    evaluate: (script, options) => {
+      if (!native) {
+        return Promise.reject(evaluationError("ERR_NSH_WEBVIEW_ABORTED", "the web view went away"));
+      }
+      const id = evaluationId++;
+      return new Promise((resolve, reject) => {
+        const timeout = options?.timeout ?? 30_000;
+        const timer = setTimeout(() => {
+          evaluations.delete(id);
+          command("cancelEvaluate", { id });
+          reject(evaluationError("ETIMEDOUT", "WebView evaluation timed out"));
+        }, timeout);
+        evaluations.set(id, { resolve, reject, timer });
+        try {
+          command("evaluate", { id, script });
+        } catch (error) {
+          evaluations.delete(id);
+          clearTimeout(timer);
+          reject(error instanceof Error ? error : evaluationError("ERR_NSH_WEBVIEW_SCRIPT", String(error)));
+        }
+      });
+    },
+    postMessage: (data) => command("postMessage", { data }),
+    sendInput: (input) => command("sendInput", input),
+    load: (options) => {
+      if (options.headers) validateHeaders(options.headers);
+      command("load", options);
+    },
+  };
+
+  const evaluationReply = (e: { id: number; data: string }) => {
+    const pending = evaluations.get(e.id);
+    if (!pending) return;
+    evaluations.delete(e.id);
+    clearTimeout(pending.timer);
+    try {
+      const reply = JSON.parse(e.data);
+      if (reply?.status === "ok" && "value" in reply && boundedJson(reply.value)) {
+        pending.resolve({ value: reply.value });
+      } else if (reply?.status === "error") {
+        pending.reject(evaluationError(reply.code || "ERR_NSH_WEBVIEW_SCRIPT", reply.message || "WebView evaluation failed"));
+      } else {
+        pending.reject(evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result"));
+      }
+    } catch {
+      pending.reject(evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result"));
+    }
+  };
+
+  effect(() => () => {
+    settleEvaluations(() => evaluationError("ERR_NSH_WEBVIEW_ABORTED", "the web view went away"));
+  });
+
+  const desktopGestures = (props as any).desktop?.allowsBackForwardNavigationGestures;
+  return (
+    <KumikoWebViewNative
+      {...(props as any)}
+      allowsBackForwardNavigationGestures={props.allowsBackForwardNavigationGestures ?? desktopGestures}
+      downloadDirectory={process.dataDir ?? undefined}
+      ref={(r: NativeComponentRef | null) => {
+        native = r;
+        if (!r) {
+          settleEvaluations(() => evaluationError("ERR_NSH_WEBVIEW_ABORTED", "the web view went away"));
+        }
+        if (typeof userRef === "function") userRef(r ? api : null);
+      }}
+      onEvaluate={evaluationReply}
+    />
+  );
+}
