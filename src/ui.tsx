@@ -1,13 +1,13 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { signal, View, Text } from "nsh";
 import { Command } from "nsh/base";
-import { tabs, createTab, activateTab, history, cycleSearchEngine } from "./store";
+import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId } from "./store";
 import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
-import { IconBtn } from "./panels/viewport";
+import { IconBtn, savePdfForTab } from "./panels/viewport";
 export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
@@ -42,6 +42,12 @@ function paletteItems() {
     keywords: ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)],
     group: "Actions",
   };
+  const pdfAction = {
+    id: "save-pdf",
+    label: "Save Page as PDF",
+    keywords: ["save", "pdf", "export", "page"],
+    group: "Actions",
+  };
   const tabItems = Object.values(tabs())
     .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     .map((t) => ({
@@ -61,7 +67,7 @@ function paletteItems() {
       keywords: [e.url],
       group: "History",
     }));
-  return [action, engineAction, ...tabItems, ...histItems];
+  return [action, engineAction, pdfAction, ...tabItems, ...histItems];
 }
 
 // a history pick prefers a live tab on the same url, else opens a new one in
@@ -72,6 +78,33 @@ function openHistoryEntry(entryId: string) {
   const existing = Object.values(tabs()).find((t) => t.url === e.url && !t.sleeping);
   if (existing) activateTab(existing.id);
   else createTab(e.url);
+}
+
+function openPaletteQuery() {
+  const q = commandQuery().trim();
+  createTab(q ? normalizeUrl(q) : "");
+}
+
+function saveFocusedPageAsPdf() {
+  const tabId = focusedActiveTabId();
+  if (tabId) savePdfForTab(tabId);
+}
+
+function selectPaletteItem(id: string) {
+  commandBarOpen.set(false);
+  const actions: Record<string, () => void> = {
+    open: openPaletteQuery,
+    "search-engine": cycleSearchEngine,
+    "save-pdf": saveFocusedPageAsPdf,
+  };
+  const action = actions[id];
+  if (action) {
+    action();
+  } else if (id.startsWith("tab:")) {
+    activateTab(id.slice(4));
+  } else if (id.startsWith("hist:")) {
+    openHistoryEntry(id.slice(5));
+  }
 }
 
 export function CommandPaletteOverlay() {
@@ -85,20 +118,7 @@ export function CommandPaletteOverlay() {
             items={paletteItems()}
             query={commandQuery()}
             onQueryChange={(e) => commandQuery.set(e.query)}
-            onSelect={(e) => {
-              const id = e.id;
-              commandBarOpen.set(false);
-              if (id === "open") {
-                const qq = commandQuery().trim();
-                createTab(qq ? normalizeUrl(qq) : "");
-              } else if (id === "search-engine") {
-                cycleSearchEngine();
-              } else if (id.startsWith("tab:")) {
-                activateTab(id.slice(4));
-              } else if (id.startsWith("hist:")) {
-                openHistoryEntry(id.slice(5));
-              }
-            }}
+            onSelect={(e) => selectPaletteItem(e.id)}
             onCancel={() => commandBarOpen.set(false)}
             placeholder="Search tabs or enter a URL"
             accessibilityLabel="Command bar"

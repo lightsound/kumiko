@@ -321,7 +321,7 @@ fn destination(
 
 /// `dir/<filename>`, or a numbered variant when it exists. The download id's
 /// directory is unique already; this is defense against a partial retry.
-fn unique_path(dir: &Path, filename: &str) -> PathBuf {
+pub(super) fn unique_path(dir: &Path, filename: &str) -> PathBuf {
     let first = dir.join(filename);
     if !first.exists() {
         return first;

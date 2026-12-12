@@ -6,7 +6,7 @@ import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
   bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
-  reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab,
+  reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
 import { nextPageZoom, type PageZoomCommand } from "./src/zoom";
@@ -68,16 +68,6 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
 // focused-tab helpers below
 function centerGroupsAndFocus() {
   return { groups: allGroupsInCenter(layout()), fg: focusedGroupId() };
-}
-
-// active browser tab id of the focused viewport group
-function focusedActiveTabId(): string | null {
-  const { groups, fg } = centerGroupsAndFocus();
-  const g = groups.find((x) => x.id === fg) ?? groups.find((x) => (x.panels ?? []).some((k: string) => tabIdOf(k)));
-  if (!g) return null;
-  const keys = (g.panels ?? []) as string[];
-  const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
-  return keys[idx] ? tabIdOf(keys[idx]) : null;
 }
 
 function closeActiveOrSleep() {

@@ -1,6 +1,6 @@
 // the browser viewport panel: webview + address bar + the in-page find engine.
 // the find engine lives here because its UI is part of the viewport chrome.
-import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewRef, type WebViewNavigation } from "nsh";
+import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavigation } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
@@ -10,7 +10,7 @@ import {
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
 } from "../store";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
-import { handleTabDownload, clearTabDownloads } from "../downloads";
+import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
@@ -24,7 +24,12 @@ import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 export const addrRefs = new Map<string, any>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
 // focused viewport's page through here
-export const webRefs = new Map<string, WebViewRef>();
+export const webRefs = new Map<string, KumikoWebViewRef>();
+
+// the single viewport-level funnel for every Save-as-PDF entry point
+export function savePdfForTab(tabId: string) {
+  webRefs.get(tabId)?.savePdf();
+}
 
 // a ref callback keeping a per-tab map entry in sync with a local variable:
 // registered on mount, dropped on unmount
@@ -477,6 +482,7 @@ function errorPageMessageAction(
 }
 
 function makePageNavHooks(
+  tabId: string,
   web: () => KumikoWebViewRef | null,
   retryErrorPage: (view: KumikoWebViewRef | null, nonce: unknown) => void,
   proceedInsecure: (view: KumikoWebViewRef | null, nonce: unknown) => void,
@@ -486,6 +492,7 @@ function makePageNavHooks(
     retryErrorPage: (nonce) => retryErrorPage(web(), nonce),
     proceedInsecure: (nonce) => proceedInsecure(web(), nonce),
     downloadFile: (url) => web()?.startDownload(url),
+    savePdf: () => savePdfForTab(tabId),
     hover,
   };
 }
@@ -549,7 +556,7 @@ export function ViewportPanel(props: { tabId: string }) {
     setTabLoadError(tabId, error);
   };
 
-  const pageNavHooks = makePageNavHooks(() => web, retryErrorPage, proceedInsecure, (url) => hoverUrl.set(url));
+  const pageNavHooks = makePageNavHooks(tabId, () => web, retryErrorPage, proceedInsecure, (url) => hoverUrl.set(url));
 
   const onPageMessage = (e: { data: string }) => {
     handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, pageNavHooks);
@@ -787,6 +794,8 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
           onError={onWebError}
           onDownload={(e) => handleTabDownload(tabId, e)}
+          onPdfSaved={handlePdfSaved}
+          onPdfSaveFailed={handlePdfSaveFailed}
           onProgress={(e) => loadProgress.set(e.progress)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}

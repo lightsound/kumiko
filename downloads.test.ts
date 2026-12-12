@@ -1,6 +1,14 @@
 import { test, expect } from "nsh/test";
 import type { WebViewDownload } from "nsh";
-import { handleTabDownload, clearTabDownloads, downloadingTabs } from "./src/downloads";
+import {
+  handleTabDownload,
+  clearTabDownloads,
+  downloadingTabs,
+  handlePdfSaved,
+  handlePdfSaveFailed,
+  pdfSavedNotification,
+  pdfSaveFailedNotification,
+} from "./src/downloads";
 
 const dl = (id: string, state: WebViewDownload["state"], extra: Partial<WebViewDownload> = {}): WebViewDownload => ({
   state, id, url: "https://example.com/f.bin", filename: "f.bin", path: "/x/f.bin",
@@ -36,5 +44,20 @@ test("clearTabDownloads drops a gone panel's downloads", () => {
 test("a terminal event without a started changes nothing", () => {
   downloadingTabs.set(new Set());
   handleTabDownload("t9", dl("d9", "finished"));
+  expect(downloadingTabs().size).toBe(0);
+});
+
+test("PDF save notifications are terminal events, not in-flight downloads", () => {
+  downloadingTabs.set(new Set());
+  expect(pdfSavedNotification({ id: "p1", filename: "Example.pdf", bytes: 2048 })).toEqual({
+    title: "PDF saved",
+    body: "Example.pdf (2.0 KB)",
+  });
+  expect(pdfSaveFailedNotification({ id: "p2", filename: "Example.pdf", message: "no data" })).toEqual({
+    title: "PDF save failed",
+    body: "Example.pdf — no data",
+  });
+  handlePdfSaved({ id: "p1", filename: "Example.pdf", bytes: 2048 });
+  handlePdfSaveFailed({ id: "p2", filename: "Example.pdf", message: "no data" });
   expect(downloadingTabs().size).toBe(0);
 });

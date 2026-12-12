@@ -47,6 +47,21 @@ export type KumikoWebViewPopupWindow = {
 };
 export type KumikoWebViewExternalNavigation = { url: string; origin?: string };
 export type KumikoWebViewDownload = WebViewDownload;
+export type KumikoWebViewPdfSaved = {
+  id: string;
+  url: string;
+  title: string;
+  filename: string;
+  path: string;
+  bytes: number;
+};
+export type KumikoWebViewPdfSaveFailed = {
+  id: string;
+  url: string;
+  title: string;
+  filename: string;
+  message: string;
+};
 export type KumikoWebViewProgress = { progress: number };
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
@@ -57,6 +72,8 @@ export type KumikoWebViewRef = WebViewRef & {
   closePopup: (id: number) => void;
   // Starts a WebKit download for an explicit http(s) context-menu URL.
   startDownload: (url: string) => void;
+  // Saves the currently displayed page as a PDF in the downloads directory.
+  savePdf: () => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -79,6 +96,8 @@ type KumikoWebViewNativeEvents = {
   progress: KumikoWebViewProgress;
   evaluate: { id: number; data: string };
   download: KumikoWebViewDownload;
+  pdfSaved: KumikoWebViewPdfSaved;
+  pdfSaveFailed: KumikoWebViewPdfSaveFailed;
   openInNewTab: KumikoWebViewOpenInNewTab;
   popup: KumikoWebViewPopup;
   popupWindow: KumikoWebViewPopupWindow;
@@ -109,6 +128,8 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "progress",
       "evaluate",
       "download",
+      "pdfSaved",
+      "pdfSaveFailed",
       "openInNewTab",
       "popup",
       "popupWindow",
@@ -142,6 +163,8 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onPopupWindow?: (e: KumikoWebViewPopupWindow) => void;
     onExternalNavigation?: (e: KumikoWebViewExternalNavigation) => void;
     onProgress?: (e: KumikoWebViewProgress) => void;
+    onPdfSaved?: (e: KumikoWebViewPdfSaved) => void;
+    onPdfSaveFailed?: (e: KumikoWebViewPdfSaveFailed) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -213,6 +236,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     allowInsecure: (target) => command("allowInsecure", target),
     closePopup: (id) => command("closePopup", { id }),
     startDownload: (url) => command("startDownload", { url }),
+    savePdf: () => command("savePdf"),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

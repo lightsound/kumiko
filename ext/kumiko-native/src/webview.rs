@@ -14,6 +14,7 @@ mod dialogs;
 mod downloads;
 mod geolocation;
 mod input;
+mod pdf;
 mod popup;
 mod prewarm;
 
@@ -1449,6 +1450,7 @@ impl WebState {
                 }
             }
             "startDownload" => start_download(&web, &self.downloads, args),
+            "savePdf" => pdf::save_pdf(&web, &self.cx, self.props.download_directory.as_deref()),
             "injectJavaScript" => {
                 if let Some(script) = args.get("script").and_then(|script| script.as_str()) {
                     evaluate_javascript(&web, script);

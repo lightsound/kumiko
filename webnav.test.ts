@@ -298,6 +298,27 @@ test("webMenuItems adds download actions only for web file URLs", () => {
   expect(blocked).toEqual([]);
 });
 
+test("webMenuItems puts Save Page as PDF in the general section", () => {
+  let saves = 0;
+  const actions = { savePdf: () => { saves += 1; } };
+  const pageOnly = webMenuItems("s1", null, "", null, actions);
+  expect(pageOnly.map((i: any) => i.label ?? "separator")).toEqual(["Save Page as PDF"]);
+  (pageOnly[0] as any).onSelect();
+  expect(saves).toBe(1);
+
+  const link = webMenuItems("s1", "https://a.example/x", "", null, actions);
+  expect(link.map((i: any) => i.label ?? "separator")).toEqual([
+    "Open Link in New Tab",
+    "Open Link in Background Tab",
+    "Copy Link",
+    "Copy Link as Markdown",
+    "separator",
+    "Save Page as PDF",
+  ]);
+  (link.find((i: any) => i.label === "Save Page as PDF") as any).onSelect();
+  expect(saves).toBe(2);
+});
+
 // the bridge against a stubbed window: listeners are captured, postMessage
 // payloads collected, clicks dispatched by hand
 function installBridge() {
@@ -404,7 +425,7 @@ test("nav bridge middle clicks route external schemes and refuse dangerous ones"
   expect(b.posted).toEqual([]);
 });
 
-test("nav bridge script reports context menus only over links and images", () => {
+test("nav bridge script reports page context menus but preserves editing menus", () => {
   const b = installBridge();
   const both = fakeEvent(fakeTarget(
     fakeAnchor("https://a.example/x"),
@@ -418,12 +439,35 @@ test("nav bridge script reports context menus only over links and images", () =>
     image: { url: "https://img.example/i.png" },
   }]);
 
-  // plain text keeps the platform menu
+  // an ordinary page surface gets kumiko's menu for page-level actions
   b.posted.length = 0;
   const plain = fakeEvent(fakeTarget(null, null));
   b.fire("contextmenu", plain);
-  expect(plain.defaultPrevented).toBe(false);
+  expect(plain.defaultPrevented).toBe(true);
+  expect(b.posted).toEqual([{ type: "kumiko:context-menu" }]);
+
+  // editable text keeps the platform menu
+  b.posted.length = 0;
+  const editableTarget = {
+    closest(selector: string) {
+      return selector === "input,textarea,[contenteditable]" ? { tagName: "INPUT" } : null;
+    },
+  };
+  const editable = fakeEvent(editableTarget);
+  b.fire("contextmenu", editable);
+  expect(editable.defaultPrevented).toBe(false);
   expect(b.posted).toEqual([]);
+
+  // selected text keeps the platform menu
+  (b.win as any).getSelection = () => ({
+    isCollapsed: false,
+    toString: () => "selected text",
+  });
+  const selected = fakeEvent(fakeTarget(null, null));
+  b.fire("contextmenu", selected);
+  expect(selected.defaultPrevented).toBe(false);
+  expect(b.posted).toEqual([]);
+  delete (b.win as any).getSelection;
 
   // a page that already handled the menu keeps it
   b.posted.length = 0;

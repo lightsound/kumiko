@@ -1,5 +1,5 @@
 // web content navigation bridge: the before-content script captures middle
-// clicks and link/image context menus inside pages and reports them over the
+// clicks and page context menus inside pages and reports them over the
 // same window.nsh.postMessage channel as the scroll,
 // title and favicon reports. its message types are "kumiko:*" namespaced so
 // they never collide with the bare names those reports use.
@@ -33,13 +33,18 @@ export function installNavBridge(win: any): void {
       var h = a.href;
       return typeof h === "string" ? h : (h && h.baseVal) || "";
     };
-    var anchorOf = function(t: any) {
+    var closestOf = function(t: any, selector: string) {
       if (!t || !t.closest) return null;
-      try { return t.closest("a[href],area[href]"); } catch (e) { return null; }
+      try { return t.closest(selector); } catch (e) { return null; }
     };
-    var imageOf = function(t: any) {
-      if (!t || !t.closest) return null;
-      try { return t.closest("img"); } catch (e) { return null; }
+    var anchorOf = function(t: any) { return closestOf(t, "a[href],area[href]"); };
+    var imageOf = function(t: any) { return closestOf(t, "img"); };
+    var editableOf = function(t: any) { return closestOf(t, "input,textarea,[contenteditable]"); };
+    var selectionHasText = function() {
+      try {
+        var selection = win.getSelection && win.getSelection();
+        return !!(selection && !selection.isCollapsed && String(selection).length);
+      } catch (e) { return false; }
     };
     var postOpen = function(url: string, background: boolean) {
       if (isWeb(url)) post({ type: "kumiko:open-tab", url: url, background: !!background });
@@ -92,8 +97,9 @@ export function installNavBridge(win: any): void {
         var u = img.currentSrc || img.src || "";
         if (isWeb(u) || isExternal(u)) imgUrl = u;
       }
-      // text, inputs and plain imagery keep the platform's own menu
-      if (!linkOk && !imgUrl) return;
+      // text editing and selected text keep the platform's own menu; other
+      // page surfaces get kumiko's menu so page-level actions are available
+      if (editableOf(t) || selectionHasText()) return;
       e.preventDefault();
       var m: any = { type: "kumiko:context-menu" };
       if (linkOk) {
@@ -324,6 +330,7 @@ export function markdownLink(text: string, url: string): string {
 
 export type WebMenuActions = {
   downloadFile?: (url: string) => void;
+  savePdf?: () => void;
 };
 
 function linkMenuItems(sourceTabId: string, url: string, text: string, actions: WebMenuActions): MenuItem[] {
@@ -355,8 +362,19 @@ function imageMenuItems(sourceTabId: string, image: string, actions: WebMenuActi
   return items;
 }
 
+function pageMenuItems(actions: WebMenuActions): MenuItem[] {
+  const savePdf = actions.savePdf;
+  return savePdf ? [{ label: "Save Page as PDF", onSelect: savePdf }] : [];
+}
+
+function appendMenuSection(items: MenuItem[], section: MenuItem[]) {
+  if (!section.length) return;
+  if (items.length) items.push({ type: "separator" });
+  items.push(...section);
+}
+
 // the context menu's items for what the page reported; empty when neither a
-// usable link nor a usable image came through
+// usable target nor a page-level action came through
 export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkText: string, imageUrl: string | null, actions: WebMenuActions = {}): MenuItem[] {
   const items: MenuItem[] = [];
   const link = linkUrl ? sanitizeNavUrl(linkUrl) : null;
@@ -364,10 +382,9 @@ export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkTe
   if (link) items.push(...linkMenuItems(sourceTabId, link, linkText, actions));
   // only web images get the section: an external-scheme picture URL is not
   // something a tab or the OS opens meaningfully
-  if (image && classifyNavUrl(image) === "tab") {
-    if (items.length) items.push({ type: "separator" });
-    items.push(...imageMenuItems(sourceTabId, image, actions));
-  }
+  const imageSection = image && classifyNavUrl(image) === "tab" ? imageMenuItems(sourceTabId, image, actions) : [];
+  appendMenuSection(items, imageSection);
+  appendMenuSection(items, pageMenuItems(actions));
   return items;
 }
 
@@ -383,6 +400,8 @@ export type WebNavHooks = {
   proceedInsecure?: (nonce: unknown) => void;
   // starts a download through the owning viewport's live webview
   downloadFile?: (url: string) => void;
+  // saves the owning viewport's current page as a PDF
+  savePdf?: () => void;
   // session-only status text of the owning viewport; null clears it
   hover?: (url: string | null) => void;
   // test/harness seam for the shared external-open funnel; production
@@ -430,7 +449,7 @@ function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks
     typeof m?.link?.url === "string" ? m.link.url : null,
     typeof m?.link?.text === "string" ? m.link.text : "",
     typeof m?.image?.url === "string" ? m.image.url : null,
-    { downloadFile: hooks.downloadFile },
+    { downloadFile: hooks.downloadFile, savePdf: hooks.savePdf },
   );
   // no position: the menu opens at the pointer, where the right click was
   if (items.length) void Menu.popup(items);

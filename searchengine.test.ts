@@ -44,6 +44,7 @@ test("the palette shows the persisted engine and cycling saves the next one", as
   await app.keyboard.press("mod+t");
   await app.wait(500);
   expect(app.shows("text:Search Engine: DuckDuckGo")).toBe(true);
+  expect(app.shows("text:Save Page as PDF")).toBe(true);
   await app.press("Search Engine: DuckDuckGo");
   await app.wait(900);
   expect(JSON.parse(app.storage()[SAVE_KEY] ?? "{}").searchEngine).toBe("bing");

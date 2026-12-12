@@ -115,6 +115,20 @@ export function targetGroupId(): number | null {
   return null; // caller creates a fresh group
 }
 
+// active browser tab id of the focused viewport group, shared by keyboard
+// commands and command-palette actions
+export function focusedActiveTabId(): string | null {
+  const l = layout();
+  if (!l) return null;
+  const groups = allGroupsInCenter(l);
+  const fg = focusedGroupId();
+  const g = groups.find((x) => x.id === fg) ?? groups.find((x) => (x.panels ?? []).some((k: string) => tabIdOf(k)));
+  if (!g) return null;
+  const keys = (g.panels ?? []) as string[];
+  const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
+  return keys[idx] ? tabIdOf(keys[idx]) : null;
+}
+
 function openTabInGroup(tabId: string, groupId: number | null) {
   const l = layout();
   if (!l) return;

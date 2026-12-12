@@ -5,6 +5,18 @@
 import { signal, Notifications } from "nsh";
 import type { WebViewDownload } from "nsh";
 
+export type PdfSavedEvent = {
+  id: string;
+  filename: string;
+  bytes?: number;
+};
+
+export type PdfSaveFailedEvent = {
+  id: string;
+  filename: string;
+  message?: string;
+};
+
 // download id -> owning tab id, for downloads still running
 const running = new Map<string, string>();
 export const downloadingTabs = signal<ReadonlySet<string>>(new Set());
@@ -51,11 +63,40 @@ function formatSize(bytes?: number): string {
   return ` (${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]})`;
 }
 
-async function notify(id: string, title: string, body: string) {
+async function notify(notificationId: string, title: string, body: string) {
   try {
     await ensurePermission();
-    await Notifications.show({ id: `download:${id}`, title, body, silent: true });
+    await Notifications.show({ id: notificationId, title, body, silent: true });
   } catch {}
+}
+
+export function pdfSavedNotification(e: PdfSavedEvent) {
+  return {
+    title: "PDF saved",
+    body: `${e.filename || "page.pdf"}${formatSize(e.bytes)}`,
+  };
+}
+
+export function pdfSaveFailedNotification(e: PdfSaveFailedEvent) {
+  const why = e.message ? ` — ${e.message}` : "";
+  return {
+    title: "PDF save failed",
+    body: `${e.filename || "page.pdf"}${why}`,
+  };
+}
+
+function notifyPdf(id: string, text: { title: string; body: string }) {
+  void notify(`pdf:${id}`, text.title, text.body);
+}
+
+// PDF capture is atomic rather than an in-progress download: report its terminal
+// event without ever putting the tab in downloadingTabs.
+export function handlePdfSaved(e: PdfSavedEvent) {
+  notifyPdf(e.id, pdfSavedNotification(e));
+}
+
+export function handlePdfSaveFailed(e: PdfSaveFailedEvent) {
+  notifyPdf(e.id, pdfSaveFailedNotification(e));
 }
 
 // one onDownload event from a tab's webview: keeps the running set exact and
@@ -70,9 +111,9 @@ export function handleTabDownload(tabId: string, e: WebViewDownload) {
   }
   if (running.delete(e.id)) syncDownloading();
   if (e.state === "finished") {
-    void notify(e.id, "Download complete", `${e.filename || "file"}${formatSize(e.bytes)}`);
+    void notify(`download:${e.id}`, "Download complete", `${e.filename || "file"}${formatSize(e.bytes)}`);
   } else if (e.state === "failed") {
     const why = e.message ? ` — ${e.message}` : "";
-    void notify(e.id, "Download failed", `${e.filename || "file"}${why}`);
+    void notify(`download:${e.id}`, "Download failed", `${e.filename || "file"}${why}`);
   }
 }

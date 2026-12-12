@@ -6,6 +6,7 @@
 - `nsh build` — bundle the app.
 - `nsh test` — run the headless NSH test suite.
 - `nsh test --target macos ...` — run against a real macOS window. Use this for window chrome such as the traffic-light controls; the headless runner does not render them.
+- `./kumiko-webview.tls-test.sh` — run the real macOS webview harness with its throwaway self-signed TLS server and file fixture; running the harness without it fails at the TLS probe.
 - `bunx fallow audit --base HEAD --brief` — audit the working diff. NSH entries are declared manually in `.fallowrc.jsonc`; new standalone test files need a `supportEntry` there.
 
 ## Feature status

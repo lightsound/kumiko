@@ -3,7 +3,9 @@
 // result line for the test runner.
 import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { Input } from "nsh/base";
+import fs from "fs/promises";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
@@ -27,6 +29,9 @@ const details = signal("");
 const html = signal(inputHtml());
 const errorHtmlOverride = signal<string | undefined>(undefined);
 const zoom = signal(1);
+const pdfProbePath = signal("");
+const pdfVerification = signal("");
+const pdfStage = signal("");
 
 let web: KumikoWebViewRef | null = null;
 let started = false;
@@ -37,6 +42,8 @@ const popupWindows: KumikoWebViewPopupWindow[] = [];
 const bridgeMessages: string[] = [];
 const newTabs: KumikoWebViewOpenInNewTab[] = [];
 const downloads: KumikoWebViewDownload[] = [];
+const pdfSavedEvents: KumikoWebViewPdfSaved[] = [];
+const pdfFailedEvents: KumikoWebViewPdfSaveFailed[] = [];
 const externalNavigations: KumikoWebViewExternalNavigation[] = [];
 const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
@@ -165,7 +172,7 @@ function targetHtml(): string {
 }
 
 function downloadHtml(): string {
-  return `<!doctype html><html><head><style>html,body{margin:0}#download{position:absolute;left:20px;top:20px;display:block;width:160px;height:40px}</style></head>
+  return `<!doctype html><html><head><title>PDF Save Probe</title><style>html,body{margin:0}#download{position:absolute;left:20px;top:20px;display:block;width:160px;height:40px}</style></head>
     <body><a id="download" target="_blank" download="kumiko-download-test.txt">download</a><script>
       window.downloadProbe = { clicks: 0, href: '' };
       const blob = new Blob(['kumiko download payload\\n'], { type: 'application/octet-stream' });
@@ -327,7 +334,27 @@ function handleLoadStart(event: WebViewNavigation) {
 // and hand kumiko:* messages to the production webnav handler.
 function handleBridgeMessage(data: string) {
   const m = parsePageMessage(data);
-  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage, proceedInsecure, externalOpen: harnessExternalOpenDeps });
+  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage, proceedInsecure, savePdf: () => web?.savePdf(), externalOpen: harnessExternalOpenDeps });
+}
+
+// The test driver pastes the saved file's URL into the harness's probe input
+// after the app reports its path. NSH's documented paste grant then makes
+// exactly that file readable here, verifying the real bytes on disk.
+async function verifyPastedPdf(uri: string) {
+  try {
+    if (!uri.startsWith("file://")) throw new Error(`paste uri was not a file URL: ${uri}`);
+    const path = decodeURIComponent(new URL(uri).pathname);
+    if (path !== pdfProbePath()) throw new Error(`paste path mismatch: ${path}`);
+    const data = await fs.readFile(path);
+    const magic = Array.from(data.slice(0, 5), (byte) => String.fromCharCode(byte)).join("");
+    if (magic !== "%PDF-") throw new Error(`PDF magic was ${JSON.stringify(magic)}`);
+    if (data.length === 0) throw new Error("PDF file is empty");
+    const expected = pdfSavedEvents[0]?.bytes;
+    if (expected !== data.length) throw new Error(`PDF byte count event ${expected}, disk ${data.length}`);
+    pdfVerification.set(`ok:${data.length}`);
+  } catch (error) {
+    pdfVerification.set(`error:${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 async function until(condition: () => boolean, label: string, timeout = 6000): Promise<void> {
@@ -634,6 +661,34 @@ async function targetBlankAndBridgeProbes() {
 
 }
 
+// Wait for the test driver to invoke the real page context menu and choose
+// the production item, then independently verify the reported file by reading
+// it through the paste grant driven by the test runner.
+async function pdfSaveProbe() {
+  pdfSavedEvents.length = 0;
+  pdfFailedEvents.length = 0;
+  pdfVerification.set("");
+  pdfStage.set("menu-ready");
+  await until(() => pdfSavedEvents.length + pdfFailedEvents.length > 0, "PDF save terminal event", 10000);
+  if (pdfFailedEvents.length) throw new Error(`PDF save failed: ${pdfFailedEvents[0].message}`);
+  assert(pdfSavedEvents.length === 1, `PDF save events ${JSON.stringify(pdfSavedEvents)}`);
+  const savedPdf = pdfSavedEvents[0];
+  assert(savedPdf.title === "PDF Save Probe", `PDF title ${savedPdf.title}`);
+  assert(savedPdf.filename === "PDF Save Probe.pdf", `PDF filename ${savedPdf.filename}`);
+  assert(/\/downloads\/[0-9a-f-]{36}\/PDF Save Probe\.pdf$/.test(savedPdf.path), `unexpected PDF path ${savedPdf.path}`);
+  assert(typeof savedPdf.bytes === "number" && savedPdf.bytes > 0, `PDF byte count ${savedPdf.bytes}`);
+  pdfProbePath.set(savedPdf.path);
+  pdfVerification.set("waiting");
+  try {
+    await until(() => pdfVerification().startsWith("ok:"), "pasted PDF file verification", 15000);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}; paste verification state ${pdfVerification()}`);
+  }
+  await sleep(150);
+  assert(pdfSavedEvents.length === 1 && pdfFailedEvents.length === 0, `PDF events were not exactly one success: ${JSON.stringify({ saved: pdfSavedEvents, failed: pdfFailedEvents })}`);
+  note(`pdf context menu ${savedPdf.bytes} bytes magic verified`);
+}
+
 async function run() {
   try {
     seedIntegrationStore();
@@ -798,6 +853,8 @@ async function run() {
     assert(typeof finishedDownload.bytes === "number" && finishedDownload.bytes === 24, `download byte count ${finishedDownload.bytes}`);
     assert(finishedDownload.path.includes("/downloads/") && finishedDownload.path.endsWith("/kumiko-download-test.txt"), `unexpected download path ${finishedDownload.path}`);
     note(`download ${finishedDownload.bytes} bytes`);
+
+    await pdfSaveProbe();
 
     html.set(dialogHtml());
     await expectLoad(5);
@@ -995,7 +1052,22 @@ async function run() {
 function Harness() {
   return (
     <View style={{ flex: 1, backgroundColor: "#ffffff" }}>
-      <View style={{ height: 54, padding: 6 }}>
+      <View style={{ height: 68, padding: 6 }}>
+        <View style={{ height: 14, flexDirection: "row", alignItems: "center" }}>
+          <Input
+            testID="pdf-file-probe"
+            defaultValue=""
+            pasteBehavior="report"
+            style={{ width: 30, height: 10, fontSize: 1 }}
+            onPaste={(event) => {
+              const uri = event.uris[0];
+              if (uri) void verifyPastedPdf(uri);
+              else pdfVerification.set("error:no file uri in paste");
+            }}
+          />
+          <Text testID="pdf-stage" style={{ fontSize: 1 }}>{pdfStage() ? `PDFSTAGE ${pdfStage()}` : ""}</Text>
+          <Text testID="pdf-path" style={{ fontSize: 1 }}>{pdfProbePath() ? `PDFPATH ${pdfProbePath()}` : ""}</Text>
+        </View>
         <Text testID="status">{status()}</Text>
         <Text testID="details" style={{ fontSize: 10 }}>{details()}</Text>
       </View>
@@ -1043,6 +1115,8 @@ function Harness() {
           handleBridgeMessage(event.data);
         }}
         onDownload={(event) => downloads.push({ ...event })}
+        onPdfSaved={(event) => pdfSavedEvents.push({ ...event })}
+        onPdfSaveFailed={(event) => pdfFailedEvents.push({ ...event })}
       />
     </View>
   );
