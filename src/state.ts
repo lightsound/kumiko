@@ -32,7 +32,19 @@ export interface Space {
   arrangement: string[][] | null;
 }
 
+// session-only main-frame load failure replacing a tab's content with the
+// generated error page; deliberately outside TabEntity so persistence never
+// resurrects it as normal page state
+export interface TabLoadError {
+  url: string;
+  message: string;
+  domain: string;
+  nsError: number;
+  provisional: boolean;
+}
+
 export const tabs = signal<Record<string, TabEntity>>({});
+export const tabLoadErrors = signal<Record<string, TabLoadError>>({});
 export const spaces = signal<Space[]>([]);
 export const activeSpaceId = signal<string>("");
 export const layout = signal<DockAreaLayout | null>(null);

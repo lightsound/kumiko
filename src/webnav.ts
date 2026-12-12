@@ -188,10 +188,17 @@ export function parsePageMessage(data: string): any | null {
   try { return JSON.parse(data); } catch { return null; }
 }
 
+export type WebNavHooks = {
+  // implemented by the viewport because only it owns the live WebViewRef
+  retryErrorPage?: () => void;
+};
+
 // one "kumiko:*" message from a viewport's webview. returns nothing; bad or
 // unknown payloads are dropped silently
-export function handleWebNavMessage(sourceTabId: string, m: any) {
-  if (m?.type === "kumiko:open-tab" || m?.type === "kumiko:open-external") {
+export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
+  if (m?.type === "kumiko:retry-error-page") {
+    hooks.retryErrorPage?.();
+  } else if (m?.type === "kumiko:open-tab" || m?.type === "kumiko:open-external") {
     openNavUrl(m.url, sourceTabId, { background: m.background === true });
   } else if (m?.type === "kumiko:context-menu") {
     const items = webMenuItems(

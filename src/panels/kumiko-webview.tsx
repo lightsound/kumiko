@@ -36,10 +36,21 @@ export type KumikoWebViewPopup = { url: string };
 export type KumikoWebViewExternalNavigation = { url: string };
 export type KumikoWebViewDownload = WebViewDownload;
 
+// Navigation failures carry the NSError identity and failing URL. Component
+// availability/process failures keep only the legacy message + code shape.
+export type KumikoWebViewError = {
+  message: string;
+  code?: string;
+  domain?: string;
+  nsError?: number;
+  url?: string;
+  provisional?: boolean;
+};
+
 type KumikoWebViewNativeEvents = {
   load: WebViewNavigation;
   loadStart: WebViewNavigation;
-  error: { message: string; code?: string };
+  error: KumikoWebViewError;
   message: { data: string };
   navigationStateChange: WebViewNavigation;
   evaluate: { id: number; data: string };
@@ -91,12 +102,12 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     | "javaScriptEnabled"
     | "onLoadStart"
     | "onLoad"
-    | "onError"
     | "onMessage"
     | "onNavigationStateChange"
     | "onDownload"
   > & {
     ref?: WebViewRef | ((node: WebViewRef | null) => void);
+    onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
     pageZoom?: number;
     onOpenInNewTab?: (e: KumikoWebViewOpenInNewTab) => void;

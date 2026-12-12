@@ -109,6 +109,16 @@ test("handleWebNavMessage opens reported urls as tabs", () => {
   expect(Object.values(tabs()).filter((t) => t.url.startsWith("javascript:") || t.url.startsWith("mailto:")).length).toBe(0);
 });
 
+test("handleWebNavMessage dispatches error-page retry to its viewport hook", () => {
+  seed();
+  let retries = 0;
+  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" }, { retryErrorPage: () => retries += 1 });
+  expect(retries).toBe(1);
+  expect(Object.keys(tabs()).length).toBe(3);
+  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" });
+  expect(retries).toBe(1);
+});
+
 test("webMenuItems builds link and image sections", () => {
   const both = webMenuItems("s1", "https://a.example/x", "Example", "https://img.example/i.png");
   expect(both.map((i: any) => i.label ?? "separator")).toEqual([

@@ -3,7 +3,7 @@
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
 import {
-  TabEntity, Space, TabKind, tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
+  TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
   panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS,
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
@@ -18,20 +18,35 @@ import type { DockAreaLayout } from "nsh/base";
 export { centerOf, findGroupOfPanel, allGroupsInCenter, isBrowserPanel };
 export type { Tree };
 export {
-  tabs, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
+  tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
   newNodeId, panelsOptions, scheduleSave, bootstrap, closedStack, touchTabMru, history,
 };
-export type { TabEntity, Space, TabKind };
+export type { TabEntity, Space, TabKind, TabLoadError };
 
 // ---------- tab operations ----------
 // NOTE: layout mutations happen through the layout signal; App passes it to DockArea.
 
+export function setTabLoadError(id: string, error: TabLoadError) {
+  if (!tabs()[id]) return;
+  tabLoadErrors.set({ ...tabLoadErrors(), [id]: error });
+}
+
+export function clearTabLoadError(id: string) {
+  if (!(id in tabLoadErrors())) return;
+  const next = { ...tabLoadErrors() };
+  delete next[id];
+  tabLoadErrors.set(next);
+}
+
 export function updateTab(id: string, patch: Partial<TabEntity>) {
   const t = tabs()[id];
   if (!t) return;
+  const nextUrl = typeof patch.url === "string" ? patch.url : null;
+  const urlChanged = nextUrl !== null && nextUrl !== t.url;
   tabs.set({ ...tabs(), [id]: { ...t, ...patch } });
-  if (typeof patch.url === "string" && patch.url !== t.url) {
-    recordVisit(id, patch.url, patch.title ?? t.title, t.spaceId);
+  if (urlChanged) {
+    clearTabLoadError(id);
+    recordVisit(id, nextUrl, patch.title ?? t.title, t.spaceId);
   } else if (typeof patch.title === "string") {
     updateVisitTitle(id, t.url, patch.title);
   }
@@ -154,6 +169,7 @@ export function finalizeClosedTab(id: string) {
   if (!t || t.kind !== "normal") return;
   forgetTabMru(id);
   clearTabMedia(id);
+  clearTabLoadError(id);
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);

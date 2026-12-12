@@ -4,7 +4,8 @@ import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewRef, 
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
-  tabs, updateTab, activateTab, closeTab, createTab, panelKey,
+  tabs, tabLoadErrors, updateTab, activateTab, closeTab, createTab, panelKey,
+  setTabLoadError, clearTabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
 } from "../store";
@@ -14,6 +15,7 @@ import { claimRecovery, resetRecovery } from "../recovery";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "../webnav";
 import { pageZoomOf } from "../zoom";
 import { KumikoWebView } from "./kumiko-webview";
+import { errorPageDecision, errorPageHtml } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
@@ -353,11 +355,12 @@ function handlePageMessage(
   web: () => { injectJavaScript(script: string): void } | null,
   findCount: { set(v: number): void },
   findPos: { set(v: number): void },
+  retryErrorPage: () => void,
 ) {
   const m = parsePageMessage(data);
   if (!m || typeof m.type !== "string") return;
   if (m.type.startsWith("kumiko:")) {
-    handleWebNavMessage(tabId, m);
+    handleWebNavMessage(tabId, m, { retryErrorPage });
     return;
   }
   if (m.type === "media") {
@@ -385,6 +388,46 @@ export function ViewportPanel(props: { tabId: string }) {
 
 
   const tab = () => tabs()[tabId];
+  const loadError = () => tabLoadErrors()[tabId];
+  // loadHTMLString itself produces one loadStart. That start belongs to the
+  // generated error page, not to recovery from the error, so consume it once.
+  // Initialize from an existing error too: moving or sleeping this panel can
+  // remount the webview while its session-only error state survives.
+  let errorPageLoadPending = !!loadError();
+
+  const retryErrorPage = (view: WebViewRef | null) => {
+    const error = loadError();
+    if (!error) return; // only the generated error page may command this retry
+    const url = error.url || tab()?.url || "";
+    if (!view || !url) return;
+    // An explicit load is required: the failed navigation may never have
+    // committed, and the component's src prop is only the tab's initial URL.
+    // Clearing the html-backed error state waits for this load's loadStart.
+    try {
+      view.load({ src: url });
+      // Once retry is commanded, the next start is the retry's. This also keeps
+      // a repeated identical error page (which needs no html reload) from
+      // leaving the generated-page suppression flag stuck on.
+      errorPageLoadPending = false;
+    } catch {}
+  };
+
+  const assignWebRef = (r: WebViewRef | null) => {
+    // While an error page is shown, reload means retry the original URL: a
+    // native reload would otherwise reload the generated HTML document itself.
+    const view = r ? {
+      ...r,
+      reload: () => (loadError() ? retryErrorPage(r) : r.reload()),
+    } as WebViewRef : null;
+    web = view as WebViewRef;
+    if (view) webRefs.set(tabId, view);
+    else webRefs.delete(tabId);
+  };
+
+  const errorHtml = () => {
+    const error = loadError();
+    return error ? errorPageHtml(error) : undefined;
+  };
 
   const submit = (text: string) => {
     const url = normalizeUrl(text);
@@ -587,13 +630,21 @@ export function ViewportPanel(props: { tabId: string }) {
       {/* web content */}
       <View class="flex-1">
         <KumikoWebView
-          ref={keyedRef(webRefs, tabId, (r) => { web = r; })}
+          ref={assignWebRef}
           src={t0?.url || "about:blank"}
+          html={errorHtml()}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
           injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
+          onLoadStart={() => {
+            if (errorPageLoadPending) {
+              errorPageLoadPending = false;
+              return;
+            }
+            clearTabLoadError(tabId);
+          }}
           onNavigationStateChange={(n) => {
             nav.set(n);
             if (!n.loading) editing.set(null);
@@ -612,19 +663,32 @@ export function ViewportPanel(props: { tabId: string }) {
           onError={(e) => {
             // a dead web content process leaves the webview blank: reload it,
             // rate-limited per tab so a crash-looping page cannot spin
-            if (e?.code !== "ERR_NSH_WEBVIEW_TERMINATED" || !web || !claimRecovery(tabId)) return;
-            try {
-              web.reload();
-            } catch {
-              const u = tab()?.url;
-              if (u) try { web.load({ src: u }); } catch {}
+            if (e?.code === "ERR_NSH_WEBVIEW_TERMINATED") {
+              if (!web || !claimRecovery(tabId)) return;
+              try {
+                web.reload();
+              } catch {
+                const u = tab()?.url;
+                if (u) try { web.load({ src: u }); } catch {}
+              }
+              return;
             }
+            if (!errorPageDecision(e)) return;
+            const url = e.url || tab()?.url || "";
+            errorPageLoadPending = true;
+            setTabLoadError(tabId, {
+              url,
+              message: e.message,
+              domain: e.domain!,
+              nsError: e.nsError!,
+              provisional: e.provisional === true,
+            });
           }}
           onDownload={(e) => handleTabDownload(tabId, e)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
           onExternalNavigation={nativeExternalNavigation}
-          onMessage={(e) => handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos)}
+          onMessage={(e) => handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, () => retryErrorPage(web))}
         />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}

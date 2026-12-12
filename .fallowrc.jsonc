@@ -14,6 +14,7 @@
     "downloads.test.ts",
     "auto-sleep.test.ts",
     "recovery.test.ts",
+    "errorpage.test.ts",
     "history.test.tsx",
     "webnav.test.ts",
     "zoom-media.test.ts",

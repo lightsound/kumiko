@@ -1,11 +1,12 @@
 // Real-macOS harness for the custom KumikoWebView component. The
 // app drives itself through the component API and renders one machine-readable
 // result line for the test runner.
-import { mount, signal, Text, View, type WebViewRef } from "nsh";
+import { mount, signal, Text, View, type WebViewNavigation, type WebViewRef } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup } from "./src/panels/kumiko-webview";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
-import { tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey } from "./src/store";
+import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
+import { errorPageDecision, errorPageHtml } from "./src/errorpage";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -15,11 +16,14 @@ const TARGET_URL = `${BASE}target`;
 const POPUP_URL = `${BASE}popup`;
 const MIDDLE_URL = `${BASE}middle`;
 const MAILTO_URL = "mailto:integration@example.com";
+const FAIL_URL = "http://127.0.0.1:65534/";
+const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 
 const status = signal("boot");
 const details = signal("");
 const html = signal(inputHtml());
+const errorHtmlOverride = signal<string | undefined>(undefined);
 const zoom = signal(1);
 
 let web: WebViewRef | null = null;
@@ -31,6 +35,14 @@ const newTabs: KumikoWebViewOpenInNewTab[] = [];
 const downloads: KumikoWebViewDownload[] = [];
 const externalNavigations: string[] = [];
 const externalOpened: string[] = [];
+const errors: KumikoWebViewError[] = [];
+const navStates: WebViewNavigation[] = [];
+const loadStartStates: WebViewNavigation[] = [];
+let retryHooks = 0;
+let loadStarts = 0;
+let errorStateClears = 0;
+let errorOverrideClears = 0;
+let errorPageLoadPending = false;
 
 function inputHtml(): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -86,6 +98,10 @@ function dialogHtml(): string {
   return `<!doctype html><html><body>dialogs</body></html>`;
 }
 
+function spaHtml(): string {
+  return `<!doctype html><html><head><title>spa source</title></head><body>spa source</body></html>`;
+}
+
 function note(text: string) {
   notes.push(text);
   details.set(notes.join(" | "));
@@ -105,6 +121,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function seedIntegrationStore() {
+  tabLoadErrors.set({});
   tabs.set({
     [SOURCE_TAB_ID]: {
       id: SOURCE_TAB_ID,
@@ -140,11 +157,48 @@ function activePanel(): string {
   return group.panels[group.activeIndex];
 }
 
+function retryErrorPage() {
+  retryHooks += 1;
+  const error = tabLoadErrors()[SOURCE_TAB_ID];
+  if (!error) return;
+  errorPageLoadPending = false;
+  if (web && error.url) web.load({ src: error.url });
+}
+
+function handleError(event: KumikoWebViewError) {
+  errors.push({ ...event });
+  if (!errorPageDecision(event)) return;
+  const url = event.url || tabs()[SOURCE_TAB_ID]?.url || "";
+  errorPageLoadPending = true;
+  const error = {
+    url,
+    message: event.message,
+    domain: event.domain!,
+    nsError: event.nsError!,
+    provisional: event.provisional === true,
+  };
+  setTabLoadError(SOURCE_TAB_ID, error);
+  errorHtmlOverride.set(errorPageHtml(error));
+}
+
+function handleLoadStart(event: WebViewNavigation) {
+  loadStarts += 1;
+  loadStartStates.push({ ...event });
+  if (errorPageLoadPending) {
+    errorPageLoadPending = false;
+    return;
+  }
+  if (tabLoadErrors()[SOURCE_TAB_ID]) errorStateClears += 1;
+  clearTabLoadError(SOURCE_TAB_ID);
+  if (errorHtmlOverride() !== undefined) errorOverrideClears += 1;
+  errorHtmlOverride.set(undefined);
+}
+
 // The viewport subset relevant to navigation messages: parse the page's JSON
 // and hand kumiko:* messages to the production webnav handler.
 function handleBridgeMessage(data: string) {
   const m = parsePageMessage(data);
-  if (m) handleWebNavMessage(SOURCE_TAB_ID, m);
+  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage });
 }
 
 async function until(condition: () => boolean, label: string, timeout = 6000): Promise<void> {
@@ -159,6 +213,20 @@ async function evaluate<T>(script: string, timeout?: number): Promise<T> {
   assert(web, "web view ref missing");
   const reply = await web.evaluate(script, timeout === undefined ? undefined : { timeout });
   return reply.value as T;
+}
+
+async function evaluateUntil<T>(script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    try {
+      const value = await evaluate<T>(script, 1000);
+      if (predicate(value)) return value;
+    } catch {
+      // navigations abort in-flight evaluations; the next document can answer
+    }
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${label}`);
+    await sleep(50);
+  }
 }
 
 async function center(id: string): Promise<{ x: number; y: number }> {
@@ -310,6 +378,65 @@ async function run() {
       note("dialogs completed");
     }
 
+    html.set(spaHtml());
+    await expectLoad(6);
+    navStates.length = 0;
+    await evaluate<string>(`document.title = 'SPA pushed'; history.pushState({}, '', '/spa?x=1#frag'); 'pushed'`);
+    await until(() => navStates.some((n) => n.url === SPA_URL && n.title === "SPA pushed"), "same-document navigation state");
+    const sameDocument = navStates.find((n) => n.url === SPA_URL && n.title === "SPA pushed");
+    assert(sameDocument, `pushState states ${JSON.stringify(navStates)}`);
+    note("pushState navigationStateChange");
+
+    errors.length = 0;
+    retryHooks = 0;
+    clearTabLoadError(SOURCE_TAB_ID);
+    errorHtmlOverride.set(undefined);
+    web.load({ src: FAIL_URL });
+    await until(() => errors.some((event) => event.url === FAIL_URL), "enriched navigation error", 8000);
+    const failure = errors.find((event) => event.url === FAIL_URL);
+    assert(failure, "missing failing-url error event");
+    assert(failure.domain === "NSURLErrorDomain", `error domain ${failure.domain}`);
+    assert(failure.nsError === -1004, `error code ${failure.nsError}`);
+    assert(typeof failure.message === "string" && failure.message.length > 0, `error message ${failure.message}`);
+    assert(failure.code === undefined, `navigation failure fabricated code ${failure.code}`);
+    assert(failure.provisional === true, `provisional flag ${failure.provisional}`);
+    assert(errorPageDecision(failure), "errorPageDecision rejected the connection failure");
+    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === FAIL_URL, `stored error ${JSON.stringify(tabLoadErrors()[SOURCE_TAB_ID])}`);
+    note(`error ${failure.domain} ${failure.nsError} provisional`);
+
+    const retryText = await evaluateUntil<string>(
+      "document.getElementById('retry')?.textContent || ''",
+      (text) => text === "Try Again",
+      "generated error page content",
+    );
+    assert(retryText === "Try Again", `retry button text ${JSON.stringify(retryText)}`);
+    const startsBeforeRetry = loadStarts;
+    const stateClearsBeforeRetry = errorStateClears;
+    const overrideClearsBeforeRetry = errorOverrideClears;
+    try {
+      await evaluate<string>("document.getElementById('retry').click(); 'retry clicked'", 1000);
+    } catch {
+      // clicking retry can navigate before the evaluation's own reply returns
+    }
+    await until(() => retryHooks === 1, "retry message through production webnav wiring");
+    await until(() => loadStarts > startsBeforeRetry, "retry navigation loadStart");
+    assert(errorStateClears > stateClearsBeforeRetry, `retry loadStart did not clear the error state; starts ${JSON.stringify(loadStartStates)} pending ${errorPageLoadPending}`);
+    assert(errorOverrideClears > overrideClearsBeforeRetry, "retry loadStart did not remove the error html override");
+    const startsBeforeSecondFailure = loadStarts;
+    await until(() => errors.filter((event) => event.url === FAIL_URL).length >= 2, "second failure proving retry reload", 8000);
+    await until(() => loadStarts > startsBeforeSecondFailure, "second error page loadStart");
+    note("error page retry reloaded failing url");
+
+    const removalProbe = "<!doctype html><html><head><title>removal probe</title></head><body>removal probe</body></html>";
+    const startsBeforeRemovalProbe = loadStarts;
+    errorHtmlOverride.set(removalProbe);
+    await until(() => loadStarts > startsBeforeRemovalProbe, "removal probe html loadStart");
+    const startsBeforeRemoval = loadStarts;
+    errorHtmlOverride.set(undefined);
+    await sleep(500);
+    assert(loadStarts === startsBeforeRemoval, "removing html unexpectedly reloaded the stale src prop");
+    note("html removal did not reload stale src");
+
     status.set("PHASE2 PASS");
   } catch (error) {
     fail(error);
@@ -326,7 +453,7 @@ function Harness() {
       <KumikoWebView
         testID="phase2-web"
         style={{ flex: 1 }}
-        html={html()}
+        html={errorHtmlOverride() ?? html()}
         baseUrl={BASE}
         pageZoom={zoom()}
         desktop={{ allowsBackForwardNavigationGestures: true }}
@@ -341,6 +468,9 @@ function Harness() {
         onLoad={() => {
           loads += 1;
         }}
+        onLoadStart={handleLoadStart}
+        onError={handleError}
+        onNavigationStateChange={(event) => navStates.push({ ...event })}
         onPopup={(event) => {
           popups.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID);

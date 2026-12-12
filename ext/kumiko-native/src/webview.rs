@@ -20,11 +20,13 @@ use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::{ComponentContext, NativeComponent};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::{Allocated, Retained},
+    rc::{Allocated, Retained, Weak},
     runtime::{AnyClass, AnyObject, Bool},
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEventModifierFlags, NSView};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSString, NSURL};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSRect, NSString, NSURL, NSURLErrorFailingURLErrorKey,
+};
 use serde_json::json;
 
 /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
@@ -84,22 +86,33 @@ fn describe(object: &AnyObject) -> String {
     description.to_string()
 }
 
+/// The current absolute URL of a WKWebView, or an empty string.
+fn web_url(web: &AnyObject) -> String {
+    // SAFETY: WKWebView's documented URL getter.
+    let url: Option<Retained<NSURL>> = unsafe { msg_send![web, URL] };
+    url.and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// Whether WebKit still considers the webview's main navigation in flight.
+fn web_loading(web: &AnyObject) -> bool {
+    // SAFETY: WKWebView's documented isLoading getter.
+    let loading: Bool = unsafe { msg_send![web, isLoading] };
+    loading.as_bool()
+}
+
 /// `{ url, title, loading, canGoBack, canGoForward }` of a WKWebView.
 fn navigation_state(web: &AnyObject, loading: bool) -> JsonValue {
     // SAFETY: WKWebView getters.
-    let (url, title, back, forward) = unsafe {
-        let url: Option<Retained<NSURL>> = msg_send![web, URL];
+    let (title, back, forward) = unsafe {
         let title: Option<Retained<NSString>> = msg_send![web, title];
         let back: Bool = msg_send![web, canGoBack];
         let forward: Bool = msg_send![web, canGoForward];
-        (url, title, back.as_bool(), forward.as_bool())
+        (title, back.as_bool(), forward.as_bool())
     };
-    let url = url
-        .and_then(|u| u.absoluteString())
-        .map(|s| s.to_string())
-        .unwrap_or_default();
     json!({
-        "url": url,
+        "url": web_url(web),
         "title": title.map(|t| t.to_string()).unwrap_or_default(),
         "loading": loading,
         "canGoBack": back,
@@ -399,24 +412,73 @@ define_class!(
                 .emit("navigationStateChange", navigation_state(web, false));
         }
 
+        /// WebKit has no public `webView:didSameDocumentNavigation:` selector;
+        /// its navigation client checks for this private delegate selector
+        /// with `respondsToSelector:` instead. It covers pushState,
+        /// replaceState, fragment jumps and same-document history traversal.
+        #[unsafe(method(_webView:navigation:didSameDocumentNavigation:))]
+        fn did_same_document(&self, web: &AnyObject, _navigation: &AnyObject, _kind: isize) {
+            let url = web_url(web);
+            let loading = web_loading(web);
+            self.ivars()
+                .cx
+                .emit("navigationStateChange", navigation_state(web, loading));
+            // WKWebView's own `title` often still names the previous document
+            // when this delegate callback runs inside the pushState task. The
+            // DOM title is authoritative, so read it asynchronously and emit
+            // the corrected state if the webview has not moved on meanwhile.
+            let weak = Weak::from(web);
+            let cx = self.ivars().cx.clone();
+            let done = block2::RcBlock::new(
+                move |result: *mut AnyObject, error: *mut AnyObject| {
+                    if !error.is_null() {
+                        return;
+                    }
+                    let Some(web) = weak.load() else { return };
+                    if web_url(&web) != url {
+                        return;
+                    }
+                    // SAFETY: WebKit lends its result for this callback.
+                    let title = unsafe { result.as_ref() }
+                        .and_then(|value| value.downcast_ref::<NSString>())
+                        .map(|value| value.to_string());
+                    let Some(title) = title else { return };
+                    let mut state = navigation_state(&web, web_loading(&web));
+                    if let Some(object) = state.as_object_mut() {
+                        object.insert("title".to_owned(), JsonValue::String(title));
+                    }
+                    cx.emit("navigationStateChange", state);
+                },
+            );
+            // SAFETY: WebKit copies the completion block and calls it on the
+            // main thread. The block holds the webview weakly.
+            unsafe {
+                let _: () = msg_send![
+                    web,
+                    evaluateJavaScript: &*NSString::from_str("document.title"),
+                    completionHandler: &*done
+                ];
+            }
+        }
+
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(
             &self,
-            _web: &AnyObject,
+            web: &AnyObject,
             navigation: Option<&AnyObject>,
             error: &AnyObject,
         ) {
-            self.failed(navigation, error);
+            self.failed(web, navigation, error, false);
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(
             &self,
-            _web: &AnyObject,
+            web: &AnyObject,
             navigation: Option<&AnyObject>,
             error: &AnyObject,
         ) {
-            self.failed(navigation, error);
+            self.failed(web, navigation, error, true);
         }
     }
 );
@@ -440,7 +502,13 @@ impl KumikoWebHandler {
         unsafe { msg_send![super(this), init] }
     }
 
-    fn failed(&self, navigation: Option<&AnyObject>, error: &AnyObject) {
+    fn failed(
+        &self,
+        web: &AnyObject,
+        navigation: Option<&AnyObject>,
+        error: &AnyObject,
+        provisional: bool,
+    ) {
         let downloading = navigation.is_some_and(|navigation| {
             self.ivars()
                 .downloading
@@ -451,14 +519,56 @@ impl KumikoWebHandler {
         // for a navigation deliberately converted into a download.
         let (domain, code): (Retained<NSString>, isize) =
             unsafe { (msg_send![error, domain], msg_send![error, code]) };
-        if downloading && domain.to_string() == "WebKitErrorDomain" && code == 102 {
+        let domain = domain.to_string();
+        if downloading && domain == "WebKitErrorDomain" && code == 102 {
+            return;
+        }
+        // NSURLErrorCancelled is routine browser traffic: loading a new URL
+        // cancels the in-flight navigation it replaces. It is not a failure
+        // the user needs to see.
+        if domain == "NSURLErrorDomain" && code == -999 {
             return;
         }
         // SAFETY: `localizedDescription` of an NSError.
         let message: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
-        self.ivars()
-            .cx
-            .emit("error", json!({ "message": message.to_string() }));
+        let url = error_failing_url(error).unwrap_or_else(|| web_url(web));
+        self.ivars().cx.emit(
+            "error",
+            json!({
+                "message": message.to_string(),
+                "domain": domain,
+                "nsError": code,
+                "url": url,
+                "provisional": provisional,
+            }),
+        );
+    }
+}
+
+/// The failing URL in an NSError's userInfo. Foundation usually stores an
+/// NSURL under NSURLErrorFailingURLErrorKey, but older producers can store
+/// the URL string under the same key.
+fn error_failing_url(error: &AnyObject) -> Option<String> {
+    // SAFETY: NSError/NSDictionary/NSURL getters, sent dynamically because the
+    // error arrives as the delegate method's object type.
+    unsafe {
+        let info: Option<Retained<AnyObject>> = msg_send![error, userInfo];
+        let value: Option<Retained<AnyObject>> = msg_send![
+            &*info?,
+            objectForKey: NSURLErrorFailingURLErrorKey
+        ];
+        let value = value?;
+        if let Some(url_class) = class(c"NSURL") {
+            let is_url: Bool = msg_send![&*value, isKindOfClass: url_class];
+            if is_url.as_bool() {
+                let absolute: Option<Retained<NSString>> = msg_send![&*value, absoluteString];
+                if let Some(absolute) = absolute {
+                    return Some(absolute.to_string());
+                }
+            }
+        }
+        let text = describe(&value);
+        (!text.is_empty()).then_some(text)
     }
 }
 
@@ -1100,7 +1210,11 @@ impl NativeComponent for KumikoWebView {
             }
             "html" => {
                 state.props.html = prop_string(value);
-                if state.web.is_some() {
+                // Setting HTML loads it immediately. Removing it intentionally
+                // does not navigate back to `src`: the TS owner controls that
+                // transition with an explicit load, otherwise an error page
+                // retry could race or reload a stale src prop.
+                if state.web.is_some() && state.props.html.is_some() {
                     state.load_prop_source();
                 }
             }
