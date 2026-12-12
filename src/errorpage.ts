@@ -17,6 +17,11 @@ export type ErrorPageDetails = {
   nsError: number;
 };
 
+export type InsecureExceptionTarget = {
+  host: string;
+  port?: number;
+};
+
 // A navigation failure replaces the page when it is a real main-frame load
 // failure. Both provisional and post-commit failures qualify: after commit the
 // main document can still fail before becoming usable, and real browsers show
@@ -33,6 +38,81 @@ export function errorPageDecision(e: NavigationErrorEvent | null | undefined): b
   if (e.domain === "NSURLErrorDomain" && e.nsError === -999) return false;
   if (e.domain === "WebKitErrorDomain" && e.nsError === 102) return false;
   return true;
+}
+
+// Only certificate-validation failures get a proceed-anyway path. Other
+// secure-transport policy failures (notably ATS) are not user-bypassable here.
+export function errorPageAllowsInsecure(domain: string, nsError: number): boolean {
+  return domain === "NSURLErrorDomain" && (nsError === -1200 || nsError === -1202);
+}
+
+// The native challenge keys exceptions by an unbracketed lowercase host plus
+// the non-default HTTPS port. Keep this extraction exactly aligned with it.
+export function errorPageInsecureTarget(error: Pick<ErrorPageDetails, "url" | "domain" | "nsError">): InsecureExceptionTarget | null {
+  if (!errorPageAllowsInsecure(error.domain, error.nsError)) return null;
+  try {
+    const parsed = new URL(error.url);
+    if (parsed.protocol !== "https:") return null;
+    const hostname = parsed.hostname.toLowerCase();
+    const host = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+    if (!host) return null;
+    const port = insecureExceptionPort(parsed.port);
+    return port === undefined ? { host } : { host, port };
+  } catch {
+    return null;
+  }
+}
+
+function insecureExceptionPort(port: string): number | undefined {
+  if (!port) return undefined;
+  const value = Number(port);
+  if (!Number.isInteger(value) || value < 1 || value > 65535 || value === 443) return undefined;
+  return value;
+}
+
+export type ErrorPageCommandView = {
+  load(options: { src: string }): void;
+  allowInsecure?(target: InsecureExceptionTarget): void;
+};
+
+function errorPageFailingUrl(error: Pick<ErrorPageDetails, "url"> | null | undefined, fallbackUrl: string): string {
+  return error?.url || fallbackUrl;
+}
+
+// Retry/proceed both deliberately perform an explicit load: the failed
+// navigation may never have committed, and removing the generated HTML must
+// not fall back to the component's stale declarative src. Returning true means
+// the replacement load was commanded; callers use that to re-arm loadStart.
+export function retryErrorPageLoad(
+  view: ErrorPageCommandView | null,
+  error: Pick<ErrorPageDetails, "url"> | null | undefined,
+  fallbackUrl: string,
+): boolean {
+  const url = errorPageFailingUrl(error, fallbackUrl);
+  if (!view || !error || !url) return false;
+  try {
+    view.load({ src: url });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function proceedInsecureErrorPageLoad(
+  view: ErrorPageCommandView | null,
+  error: Pick<ErrorPageDetails, "url" | "domain" | "nsError"> | null | undefined,
+  fallbackUrl: string,
+): boolean {
+  const url = errorPageFailingUrl(error, fallbackUrl);
+  const target = error ? errorPageInsecureTarget({ ...error, url }) : null;
+  if (!view || !error || !url || !target || typeof view.allowInsecure !== "function") return false;
+  try {
+    view.allowInsecure(target);
+    view.load({ src: url });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function errorPageReason(domain: string, nsError: number): string {
@@ -92,6 +172,16 @@ export function errorPageHtml({ url, message, domain, nsError }: ErrorPageDetail
   const reason = escapeHtml(errorPageReason(domain, nsError));
   const shownUrl = escapeHtml(url);
   const detail = escapeHtml(`${message} (${domain} ${nsError})`);
+  const insecure = errorPageAllowsInsecure(domain, nsError);
+  const proceedAction = insecure
+    ? `<p class="risk">Proceeding bypasses certificate checks for this host in this tab, so attackers could intercept or alter your connection.</p><button id="proceed-insecure" class="secondary" type="button">Proceed anyway (unsafe)</button>`
+    : "";
+  const proceedScript = insecure
+    ? `document.getElementById('proceed-insecure').addEventListener('click',function(){
+  window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure"}));
+});
+`
+    : "";
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${name} failed to load</title><style>
 :root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;background:#fff;color:#1d1d1f}
@@ -101,13 +191,15 @@ h1{margin:0 0 12px;font-size:24px;line-height:1.2;font-weight:600;overflow-wrap:
 p{margin:0 0 18px;font-size:15px;line-height:1.45}
 .url{color:#666;font-size:13px;overflow-wrap:anywhere}
 button{appearance:none;border:0;border-radius:8px;background:#0a6cff;color:white;font:inherit;font-weight:600;padding:8px 18px;cursor:pointer}
+button.secondary{display:block;margin:10px auto 0;background:transparent;color:#b3261e;border:1px solid currentColor;font-weight:500}
+.risk{margin:18px 0 0;color:#b3261e;font-size:13px;line-height:1.4}
 button:focus-visible{outline:2px solid #77aaff;outline-offset:2px}
 button:active{opacity:.82}
 .details{margin-top:24px;color:#777;font-size:12px;overflow-wrap:anywhere}
-@media (prefers-color-scheme:dark){:root{background:#17181a;color:#f2f2f5}.url,.details{color:#a0a0a6}button{background:#2f7dff}}
-</style></head><body><main><h1>${name} failed to load</h1><p>${reason}</p>${url ? `<p class="url">${shownUrl}</p>` : ""}<button id="retry" type="button">Try Again</button><p class="details">${detail}</p></main><script>
+@media (prefers-color-scheme:dark){:root{background:#17181a;color:#f2f2f5}.url,.details{color:#a0a0a6}button{background:#2f7dff}button.secondary{background:transparent;color:#ff8a80}.risk{color:#ff8a80}}
+</style></head><body><main><h1>${name} failed to load</h1><p>${reason}</p>${url ? `<p class="url">${shownUrl}</p>` : ""}<button id="retry" type="button">Try Again</button>${proceedAction}<p class="details">${detail}</p></main><script>
 document.getElementById('retry').addEventListener('click',function(){
   window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page"}));
 });
-</script></body></html>`;
+${proceedScript}</script></body></html>`;
 }

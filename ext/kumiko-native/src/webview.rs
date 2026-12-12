@@ -4,7 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    ffi::CStr,
+    ffi::{CStr, c_void},
     rc::Rc,
     sync::OnceLock,
 };
@@ -19,13 +19,15 @@ use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
 use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::{ComponentContext, NativeComponent};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained, Weak},
-    runtime::{AnyClass, AnyObject, Bool},
+    runtime::{AnyClass, AnyObject, Bool, Sel},
+    sel,
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSEventModifierFlags, NSView};
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSRect, NSString, NSURL, NSURLErrorFailingURLErrorKey,
+    NSKeyValueObservingOptions, NSObject, NSObjectProtocol, NSRect, NSString, NSURL,
+    NSURLErrorFailingURLErrorKey,
 };
 use serde_json::json;
 
@@ -86,6 +88,54 @@ fn describe(object: &AnyObject) -> String {
     description.to_string()
 }
 
+/// Send a no-argument object-returning message without objc2's debug method
+/// signature verification.
+///
+/// WebKit hands authentication challenges as a forwarding object whose class
+/// does not directly implement the documented `NSURLAuthenticationChallenge`
+/// methods, so verification reports a false "method not found" before the
+/// runtime has a chance to forward the message.
+///
+/// # Safety
+///
+/// `selector` must name a no-argument selector that returns an object (or
+/// nil) on `receiver`.
+unsafe fn forwarded_object(receiver: &AnyObject, selector: Sel) -> *mut AnyObject {
+    // SAFETY: the caller guarantees this exact message signature.
+    let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject =
+        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+    unsafe { send(receiver, selector) }
+}
+
+/// The integer-returning counterpart of [`forwarded_object`].
+///
+/// # Safety
+///
+/// `selector` must name a no-argument selector that returns an `NSInteger`.
+unsafe fn forwarded_isize(receiver: &AnyObject, selector: Sel) -> isize {
+    // SAFETY: the caller guarantees this exact message signature.
+    let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> isize =
+        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+    unsafe { send(receiver, selector) }
+}
+
+/// The one-argument class-message counterpart of [`forwarded_object`].
+///
+/// # Safety
+///
+/// `selector` must name a one-pointer-argument class selector that returns an
+/// object (or nil).
+unsafe fn forwarded_class_object(
+    receiver: &AnyClass,
+    selector: Sel,
+    argument: *mut c_void,
+) -> *mut AnyObject {
+    // SAFETY: the caller guarantees this exact message signature.
+    let send: unsafe extern "C-unwind" fn(&AnyClass, Sel, *mut c_void) -> *mut AnyObject =
+        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+    unsafe { send(receiver, selector, argument) }
+}
+
 /// The current absolute URL of a WKWebView, or an empty string.
 fn web_url(web: &AnyObject) -> String {
     // SAFETY: WKWebView's documented URL getter.
@@ -130,6 +180,78 @@ struct KumikoWebIvars {
     navigation: Cell<Option<usize>>,
     /// Response policies that converted a navigation into a download.
     downloading: RefCell<HashSet<usize>>,
+    /// The last navigation state this webview emitted; KVO reports every
+    /// property transition, so identical payloads are noise rather than state.
+    last_navigation_state: RefCell<Option<JsonValue>>,
+    /// Session-only TLS exceptions of this one component instance, keyed as
+    /// `host` for the default HTTPS port and `host:port` otherwise.
+    insecure_exceptions: RefCell<HashSet<String>>,
+}
+
+/// The context of kumiko's own KVO registrations. Using this observer class's
+/// address keeps it distinct from observations a superclass or WebKit makes.
+fn kumiko_kvo_context() -> *mut c_void {
+    KumikoWebObserver::class() as *const AnyClass as *mut c_void
+}
+
+struct KumikoWebObserverIvars {
+    /// The handler is owned by the component state, not by this observer.
+    /// Keeping it weak means webview -> observer (if KVO retains observers)
+    /// never becomes a cycle, and the observer is inert after teardown.
+    handler: Weak<KumikoWebHandler>,
+}
+
+define_class!(
+    /// Old-style KVO observer for the documented `URL` and `title` properties
+    /// of the component's WKWebView.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = KumikoWebObserverIvars]
+    #[name = "KumikoWebObserver"]
+    struct KumikoWebObserver;
+
+    unsafe impl NSObjectProtocol for KumikoWebObserver {}
+
+    impl KumikoWebObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            key_path: Option<&NSString>,
+            object: Option<&AnyObject>,
+            change: Option<&AnyObject>,
+            context: *mut c_void,
+        ) {
+            if context != kumiko_kvo_context() {
+                // SAFETY: unrecognized KVO contexts belong to the superclass,
+                // as documented for old-style key-value observation.
+                unsafe {
+                    let _: () = msg_send![
+                        super(self),
+                        observeValueForKeyPath: key_path,
+                        ofObject: object,
+                        change: change,
+                        context: context
+                    ];
+                }
+                return;
+            }
+            let Some(web) = object else { return };
+            let Some(handler) = self.ivars().handler.load() else {
+                return;
+            };
+            handler.emit_navigation_state(web, web_loading(web));
+        }
+    }
+);
+
+impl KumikoWebObserver {
+    fn new(mtm: MainThreadMarker, handler: &Retained<KumikoWebHandler>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(KumikoWebObserverIvars {
+            handler: Weak::from(handler),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
 }
 
 define_class!(
@@ -232,6 +354,84 @@ define_class!(
             }
             // WKNavigationActionPolicyAllow = 1.
             decide.call((1isize,));
+        }
+
+        /// Server-trust challenges use only this component instance's
+        /// session-memory exceptions. Every other authentication method keeps
+        /// WebKit's default handling.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn authentication_challenge(
+            &self,
+            _web: &AnyObject,
+            challenge: &AnyObject,
+            complete: &block2::Block<dyn Fn(isize, *mut AnyObject)>,
+        ) {
+            // Foundation's documented enum values are UseCredential = 0 and
+            // PerformDefaultHandling = 1.
+            const USE_CREDENTIAL: isize = 0;
+            const DEFAULT_HANDLING: isize = 1;
+            let default = || {
+                complete.call((DEFAULT_HANDLING, std::ptr::null_mut()));
+            };
+            // SAFETY: NSURLAuthenticationChallenge/NSURLProtectionSpace's
+            // documented API, reached dynamically because WebKit's challenge
+            // arrives as an object and Security types are not in objc2-foundation.
+            unsafe {
+                // WebKit's challenge object is a forwarding
+                // `WKNSURLAuthenticationChallenge`: its documented methods
+                // work, but its class does not implement them directly, which
+                // makes objc2's debug verification panic before forwarding.
+                // These sends therefore use the raw runtime entry point. The
+                // selectors are Foundation's documented public API.
+                let space = Retained::retain(forwarded_object(challenge, sel!(protectionSpace)));
+                let Some(space) = space else {
+                    default();
+                    return;
+                };
+                let method: Option<Retained<NSString>> = Retained::retain(
+                    forwarded_object(&space, sel!(authenticationMethod)) as *mut NSString,
+                );
+                if method.map(|m| m.to_string()).as_deref()
+                    != Some("NSURLAuthenticationMethodServerTrust")
+                {
+                    default();
+                    return;
+                }
+                let host: Option<Retained<NSString>> =
+                    Retained::retain(forwarded_object(&space, sel!(host)) as *mut NSString);
+                let port = forwarded_isize(&space, sel!(port));
+                let key = host.and_then(|host| {
+                    insecure_exception_key(&host.to_string(), u16::try_from(port).ok())
+                });
+                let Some(key) = key else {
+                    default();
+                    return;
+                };
+                if !self.ivars().insecure_exceptions.borrow().contains(&key) {
+                    default();
+                    return;
+                }
+                let trust = forwarded_object(&space, sel!(serverTrust)) as *mut c_void;
+                if trust.is_null() {
+                    default();
+                    return;
+                }
+                let credential = class(c"NSURLCredential").and_then(|cls| {
+                    Retained::retain(forwarded_class_object(
+                        cls,
+                        sel!(credentialForTrust:),
+                        trust,
+                    ))
+                });
+                let Some(credential) = credential else {
+                    default();
+                    return;
+                };
+                complete.call((
+                    USE_CREDENTIAL,
+                    &*credential as *const AnyObject as *mut AnyObject,
+                ));
+            }
         }
 
         /// The page's `getUserMedia` asks the user. Answers are remembered for
@@ -384,9 +584,7 @@ define_class!(
             self.ivars().evaluations.navigated();
             self.ivars().navigation.set(navigation.map(download_key));
             self.ivars().cx.emit("loadStart", navigation_state(web, true));
-            self.ivars()
-                .cx
-                .emit("navigationStateChange", navigation_state(web, true));
+            self.emit_navigation_state(web, true);
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
@@ -407,58 +605,7 @@ define_class!(
                 self.ivars().downloading.borrow_mut().remove(&download_key(navigation));
             }
             self.ivars().cx.emit("load", navigation_state(web, false));
-            self.ivars()
-                .cx
-                .emit("navigationStateChange", navigation_state(web, false));
-        }
-
-        /// WebKit has no public `webView:didSameDocumentNavigation:` selector;
-        /// its navigation client checks for this private delegate selector
-        /// with `respondsToSelector:` instead. It covers pushState,
-        /// replaceState, fragment jumps and same-document history traversal.
-        #[unsafe(method(_webView:navigation:didSameDocumentNavigation:))]
-        fn did_same_document(&self, web: &AnyObject, _navigation: &AnyObject, _kind: isize) {
-            let url = web_url(web);
-            let loading = web_loading(web);
-            self.ivars()
-                .cx
-                .emit("navigationStateChange", navigation_state(web, loading));
-            // WKWebView's own `title` often still names the previous document
-            // when this delegate callback runs inside the pushState task. The
-            // DOM title is authoritative, so read it asynchronously and emit
-            // the corrected state if the webview has not moved on meanwhile.
-            let weak = Weak::from(web);
-            let cx = self.ivars().cx.clone();
-            let done = block2::RcBlock::new(
-                move |result: *mut AnyObject, error: *mut AnyObject| {
-                    if !error.is_null() {
-                        return;
-                    }
-                    let Some(web) = weak.load() else { return };
-                    if web_url(&web) != url {
-                        return;
-                    }
-                    // SAFETY: WebKit lends its result for this callback.
-                    let title = unsafe { result.as_ref() }
-                        .and_then(|value| value.downcast_ref::<NSString>())
-                        .map(|value| value.to_string());
-                    let Some(title) = title else { return };
-                    let mut state = navigation_state(&web, web_loading(&web));
-                    if let Some(object) = state.as_object_mut() {
-                        object.insert("title".to_owned(), JsonValue::String(title));
-                    }
-                    cx.emit("navigationStateChange", state);
-                },
-            );
-            // SAFETY: WebKit copies the completion block and calls it on the
-            // main thread. The block holds the webview weakly.
-            unsafe {
-                let _: () = msg_send![
-                    web,
-                    evaluateJavaScript: &*NSString::from_str("document.title"),
-                    completionHandler: &*done
-                ];
-            }
+            self.emit_navigation_state(web, false);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -497,9 +644,42 @@ impl KumikoWebHandler {
             media_memory: Rc::new(RefCell::new(HashMap::new())),
             navigation: Cell::new(None),
             downloading: RefCell::new(HashSet::new()),
+            last_navigation_state: RefCell::new(None),
+            insecure_exceptions: RefCell::new(HashSet::new()),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Emits a navigation state only when its observable payload changed.
+    /// KVO can fire for `URL` and `title` around the same logical navigation,
+    /// while the delegate callbacks report the same transitions as well.
+    fn emit_navigation_state(&self, web: &AnyObject, loading: bool) {
+        let state = navigation_state(web, loading);
+        let mut last = self.ivars().last_navigation_state.borrow_mut();
+        if last.as_ref() == Some(&state) {
+            return;
+        }
+        *last = Some(state.clone());
+        drop(last);
+        self.ivars().cx.emit("navigationStateChange", state);
+    }
+
+    /// Adds a session-only server-trust exception. It belongs to this handler,
+    /// hence to exactly one component instance; it is never persisted or shared
+    /// across tabs.
+    fn allow_insecure(&self, host: &str, port: Option<u16>) {
+        let Some(key) = insecure_exception_key(host, port) else {
+            return;
+        };
+        if self
+            .ivars()
+            .insecure_exceptions
+            .borrow_mut()
+            .insert(key.clone())
+        {
+            log::warn!("kumiko/webview: session-only insecure TLS exception added for {key}");
+        }
     }
 
     fn failed(
@@ -572,6 +752,29 @@ fn error_failing_url(error: &AnyObject) -> Option<String> {
     }
 }
 
+/// Normalizes and keys one insecure TLS exception. HTTPS's default port is
+/// implicit in the key; non-default ports are included. IPv6 brackets written
+/// by URL APIs are removed because protection-space hosts are unbracketed.
+fn insecure_exception_key(host: &str, port: Option<u16>) -> Option<String> {
+    let host = host.trim();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_lowercase();
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@'))
+    {
+        return None;
+    }
+    Some(match port {
+        None | Some(443) => host,
+        Some(port) => format!("{host}:{port}"),
+    })
+}
+
 /// The identity of a native object (a navigation) in a map.
 fn download_key(object: &AnyObject) -> usize {
     object as *const AnyObject as usize
@@ -614,6 +817,7 @@ struct WebState {
     cx: ComponentContext,
     evaluations: Rc<Evaluations>,
     handler: Retained<KumikoWebHandler>,
+    observer: Retained<KumikoWebObserver>,
     downloads: Rc<Downloads>,
     config: Option<Retained<AnyObject>>,
     web: Option<Retained<AnyObject>>,
@@ -636,7 +840,7 @@ impl WebState {
             self.initialization_failed("WebKit could not be loaded");
             return;
         }
-        let Some((config, web)) = make_web(&self.handler) else {
+        let Some((config, web)) = make_web(&self.handler, &self.observer) else {
             self.initialization_failed("WKWebView could not be created");
             return;
         };
@@ -801,6 +1005,23 @@ impl WebState {
             self.run_evaluation_command(name, args);
             return;
         }
+        if name == "allowInsecure" {
+            let host = args.get("host").and_then(|host| host.as_str());
+            let port = match args.get("port") {
+                None => Some(None),
+                Some(port) => port
+                    .as_u64()
+                    .and_then(|port| u16::try_from(port).ok())
+                    .filter(|port| *port != 0)
+                    .map(Some),
+            };
+            if let (Some(host), Some(port)) = (host, port) {
+                self.handler.allow_insecure(host, port);
+            } else {
+                log::warn!("kumiko/webview: ignored invalid allowInsecure command");
+            }
+            return;
+        }
         let Some(web) = self.web.clone() else { return };
         if matches!(name, "reload" | "goBack" | "goForward" | "load") {
             self.evaluations.navigated();
@@ -881,6 +1102,7 @@ impl Drop for WebState {
         // controller → handler and stops the page.
         unsafe {
             if let Some(web) = &self.web {
+                set_web_observation(web, &self.observer, false);
                 let _: () = msg_send![web, stopLoading];
                 let _: () = msg_send![web, setNavigationDelegate: std::ptr::null::<AnyObject>()];
                 let _: () = msg_send![web, setUIDelegate: std::ptr::null::<AnyObject>()];
@@ -898,7 +1120,10 @@ impl Drop for WebState {
 
 /// Makes the configuration and web view of one component; `None` when a
 /// WebKit class or object is missing.
-fn make_web(handler: &KumikoWebHandler) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+fn make_web(
+    handler: &KumikoWebHandler,
+    observer: &KumikoWebObserver,
+) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
     // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
     unsafe {
         (|| {
@@ -922,6 +1147,7 @@ fn make_web(handler: &KumikoWebHandler) -> Option<(Retained<AnyObject>, Retained
             ];
             let _: () = msg_send![&web, setNavigationDelegate: &**handler];
             let _: () = msg_send![&web, setUIDelegate: &**handler];
+            set_web_observation(&web, observer, true);
             // Transparent by default: a page without a background shows the
             // view behind it, the way the node's background expects.
             let no: Retained<AnyObject> = msg_send![class(c"NSNumber")?, numberWithBool: false];
@@ -932,6 +1158,35 @@ fn make_web(handler: &KumikoWebHandler) -> Option<(Retained<AnyObject>, Retained
             ];
             Some((config, web))
         })()
+    }
+}
+
+/// Registers or removes old-style KVO for the WKWebView properties WebKit
+/// documents as KVO-compliant and relevant here: `URL` and `title`.
+fn set_web_observation(web: &AnyObject, observer: &KumikoWebObserver, add: bool) {
+    for key_path in ["URL", "title"] {
+        let key_path = NSString::from_str(key_path);
+        // SAFETY: documented NSObject KVO registration. Removal uses the same
+        // observer, key path and context as registration, before the webview
+        // and observer are dropped.
+        unsafe {
+            if add {
+                let _: () = msg_send![
+                    web,
+                    addObserver: observer,
+                    forKeyPath: &*key_path,
+                    options: NSKeyValueObservingOptions::New,
+                    context: kumiko_kvo_context()
+                ];
+            } else {
+                let _: () = msg_send![
+                    web,
+                    removeObserver: observer,
+                    forKeyPath: &*key_path,
+                    context: kumiko_kvo_context()
+                ];
+            }
+        }
     }
 }
 
@@ -1095,11 +1350,13 @@ impl KumikoWebView {
         let downloads = Downloads::new(mtm, cx.clone());
         let handler =
             KumikoWebHandler::new(mtm, cx.clone(), evaluations.clone(), downloads.clone());
+        let observer = KumikoWebObserver::new(mtm, &handler);
         let state = Rc::new(RefCell::new(WebState {
             container: container.clone(),
             cx,
             evaluations,
             handler,
+            observer,
             downloads,
             config: None,
             web: None,
@@ -1241,5 +1498,45 @@ impl NativeComponent for KumikoWebView {
             return;
         }
         state.run_command(name, args);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::insecure_exception_key;
+
+    #[test]
+    fn insecure_exception_keys_match_host_and_non_default_port() {
+        assert_eq!(
+            insecure_exception_key("EXAMPLE.com", None),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(
+            insecure_exception_key("EXAMPLE.com", Some(443)),
+            Some("example.com".to_owned())
+        );
+        assert_eq!(
+            insecure_exception_key("EXAMPLE.com", Some(8443)),
+            Some("example.com:8443".to_owned())
+        );
+        assert_eq!(
+            insecure_exception_key("[::1]", Some(8443)),
+            Some("::1:8443".to_owned())
+        );
+    }
+
+    #[test]
+    fn insecure_exception_keys_reject_empty_and_url_delimiters() {
+        for host in [
+            "",
+            " ",
+            "ex ample.com",
+            "example.com/path",
+            "example.com?",
+            "example.com#",
+            "user@example.com",
+        ] {
+            assert_eq!(insecure_exception_key(host, None), None, "{host:?}");
+        }
     }
 }

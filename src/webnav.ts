@@ -191,23 +191,47 @@ export function parsePageMessage(data: string): any | null {
 export type WebNavHooks = {
   // implemented by the viewport because only it owns the live WebViewRef
   retryErrorPage?: () => void;
+  proceedInsecure?: () => void;
 };
+
+// Error-page actions are commands to the owning viewport only. They are
+// deliberately inert without that viewport hook: web content cannot use them
+// as a general navigation or certificate-bypass primitive.
+function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
+  if (m?.type === "kumiko:retry-error-page") {
+    hooks.retryErrorPage?.();
+    return true;
+  }
+  if (m?.type === "kumiko:proceed-insecure") {
+    hooks.proceedInsecure?.();
+    return true;
+  }
+  return false;
+}
+
+function routeOpenMessage(sourceTabId: string, m: any): boolean {
+  if (m?.type !== "kumiko:open-tab" && m?.type !== "kumiko:open-external") return false;
+  openNavUrl(m.url, sourceTabId, { background: m.background === true });
+  return true;
+}
+
+function routeContextMenuMessage(sourceTabId: string, m: any): boolean {
+  if (m?.type !== "kumiko:context-menu") return false;
+  const items = webMenuItems(
+    sourceTabId,
+    typeof m?.link?.url === "string" ? m.link.url : null,
+    typeof m?.link?.text === "string" ? m.link.text : "",
+    typeof m?.image?.url === "string" ? m.image.url : null,
+  );
+  // no position: the menu opens at the pointer, where the right click was
+  if (items.length) void Menu.popup(items);
+  return true;
+}
 
 // one "kumiko:*" message from a viewport's webview. returns nothing; bad or
 // unknown payloads are dropped silently
 export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
-  if (m?.type === "kumiko:retry-error-page") {
-    hooks.retryErrorPage?.();
-  } else if (m?.type === "kumiko:open-tab" || m?.type === "kumiko:open-external") {
-    openNavUrl(m.url, sourceTabId, { background: m.background === true });
-  } else if (m?.type === "kumiko:context-menu") {
-    const items = webMenuItems(
-      sourceTabId,
-      typeof m?.link?.url === "string" ? m.link.url : null,
-      typeof m?.link?.text === "string" ? m.link.text : "",
-      typeof m?.image?.url === "string" ? m.image.url : null,
-    );
-    // no position: the menu opens at the pointer, where the right click was
-    if (items.length) void Menu.popup(items);
-  }
+  if (routeErrorPageMessage(m, hooks)) return;
+  if (routeOpenMessage(sourceTabId, m)) return;
+  routeContextMenuMessage(sourceTabId, m);
 }

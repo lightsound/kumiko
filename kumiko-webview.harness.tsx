@@ -1,12 +1,12 @@
 // Real-macOS harness for the custom KumikoWebView component. The
 // app drives itself through the component API and renders one machine-readable
 // result line for the test runner.
-import { mount, signal, Text, View, type WebViewNavigation, type WebViewRef } from "nsh";
+import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
-import { errorPageDecision, errorPageHtml } from "./src/errorpage";
+import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -17,6 +17,7 @@ const POPUP_URL = `${BASE}popup`;
 const MIDDLE_URL = `${BASE}middle`;
 const MAILTO_URL = "mailto:integration@example.com";
 const FAIL_URL = "http://127.0.0.1:65534/";
+const TLS_URL = "https://127.0.0.1:18443/";
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 
@@ -26,7 +27,7 @@ const html = signal(inputHtml());
 const errorHtmlOverride = signal<string | undefined>(undefined);
 const zoom = signal(1);
 
-let web: WebViewRef | null = null;
+let web: KumikoWebViewRef | null = null;
 let started = false;
 let loads = 0;
 const notes: string[] = [];
@@ -39,6 +40,7 @@ const errors: KumikoWebViewError[] = [];
 const navStates: WebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 let retryHooks = 0;
+let proceedHooks = 0;
 let loadStarts = 0;
 let errorStateClears = 0;
 let errorOverrideClears = 0;
@@ -160,9 +162,17 @@ function activePanel(): string {
 function retryErrorPage() {
   retryHooks += 1;
   const error = tabLoadErrors()[SOURCE_TAB_ID];
-  if (!error) return;
-  errorPageLoadPending = false;
-  if (web && error.url) web.load({ src: error.url });
+  if (web && retryErrorPageLoad(web, error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
+    errorPageLoadPending = false;
+  }
+}
+
+function proceedInsecure() {
+  proceedHooks += 1;
+  const error = tabLoadErrors()[SOURCE_TAB_ID];
+  if (web && proceedInsecureErrorPageLoad(web, error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
+    errorPageLoadPending = false;
+  }
 }
 
 function handleError(event: KumikoWebViewError) {
@@ -198,7 +208,7 @@ function handleLoadStart(event: WebViewNavigation) {
 // and hand kumiko:* messages to the production webnav handler.
 function handleBridgeMessage(data: string) {
   const m = parsePageMessage(data);
-  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage });
+  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage, proceedInsecure });
 }
 
 async function until(condition: () => boolean, label: string, timeout = 6000): Promise<void> {
@@ -436,6 +446,40 @@ async function run() {
     await sleep(500);
     assert(loadStarts === startsBeforeRemoval, "removing html unexpectedly reloaded the stale src prop");
     note("html removal did not reload stale src");
+
+    clearTabLoadError(SOURCE_TAB_ID);
+    errorHtmlOverride.set(undefined);
+    errorPageLoadPending = false;
+    errors.length = 0;
+    proceedHooks = 0;
+    web.load({ src: TLS_URL });
+    await until(() => errors.some((event) => event.url === TLS_URL), "self-signed TLS navigation error", 8000);
+    const tlsFailure = errors.find((event) => event.url === TLS_URL);
+    assert(tlsFailure, "missing TLS failure event");
+    assert(tlsFailure.domain === "NSURLErrorDomain", `TLS error domain ${tlsFailure.domain}`);
+    assert(tlsFailure.nsError === -1200 || tlsFailure.nsError === -1202, `TLS error code ${tlsFailure.nsError}; start the self-signed test server on 127.0.0.1:18443`);
+    assert(errorPageDecision(tlsFailure), "errorPageDecision rejected the TLS failure");
+    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === TLS_URL, `stored TLS error ${JSON.stringify(tabLoadErrors()[SOURCE_TAB_ID])}`);
+    note(`tls error ${tlsFailure.nsError}`);
+
+    const proceedText = await evaluateUntil<string>(
+      "document.getElementById('proceed-insecure')?.textContent || ''",
+      (text) => text === "Proceed anyway (unsafe)",
+      "TLS proceed action",
+    );
+    assert(proceedText === "Proceed anyway (unsafe)", `proceed button text ${JSON.stringify(proceedText)}`);
+    const loadsBeforeProceed = loads;
+    try {
+      await evaluate<string>("document.getElementById('proceed-insecure').click(); 'proceed clicked'", 1000);
+    } catch {
+      // clicking proceed can navigate before the evaluation's own reply returns
+    }
+    await until(() => proceedHooks === 1, "proceed message through production webnav wiring");
+    await until(() => loads > loadsBeforeProceed, "TLS proceed-anyway load", 10000);
+    const tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
+    assert(tlsLocation === TLS_URL, `TLS final location ${tlsLocation}`);
+    assert(errors.filter((event) => event.url === TLS_URL).length === 1, `TLS navigation failed again after the exception ${JSON.stringify(errors)}`);
+    note("TLS proceed anyway loaded self-signed host");
 
     status.set("PHASE2 PASS");
   } catch (error) {

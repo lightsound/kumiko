@@ -1,5 +1,13 @@
 import { test, expect } from "nsh/test";
-import { errorPageDecision, errorPageHtml, errorPageReason } from "./src/errorpage";
+import {
+  errorPageAllowsInsecure,
+  errorPageDecision,
+  errorPageHtml,
+  errorPageInsecureTarget,
+  errorPageReason,
+  proceedInsecureErrorPageLoad,
+  retryErrorPageLoad,
+} from "./src/errorpage";
 import { tabs, tabLoadErrors, setTabLoadError, updateTab, finalizeClosedTab } from "./src/store";
 
 const failure = (over: Record<string, unknown> = {}) => ({
@@ -53,6 +61,68 @@ test("errorPageHtml is self-contained, escaped, dark-aware and posts retry", () 
   expect(html.includes('window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page"}))')).toBe(true);
   expect(html.includes("<link")).toBe(false);
   expect(html.includes("<img")).toBe(false);
+});
+
+
+test("TLS certificate failures render a secondary proceed-anyway action", () => {
+  const html = errorPageHtml({
+    url: "https://selfsigned.example:8443/",
+    message: "The certificate for this server is invalid.",
+    domain: "NSURLErrorDomain",
+    nsError: -1202,
+  });
+  expect(html.includes("Proceed anyway (unsafe)")).toBe(true);
+  expect(html.includes("attackers could intercept or alter your connection")).toBe(true);
+  expect(html.includes('window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure"}))')).toBe(true);
+  expect(html.includes("button.secondary")).toBe(true);
+
+  const plainFailure = errorPageHtml({
+    url: "https://down.example/",
+    message: "Could not connect.",
+    domain: "NSURLErrorDomain",
+    nsError: -1004,
+  });
+  expect(plainFailure.includes("Proceed anyway (unsafe)")).toBe(false);
+  expect(plainFailure.includes("kumiko:proceed-insecure")).toBe(false);
+});
+
+test("insecure exception targets match native host and port keying", () => {
+  expect(errorPageAllowsInsecure("NSURLErrorDomain", -1200)).toBe(true);
+  expect(errorPageAllowsInsecure("NSURLErrorDomain", -1202)).toBe(true);
+  expect(errorPageAllowsInsecure("NSURLErrorDomain", -1022)).toBe(false);
+  expect(errorPageInsecureTarget({ url: "https://EXAMPLE.com:8443/x", domain: "NSURLErrorDomain", nsError: -1202 })).toEqual({ host: "example.com", port: 8443 });
+  expect(errorPageInsecureTarget({ url: "https://EXAMPLE.com:443/x", domain: "NSURLErrorDomain", nsError: -1202 })).toEqual({ host: "example.com" });
+  expect(errorPageInsecureTarget({ url: "https://[::1]:8443/x", domain: "NSURLErrorDomain", nsError: -1202 })).toEqual({ host: "::1", port: 8443 });
+  expect(errorPageInsecureTarget({ url: "http://example.com:8443/x", domain: "NSURLErrorDomain", nsError: -1202 })).toBe(null);
+  expect(errorPageInsecureTarget({ url: "https://example.com:8443/x", domain: "NSURLErrorDomain", nsError: -1004 })).toBe(null);
+  expect(errorPageInsecureTarget({ url: "not a url", domain: "NSURLErrorDomain", nsError: -1202 })).toBe(null);
+});
+
+test("error page command helpers guard missing state and command explicit failing-url loads", () => {
+  const calls: unknown[] = [];
+  const view = {
+    load: (options: { src: string }) => calls.push(["load", options.src]),
+    allowInsecure: (target: { host: string; port?: number }) => calls.push(["allow", target.host, target.port]),
+  };
+  const tlsError = {
+    url: "https://example.com:8443/bad",
+    domain: "NSURLErrorDomain",
+    nsError: -1202,
+  };
+  expect(proceedInsecureErrorPageLoad(null, tlsError, "")).toBe(false);
+  expect(proceedInsecureErrorPageLoad(view, null, "https://fallback.example/")).toBe(false);
+  expect(proceedInsecureErrorPageLoad(view, { ...tlsError, nsError: -1004 }, "")).toBe(false);
+  expect(calls).toEqual([]);
+  expect(proceedInsecureErrorPageLoad(view, tlsError, "")).toBe(true);
+  expect(calls).toEqual([
+    ["allow", "example.com", 8443],
+    ["load", "https://example.com:8443/bad"],
+  ]);
+
+  calls.length = 0;
+  expect(retryErrorPageLoad(view, null, "https://fallback.example/")).toBe(false);
+  expect(retryErrorPageLoad(view, { url: "" }, "https://fallback.example/")).toBe(true);
+  expect(calls).toEqual([["load", "https://fallback.example/"]]);
 });
 
 test("errorPageHtml falls back to the URL text when it cannot be parsed", () => {

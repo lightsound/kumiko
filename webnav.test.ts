@@ -109,14 +109,23 @@ test("handleWebNavMessage opens reported urls as tabs", () => {
   expect(Object.values(tabs()).filter((t) => t.url.startsWith("javascript:") || t.url.startsWith("mailto:")).length).toBe(0);
 });
 
-test("handleWebNavMessage dispatches error-page retry to its viewport hook", () => {
+test("handleWebNavMessage dispatches error-page actions to their viewport hooks", () => {
   seed();
   let retries = 0;
-  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" }, { retryErrorPage: () => retries += 1 });
+  let proceeds = 0;
+  const hooks = {
+    retryErrorPage: () => retries += 1,
+    proceedInsecure: () => proceeds += 1,
+  };
+  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure" }, hooks);
   expect(retries).toBe(1);
+  expect(proceeds).toBe(1);
   expect(Object.keys(tabs()).length).toBe(3);
   handleWebNavMessage("s1", { type: "kumiko:retry-error-page" });
+  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure" });
   expect(retries).toBe(1);
+  expect(proceeds).toBe(1);
 });
 
 test("webMenuItems builds link and image sections", () => {

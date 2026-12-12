@@ -35,6 +35,11 @@ export type KumikoWebViewOpenInNewTab = {
 export type KumikoWebViewPopup = { url: string };
 export type KumikoWebViewExternalNavigation = { url: string };
 export type KumikoWebViewDownload = WebViewDownload;
+export type KumikoWebViewInsecureTarget = { host: string; port?: number };
+export type KumikoWebViewRef = WebViewRef & {
+  // Session-only, per-native-component TLS exception; never persisted.
+  allowInsecure: (target: KumikoWebViewInsecureTarget) => void;
+};
 
 // Navigation failures carry the NSError identity and failing URL. Component
 // availability/process failures keep only the legacy message + code shape.
@@ -106,7 +111,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     | "onNavigationStateChange"
     | "onDownload"
   > & {
-    ref?: WebViewRef | ((node: WebViewRef | null) => void);
+    ref?: KumikoWebViewRef | ((node: KumikoWebViewRef | null) => void);
     onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
     pageZoom?: number;
@@ -169,7 +174,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     }
   };
 
-  const api: WebViewRef = {
+  const api: KumikoWebViewRef = {
     focus: () => native?.focus(),
     blur: () => native?.blur(),
     clearSelection: () => native?.clearSelection(),
@@ -181,6 +186,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     goBack: () => command("goBack"),
     goForward: () => command("goForward"),
     stopLoading: () => command("stopLoading"),
+    allowInsecure: (target) => command("allowInsecure", target),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

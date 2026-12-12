@@ -5,17 +5,17 @@ import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
   tabs, tabLoadErrors, updateTab, activateTab, closeTab, createTab, panelKey,
-  setTabLoadError, clearTabLoadError,
+  setTabLoadError, clearTabLoadError, type TabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
 } from "../store";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
-import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "../webnav";
+import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
-import { KumikoWebView } from "./kumiko-webview";
-import { errorPageDecision, errorPageHtml } from "../errorpage";
+import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
+import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
@@ -355,12 +355,12 @@ function handlePageMessage(
   web: () => { injectJavaScript(script: string): void } | null,
   findCount: { set(v: number): void },
   findPos: { set(v: number): void },
-  retryErrorPage: () => void,
+  navHooks: WebNavHooks,
 ) {
   const m = parsePageMessage(data);
   if (!m || typeof m.type !== "string") return;
   if (m.type.startsWith("kumiko:")) {
-    handleWebNavMessage(tabId, m, { retryErrorPage });
+    handleWebNavMessage(tabId, m, navHooks);
     return;
   }
   if (m.type === "media") {
@@ -378,9 +378,39 @@ function handlePageMessage(
   if (patch) updateTab(tabId, patch);
 }
 
+// Crash recovery is separate from navigation-error pages: a terminated web
+// content process leaves no meaningful failing document to render.
+function recoverTerminatedWebView(
+  e: KumikoWebViewError,
+  web: KumikoWebViewRef | null,
+  tabId: string,
+  currentUrl: () => string | undefined,
+): boolean {
+  if (e?.code !== "ERR_NSH_WEBVIEW_TERMINATED") return false;
+  if (!web || !claimRecovery(tabId)) return true;
+  try {
+    web.reload();
+  } catch {
+    const url = currentUrl();
+    if (url) try { web.load({ src: url }); } catch {}
+  }
+  return true;
+}
+
+function navigationLoadError(e: KumikoWebViewError, fallbackUrl: string | undefined): TabLoadError | null {
+  if (!errorPageDecision(e)) return null;
+  return {
+    url: e.url || fallbackUrl || "",
+    message: e.message,
+    domain: e.domain!,
+    nsError: e.nsError!,
+    provisional: e.provisional === true,
+  };
+}
+
 export function ViewportPanel(props: { tabId: string }) {
   const tabId = props.tabId;
-  let web!: WebViewRef;
+  let web!: KumikoWebViewRef;
   let addrInput!: any;
   const nav = signal<WebViewNavigation | null>(null);
   const editing = signal<string | null>(null);
@@ -395,31 +425,32 @@ export function ViewportPanel(props: { tabId: string }) {
   // remount the webview while its session-only error state survives.
   let errorPageLoadPending = !!loadError();
 
-  const retryErrorPage = (view: WebViewRef | null) => {
-    const error = loadError();
-    if (!error) return; // only the generated error page may command this retry
-    const url = error.url || tab()?.url || "";
-    if (!view || !url) return;
-    // An explicit load is required: the failed navigation may never have
-    // committed, and the component's src prop is only the tab's initial URL.
-    // Clearing the html-backed error state waits for this load's loadStart.
-    try {
-      view.load({ src: url });
-      // Once retry is commanded, the next start is the retry's. This also keeps
-      // a repeated identical error page (which needs no html reload) from
-      // leaving the generated-page suppression flag stuck on.
+  const retryErrorPage = (view: KumikoWebViewRef | null) => {
+    // Only the generated error page may command this retry. Once the explicit
+    // replacement load is commanded, the next start is that navigation's;
+    // clearing the html-backed error state still waits for loadStart.
+    if (retryErrorPageLoad(view, loadError(), tab()?.url ?? "")) {
       errorPageLoadPending = false;
-    } catch {}
+    }
   };
 
-  const assignWebRef = (r: WebViewRef | null) => {
+  const proceedInsecure = (view: KumikoWebViewRef | null) => {
+    // The same error-state guard applies here: web content cannot register a
+    // certificate exception unless this viewport is already showing the TLS
+    // error page for the exact failing URL being reloaded.
+    if (proceedInsecureErrorPageLoad(view, loadError(), tab()?.url ?? "")) {
+      errorPageLoadPending = false;
+    }
+  };
+
+  const assignWebRef = (r: KumikoWebViewRef | null) => {
     // While an error page is shown, reload means retry the original URL: a
     // native reload would otherwise reload the generated HTML document itself.
     const view = r ? {
       ...r,
       reload: () => (loadError() ? retryErrorPage(r) : r.reload()),
-    } as WebViewRef : null;
-    web = view as WebViewRef;
+    } as KumikoWebViewRef : null;
+    web = view as KumikoWebViewRef;
     if (view) webRefs.set(tabId, view);
     else webRefs.delete(tabId);
   };
@@ -427,6 +458,23 @@ export function ViewportPanel(props: { tabId: string }) {
   const errorHtml = () => {
     const error = loadError();
     return error ? errorPageHtml(error) : undefined;
+  };
+
+  const onWebError = (e: KumikoWebViewError) => {
+    if (recoverTerminatedWebView(e, web, tabId, () => tab()?.url)) return;
+    const error = navigationLoadError(e, tab()?.url);
+    if (!error) return;
+    errorPageLoadPending = true;
+    setTabLoadError(tabId, error);
+  };
+
+  const pageNavHooks: WebNavHooks = {
+    retryErrorPage: () => retryErrorPage(web),
+    proceedInsecure: () => proceedInsecure(web),
+  };
+
+  const onPageMessage = (e: { data: string }) => {
+    handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, pageNavHooks);
   };
 
   const submit = (text: string) => {
@@ -660,35 +708,12 @@ export function ViewportPanel(props: { tabId: string }) {
             restoreScroll();
             if (mutedTabs().has(tabId)) applyTabMute(web, true);
           }}
-          onError={(e) => {
-            // a dead web content process leaves the webview blank: reload it,
-            // rate-limited per tab so a crash-looping page cannot spin
-            if (e?.code === "ERR_NSH_WEBVIEW_TERMINATED") {
-              if (!web || !claimRecovery(tabId)) return;
-              try {
-                web.reload();
-              } catch {
-                const u = tab()?.url;
-                if (u) try { web.load({ src: u }); } catch {}
-              }
-              return;
-            }
-            if (!errorPageDecision(e)) return;
-            const url = e.url || tab()?.url || "";
-            errorPageLoadPending = true;
-            setTabLoadError(tabId, {
-              url,
-              message: e.message,
-              domain: e.domain!,
-              nsError: e.nsError!,
-              provisional: e.provisional === true,
-            });
-          }}
+          onError={onWebError}
           onDownload={(e) => handleTabDownload(tabId, e)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
           onExternalNavigation={nativeExternalNavigation}
-          onMessage={(e) => handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, () => retryErrorPage(web))}
+          onMessage={onPageMessage}
         />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
