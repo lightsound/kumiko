@@ -12,6 +12,8 @@
     "spaces-reorder.test.tsx",
     "tab-ops.test.tsx",
     "downloads.test.ts",
+    "notificationshim.test.ts",
+    "webnotifications.test.ts",
     "loadprogress.test.ts",
     "auto-sleep.test.ts",
     "recovery.test.ts",

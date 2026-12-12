@@ -1050,7 +1050,7 @@ pub(super) fn security_origin_string(origin: &AnyObject) -> String {
 }
 
 /// The origin WebKit attributes to the script message through its frameInfo.
-fn script_message_origin(message: &AnyObject) -> String {
+pub(super) fn script_message_origin(message: &AnyObject) -> String {
     // SAFETY: public WKScriptMessage.frameInfo and
     // WKFrameInfo.securityOrigin properties.
     unsafe {

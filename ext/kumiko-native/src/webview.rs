@@ -15,12 +15,14 @@ mod dialogs;
 mod downloads;
 mod geolocation;
 mod input;
+mod notification;
 mod pdf;
 mod popup;
 mod prewarm;
 
 use downloads::Downloads;
 use geolocation::Geolocation;
+use notification::WebNotifications;
 pub(crate) use prewarm::prewarm_later;
 
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
@@ -254,6 +256,8 @@ struct KumikoWebIvars {
     insecure_exceptions: RefCell<HashSet<String>>,
     /// CoreLocation backing of this one component instance's page shim.
     geolocation: Geolocation,
+    /// Web Notification backing of this one component instance's page shim.
+    notifications: WebNotifications,
     /// The webview whose page bridge this handler serves. Popup webviews use
     /// the exact configuration WebKit supplies, which can inherit this shared
     /// user-content controller; the weak owner lets the handler drop messages
@@ -390,6 +394,14 @@ define_class!(
                 .geolocation
                 .handle_script_message(&sender, message, &data)
             {
+                return;
+            }
+            if self.ivars().notifications.handle_script_message(
+                &sender,
+                message,
+                &data,
+                &self.ivars().cx,
+            ) {
                 return;
             }
             self.ivars().cx.emit("message", json!({ "data": data }));
@@ -833,6 +845,7 @@ define_class!(
         fn did_start(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             self.ivars().evaluations.navigated();
             self.ivars().geolocation.reset_for_navigation();
+            self.ivars().notifications.reset_for_navigation(&self.ivars().cx);
             self.ivars().last_progress.set(None);
             self.ivars().navigation.set(navigation.map(download_key));
             self.ivars().cx.emit("loadStart", navigation_state(web, true, self.ivars().prewarm_adopted.get()));
@@ -843,6 +856,7 @@ define_class!(
         fn process_terminated(&self, _web: &AnyObject) {
             self.ivars().evaluations.process_terminated();
             self.ivars().geolocation.reset_for_navigation();
+            self.ivars().notifications.reset_for_navigation(&self.ivars().cx);
             self.ivars().cx.emit(
                 "error",
                 json!({
@@ -901,6 +915,7 @@ impl KumikoWebHandler {
             last_progress: Cell::new(None),
             insecure_exceptions: RefCell::new(HashSet::new()),
             geolocation: Geolocation::new(),
+            notifications: WebNotifications::new(),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
             opened_file_loads: RefCell::new(HashSet::new()),
@@ -948,6 +963,11 @@ impl KumikoWebHandler {
     /// is torn down.
     fn geolocation_shutdown(&self) {
         self.ivars().geolocation.shutdown();
+    }
+
+    /// Closes this component's live host notifications before teardown.
+    fn notifications_shutdown(&self) {
+        self.ivars().notifications.shutdown(&self.ivars().cx);
     }
 
     /// Adds a session-only server-trust exception. It belongs to this handler,
@@ -1437,6 +1457,10 @@ impl WebState {
             self.run_evaluation_command(name, args);
             return;
         }
+        if name == "notificationResult" {
+            self.handler.ivars().notifications.finish_show(args);
+            return;
+        }
         if name == "closePopup" {
             let id = args
                 .get("id")
@@ -1555,6 +1579,7 @@ impl WebState {
 impl Drop for WebState {
     fn drop(&mut self) {
         self.handler.geolocation_shutdown();
+        self.handler.notifications_shutdown();
         self.evaluations.dispose();
         self.downloads.cancel_all();
         // SAFETY: breaks the cycle web view → configuration → content

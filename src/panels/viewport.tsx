@@ -14,6 +14,8 @@ import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
+import { NOTIFICATION_SCRIPT } from "../notificationshim";
+import { handleWebNotification } from "../webnotifications";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
 import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
@@ -773,7 +775,7 @@ export function ViewportPanel(props: { tabId: string }) {
           html={errorHtml()}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
-          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT}
+          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
           incognito={isIncognitoTab(t0)}
@@ -807,6 +809,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
           onExternalNavigation={nativeExternalNavigation(tabId)}
+          onWebNotification={(event) => handleWebNotification(event, (ack) => web?.acknowledgeWebNotification(ack))}
           onMessage={onPageMessage}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />

@@ -83,6 +83,8 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
 }());
 </script></body></html>"""
 
+notification_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko notification probe</title></head><body>notification probe</body></html>"""
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -104,6 +106,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/probe":
             self.send_bytes(200, probe_html, "text/html; charset=utf-8")
+        elif path == "/notification":
+            self.send_bytes(200, notification_html, "text/html; charset=utf-8")
         elif path == "/log":
             self.send_bytes(200, json.dumps(snapshot).encode(), "application/json")
         elif path in ("/control.png", "/kumiko-content-blocking-selftest/v1/pixel.png"):
@@ -176,7 +180,7 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 if [ "$#" -eq 0 ]; then
-  set -- env KUMIKO_WEBVIEW_TEST_DIALOGS=1 nsh test --target macos kumiko-webview.test.tsx
+  set -- env KUMIKO_WEBVIEW_TEST_DIALOGS=1 KUMIKO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS=http://deny.localhost:18080 nsh test --target macos kumiko-webview.test.tsx
 fi
 
 "$@"

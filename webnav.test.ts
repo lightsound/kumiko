@@ -1,6 +1,7 @@
 import { test, expect } from "nsh/test";
 import { burstWindowAdmission, classifyNavUrl, externalOpenPromptText, externalOpenPrompts, handleWebNavMessage, installNavBridge, markdownLink, NAV_BRIDGE_SCRIPT, requestExternalOpen, resetExternalOpenStateForTests, sanitizeNavUrl, webMenuItems } from "./src/webnav";
 import { installGeolocationBridge } from "./src/geolocation";
+import { installNotificationBridge } from "./src/notificationshim";
 import {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
   allGroupsInCenter, openUrlInNewTab,
@@ -685,7 +686,7 @@ const KEYWORDS = new Set([
 ]);
 
 const STANDARD_GLOBALS = new Set([
-  "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Promise",
+  "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Promise", "arguments",
   "RegExp", "Set", "String", "TypeError", "decodeURIComponent", "encodeURIComponent", "globalThis", "isFinite", "isNaN",
   "parseFloat", "parseInt", "setTimeout", "clearTimeout",
 ]);
@@ -763,6 +764,10 @@ test("navigation installer serialization has no obvious free identifiers", () =>
 
 test("geolocation installer serialization has no obvious free identifiers", () => {
   expectSelfContained(installGeolocationBridge);
+});
+
+test("notification installer serialization has no obvious free identifiers", () => {
+  expectSelfContained(installNotificationBridge);
 });
 
 test("installer free-identifier scan catches an obvious captured module binding", () => {

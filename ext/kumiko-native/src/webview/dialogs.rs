@@ -68,7 +68,16 @@ fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: usize) {
 /// Runs `alert` as a sheet where the web view has a window, else application
 /// modal. `finish` runs exactly once with the alert's modal response.
 fn present(alert: &Retained<NSAlert>, web: &AnyObject, finish: impl Fn(NSModalResponse) + 'static) {
-    auto_dismiss_in_tests(alert, 0);
+    present_with_test_button(alert, web, 0, finish);
+}
+
+fn present_with_test_button(
+    alert: &Retained<NSAlert>,
+    web: &AnyObject,
+    test_button: usize,
+    finish: impl Fn(NSModalResponse) + 'static,
+) {
+    auto_dismiss_in_tests(alert, test_button);
     if let Some(window) = window(web) {
         let key = &**alert as *const NSAlert as usize;
         SHOWN_ALERTS.with(|alerts| alerts.borrow_mut().push(alert.clone()));
@@ -223,22 +232,50 @@ pub fn media_permission(
     });
 }
 
-/// A page geolocation permission prompt. Unlike WebKit's media callback,
-/// this one belongs to kumiko's shim: the completion is ordinary Rust code
-/// that resumes or denies the queued CoreLocation requests.
-pub fn geolocation_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+/// A session-scoped permission prompt for a page capability whose completion
+/// is ordinary Rust code rather than a WebKit delegate callback.
+fn origin_permission(
+    web: &AnyObject,
+    origin: &str,
+    capability: &str,
+    finish: impl Fn(bool) + 'static,
+) {
     let name = if origin.is_empty() {
         "This page"
     } else {
         origin
     };
     let view = alert(
-        &format!("“{name}” wants to use your location"),
+        &format!("“{name}” wants to use your {capability}"),
         "Choose whether this page may use it during this session.",
     );
     view.addButtonWithTitle(&NSString::from_str("Allow"));
     view.addButtonWithTitle(&NSString::from_str("Deny"));
-    present(&view, web, move |response| {
+    // Real users always choose. The automated harness can mark one loopback
+    // origin as a deny probe; the variable is inert unless the existing
+    // debug-only KUMIKO_WEBVIEW_TEST_DIALOGS auto-dismissal is also enabled.
+    let test_button = if capability == "notifications"
+        && std::env::var("KUMIKO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS")
+            .is_ok_and(|origins| origins.split(',').any(|candidate| candidate == origin))
+    {
+        1
+    } else {
+        0
+    };
+    present_with_test_button(&view, web, test_button, move |response| {
         finish(response == NSAlertFirstButtonReturn);
     });
+}
+
+/// A page geolocation permission prompt. The completion resumes or denies
+/// the queued CoreLocation requests.
+pub fn geolocation_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+    origin_permission(web, origin, "location", finish);
+}
+
+/// A page notification permission prompt. The completion resolves the shim's
+/// permission promise and unblocks no platform API by itself: host posting is
+/// a separate browser-shell operation.
+pub fn notification_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+    origin_permission(web, origin, "notifications", finish);
 }

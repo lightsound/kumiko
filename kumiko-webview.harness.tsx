@@ -7,6 +7,8 @@ import { Input } from "nsh/base";
 import fs from "fs/promises";
 import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
+import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
+import { handleWebNotification, webNotificationDiagnostics, type WebNotificationAck } from "./src/webnotifications";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
@@ -21,6 +23,9 @@ const MAILTO_URL = "mailto:integration@example.com";
 const FAIL_URL = "http://127.0.0.1:65534/";
 const TLS_URL = "https://127.0.0.1:18443/";
 const FILE_URL = "file:///tmp/kumiko-webview-file-test.html";
+const NOTIFICATION_URL = "http://127.0.0.1:18080/notification";
+const INSECURE_NOTIFICATION_URL = "http://localhost.:18080/notification";
+const DENIED_NOTIFICATION_URL = "http://deny.localhost:18080/notification";
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 const contentProbeUrl = (mode: string, host = "127.0.0.1") => `http://${host}:18080/probe?mode=${mode}`;
@@ -73,6 +78,8 @@ let loadStarts = 0;
 let errorStateClears = 0;
 let errorOverrideClears = 0;
 let errorPageLoadPending = false;
+let simulateHostNotificationPosting = false;
+let rateLiveHostIds: string[] = [];
 
 function confirmExternalForHarness(prompt: ExternalOpenPrompt): Promise<boolean> {
   externalConfirmed.push(`${prompt.scheme}:${prompt.url}:${prompt.origin}`);
@@ -94,6 +101,18 @@ const harnessExternalOpenDeps: ExternalOpenDeps = {
   },
   confirm: confirmExternalForHarness,
 };
+
+// The first notification acknowledgement is the real NSH host result. Later
+// shim-interaction probes set the simulation flag so native show/close/tag
+// behavior can be tested even though the unsigned development host reports
+// notifications unavailable; those rewritten acknowledgements are harness
+// input only and never claim that macOS posted a banner.
+function acknowledgeWebNotificationForHarness(ack: WebNotificationAck) {
+  const forwarded = simulateHostNotificationPosting && !ack.shown
+    ? { ...ack, shown: true, outcome: `${ack.outcome}-simulated` }
+    : ack;
+  web?.acknowledgeWebNotification(forwarded);
+}
 
 function resetExternalOpenHarness() {
   for (const held of heldExternalConfirmations.splice(0)) held.resolve(false);
@@ -450,13 +469,21 @@ async function geolocationProbe() {
       }
       return 'native probe requested';
     })()`);
-    const nativeEvent = await evaluateUntil<any>(
-      "window.nativeGeoProbe && window.nativeGeoProbe.events[0]",
-      (event) => !!event,
-      "native WebKit geolocation round trip",
-      4000,
-    );
-    note(`native WebKit geolocation ${geolocationOutcome(nativeEvent, "native WebKit geolocation")}`);
+    try {
+      const nativeEvent = await evaluateUntil<any>(
+        "window.nativeGeoProbe && window.nativeGeoProbe.events[0]",
+        (event) => !!event,
+        "native WebKit geolocation round trip",
+        4000,
+      );
+      note(`native WebKit geolocation ${geolocationOutcome(nativeEvent, "native WebKit geolocation")}`);
+    } catch (error) {
+      // A development host without a TCC location answer can leave WebKit's
+      // own provider waiting on the system permission rather than producing
+      // either spec callback. That host-authorization state must not mask the
+      // fallback pipeline this harness exists to prove.
+      note(`native WebKit geolocation unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
 
     // This WebKit has a native Geolocation object, so the production shim
     // correctly deferred to it. Hide that object only inside this probe
@@ -774,6 +801,232 @@ async function pdfSaveProbe() {
   await sleep(150);
   assert(pdfSavedEvents.length === 1 && pdfFailedEvents.length === 0, `PDF events were not exactly one success: ${JSON.stringify({ saved: pdfSavedEvents, failed: pdfFailedEvents })}`);
   note(`pdf context menu ${savedPdf.bytes} bytes magic verified`);
+}
+
+async function loadNotificationProbePage(url: string, label: string) {
+  assert(web, "web view ref missing");
+  const before = loads;
+  web.load({ src: url });
+  await until(() => loads > before, label, 10000);
+  await sleep(200);
+}
+
+function showDiagnostic(title: string) {
+  return webNotificationDiagnostics().find((entry) => entry.action === "show" && entry.title === title);
+}
+
+async function createTaggedReplacementProbe() {
+  simulateHostNotificationPosting = true;
+  await evaluate<string>(`(() => {
+    window.notificationProbe.events = [];
+    const first = new Notification('tag one', { tag: 'shared-tag', silent: true });
+    first.onshow = () => window.notificationProbe.events.push('tag-one:show');
+    first.onclose = () => window.notificationProbe.events.push('tag-one:close');
+    first.onerror = () => window.notificationProbe.events.push('tag-one:error');
+    window.notificationProbe.tagOne = first;
+    return 'tag one created';
+  })()`);
+  await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (events) => events.includes("tag-one:show"),
+    "simulated first tagged notification show",
+  );
+  await evaluate<string>(`(() => {
+    const second = new Notification('tag two', { tag: 'shared-tag', silent: true });
+    second.onshow = () => window.notificationProbe.events.push('tag-two:show');
+    second.onclose = () => window.notificationProbe.events.push('tag-two:close');
+    second.onerror = () => window.notificationProbe.events.push('tag-two:error');
+    window.notificationProbe.tagTwo = second;
+    return 'tag two created';
+  })()`);
+  const events = await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (value) => value.includes("tag-one:close") && value.includes("tag-two:show"),
+    "tag replacement close and show events",
+  );
+  assert(events.indexOf("tag-one:close") < events.indexOf("tag-two:show"), `tag replacement ordering ${JSON.stringify(events)}`);
+  const firstDiagnostic = showDiagnostic("tag one");
+  assert(firstDiagnostic, "first tagged notification diagnostic missing");
+  await until(
+    () => webNotificationDiagnostics().some((entry) => entry.action === "close" && entry.hostId === firstDiagnostic.hostId),
+    "tag replacement host close diagnostic",
+  );
+  note("same-tag notification replaced with close event");
+}
+
+async function rateLimitProbe() {
+  await evaluate<string>(`(() => {
+    window.notificationProbe.events = [];
+    for (const title of ['rate one', 'rate two', 'rate three']) {
+      const notification = new Notification(title, { silent: true });
+      notification.onshow = () => window.notificationProbe.events.push(title + ':show');
+      notification.onclose = () => window.notificationProbe.events.push(title + ':close');
+      notification.onerror = () => window.notificationProbe.events.push(title + ':error');
+      if (title === 'rate one') window.notificationProbe.rateOne = notification;
+    }
+    return 'rate window notifications created';
+  })()`);
+  await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (events) => ["rate one:show", "rate two:show", "rate three:show"].every((event) => events.includes(event)),
+    "three admitted rate-window notifications",
+  );
+  const rateTwo = showDiagnostic("rate two");
+  const rateThree = showDiagnostic("rate three");
+  assert(rateTwo && rateThree, "live rate-window host diagnostics missing");
+  rateLiveHostIds = [rateTwo.hostId, rateThree.hostId];
+  const beforeFourth = webNotificationDiagnostics().length;
+  await evaluate<string>(`(() => {
+    const fourth = new Notification('rate four', { silent: true });
+    fourth.onshow = () => window.notificationProbe.events.push('rate four:show');
+    fourth.onerror = (event) => window.notificationProbe.events.push('rate four:error:' + (event.message || ''));
+    return 'fourth created';
+  })()`);
+  const events = await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (value) => value.some((event) => event.startsWith("rate four:error:")),
+    "fourth notification rate-limit error",
+  );
+  assert(events.some((event) => event.includes("rate limit")), `rate-limit error events ${JSON.stringify(events)}`);
+  assert(!events.includes("rate four:show"), `rate-limited notification showed: ${JSON.stringify(events)}`);
+  await sleep(200);
+  const newDiagnostics = webNotificationDiagnostics().slice(0, webNotificationDiagnostics().length - beforeFourth);
+  assert(!newDiagnostics.some((entry) => entry.title === "rate four"), `rate-limited notification reached host diagnostics ${JSON.stringify(newDiagnostics)}`);
+  await evaluate<string>("window.notificationProbe.rateOne.close(); 'rate one close requested'");
+  await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (value) => value.includes("rate one:close"),
+    "explicit notification close event",
+  );
+  note("notification rate limit dropped fourth and close reached host path");
+}
+
+async function deniedNotificationProbe() {
+  await loadNotificationProbePage(DENIED_NOTIFICATION_URL, "denied notification probe load");
+  const before = webNotificationDiagnostics().length;
+  const initial = await evaluate<any>(`(() => ({
+    secure: window.isSecureContext,
+    permission: Notification.permission,
+  }))()`);
+  assert(initial.secure === true, `deny.localhost probe unexpectedly insecure ${JSON.stringify(initial)}`);
+  assert(initial.permission === "default", `denied probe initial permission ${JSON.stringify(initial)}`);
+  await evaluate<string>(`(() => {
+    window.notificationProbe = { deniedPermission: '' };
+    Notification.requestPermission((value) => { window.notificationProbe.deniedPermission = 'callback:' + value; })
+      .then((value) => { window.notificationProbe.deniedPermission += '|promise:' + value; });
+    return 'deny permission requested';
+  })()`);
+  const outcome = await evaluateUntil<string>(
+    "window.notificationProbe.deniedPermission",
+    (value) => value.includes("promise:"),
+    "notification permission denial",
+    6000,
+  );
+  assert(outcome.includes("callback:denied") && outcome.includes("promise:denied"), `denied permission outcome ${outcome}`);
+  assert((await evaluate<string>("Notification.permission")) === "denied", "static permission did not become denied");
+  await evaluate<string>("new Notification('denied hidden'); 'denied notification constructed'");
+  await sleep(250);
+  assert(webNotificationDiagnostics().length === before, "denied notification reached host diagnostics");
+  note("notification permission prompt denial stayed silent");
+}
+
+async function insecureNotificationProbe() {
+  await loadNotificationProbePage(INSECURE_NOTIFICATION_URL, "insecure notification probe load");
+  await until(
+    () => rateLiveHostIds.every((hostId) => webNotificationDiagnostics().some((entry) => entry.action === "close" && entry.hostId === hostId)),
+    "navigation close diagnostics for live notifications",
+  );
+  note("navigation closed live notifications through host path");
+  const before = webNotificationDiagnostics().length;
+  const initial = await evaluate<any>(`(() => ({
+    secure: window.isSecureContext,
+    permission: Notification.permission,
+    dispatch: typeof window.__kumikoNotifDispatch,
+  }))()`);
+  assert(initial.secure === false, `localhost. probe unexpectedly secure ${JSON.stringify(initial)}`);
+  assert(initial.permission === "denied", `insecure notification permission ${JSON.stringify(initial)}`);
+  await evaluate<string>(`(() => {
+    window.notificationProbe = {};
+    window.notificationProbe.insecurePermission = '';
+    Notification.requestPermission((value) => { window.notificationProbe.insecurePermission = 'callback:' + value; })
+      .then((value) => { window.notificationProbe.insecurePermission += '|promise:' + value; });
+    new Notification('insecure hidden');
+    return 'insecure notification requested';
+  })()`);
+  const outcome = await evaluateUntil<string>(
+    "window.notificationProbe.insecurePermission",
+    (value) => value.includes("promise:"),
+    "insecure notification permission denial",
+  );
+  assert(outcome.includes("callback:denied") && outcome.includes("promise:denied"), `insecure permission outcome ${outcome}`);
+  await sleep(200);
+  assert(webNotificationDiagnostics().length === before, "insecure notification reached host diagnostics");
+  note("insecure localhost. context auto-denied without host post");
+}
+
+async function notificationProbes() {
+  simulateHostNotificationPosting = false;
+  await deniedNotificationProbe();
+  await loadNotificationProbePage(NOTIFICATION_URL, "secure notification probe load");
+  const exposed = await evaluate<any>(`(() => ({
+    secure: window.isSecureContext,
+    type: typeof Notification,
+    permission: Notification.permission,
+    dispatch: typeof window.__kumikoNotifDispatch,
+  }))()`);
+  assert(exposed.secure === true, `loopback probe unexpectedly insecure ${JSON.stringify(exposed)}`);
+  assert(exposed.type === "function" && exposed.dispatch === "function", `notification shim exposure ${JSON.stringify(exposed)}`);
+  assert(exposed.permission === "default", `initial notification permission ${JSON.stringify(exposed)}`);
+
+  const beforeDefaultConstructor = webNotificationDiagnostics().length;
+  await evaluate<string>("new Notification('before permission'); 'constructed before permission'");
+  await sleep(250);
+  assert(webNotificationDiagnostics().length === beforeDefaultConstructor, "constructor before permission reached host diagnostics");
+
+  await evaluate<string>(`(() => {
+    window.notificationProbe = { events: [], permission: '', callback: '' };
+    Notification.requestPermission((value) => { window.notificationProbe.callback = value; })
+      .then((value) => { window.notificationProbe.permission = value; });
+    return 'permission requested';
+  })()`);
+  const permission = await evaluateUntil<string>(
+    "window.notificationProbe.permission",
+    (value) => value === "granted",
+    "notification permission grant",
+    6000,
+  );
+  assert(permission === "granted", `notification permission ${permission}`);
+  assert((await evaluate<string>("window.notificationProbe.callback")) === "granted", "legacy permission callback was not granted");
+  assert((await evaluate<string>("Notification.permission")) === "granted", "static permission did not become granted");
+  note("notification permission prompt accepted for loopback origin");
+
+  const rateWindowStartedAt = Date.now();
+  await evaluate<string>(`(() => {
+    const first = new Notification('host roundtrip', { body: 'host body', tag: 'first-tag', silent: true });
+    first.onshow = () => window.notificationProbe.events.push('first:show');
+    first.onerror = (event) => window.notificationProbe.events.push('first:error:' + (event.message || ''));
+    window.notificationProbe.first = first;
+    return 'first notification created';
+  })()`);
+  await until(() => !!showDiagnostic("host roundtrip"), "host notification diagnostic");
+  const hostDiagnostic = showDiagnostic("host roundtrip");
+  assert(hostDiagnostic, "host notification diagnostic missing");
+  assert(hostDiagnostic.origin === "http://127.0.0.1:18080", `diagnostic origin ${JSON.stringify(hostDiagnostic)}`);
+  assert(hostDiagnostic.permission === "unavailable", `development host notification permission ${JSON.stringify(hostDiagnostic)}`);
+  assert(hostDiagnostic.posted === false, `unsigned development host unexpectedly posted ${JSON.stringify(hostDiagnostic)}`);
+  const firstEvents = await evaluateUntil<string[]>(
+    "window.notificationProbe.events",
+    (events) => events.some((event) => event.startsWith("first:error:")),
+    "host-unavailable notification error event",
+  );
+  assert(!firstEvents.includes("first:show"), `unavailable host produced a show event ${JSON.stringify(firstEvents)}`);
+  note("host handoff reached NSH Notifications; dev host unavailable produced error");
+
+  await createTaggedReplacementProbe();
+  const remainingRateWindow = Math.max(0, 10_300 - (Date.now() - rateWindowStartedAt));
+  await sleep(remainingRateWindow);
+  await rateLimitProbe();
+  await insecureNotificationProbe();
 }
 
 async function run() {
@@ -1142,6 +1395,8 @@ async function run() {
 
     await shellFileNavigationProbes();
 
+    await notificationProbes();
+
     status.set("PHASE2 PASS");
   } catch (error) {
     fail(error);
@@ -1189,7 +1444,7 @@ function Harness() {
         baseUrl={BASE}
         pageZoom={zoom()}
         desktop={{ allowsBackForwardNavigationGestures: true }}
-        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT}
+        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
         ref={(node) => {
           web = node;
           if (node && !started) {
@@ -1221,6 +1476,7 @@ function Harness() {
             harnessExternalOpenDeps,
           );
         }}
+        onWebNotification={(event) => handleWebNotification(event, acknowledgeWebNotificationForHarness)}
         onMessage={(event) => {
           bridgeMessages.push(event.data);
           handleBridgeMessage(event.data);

@@ -13,6 +13,7 @@ import {
   type WebViewRef,
 } from "nsh";
 import process from "process";
+import type { WebNotificationAck, WebNotificationEvent } from "../webnotifications";
 
 type KumikoWebViewNativeProps = {
   src?: string;
@@ -65,6 +66,7 @@ export type KumikoWebViewPdfSaveFailed = {
   message: string;
 };
 export type KumikoWebViewProgress = { progress: number };
+export type KumikoWebViewNotification = WebNotificationEvent;
 // The native side adds data-store persistence and prewarm adoption diagnostics;
 // the real-machine harness uses them as incognito and first-webview proofs.
 export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean; prewarmAdopted?: boolean };
@@ -81,6 +83,8 @@ export type KumikoWebViewRef = WebViewRef & {
   savePdf: () => void;
   // Applies the global protection decision in command order before an immediate reload.
   setContentBlocking: (enabled: boolean) => void;
+  // Returns the browser shell's host-notification result to the native shim owner.
+  acknowledgeWebNotification: (ack: WebNotificationAck) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -109,6 +113,7 @@ type KumikoWebViewNativeEvents = {
   popup: KumikoWebViewPopup;
   popupWindow: KumikoWebViewPopupWindow;
   externalNavigation: KumikoWebViewExternalNavigation;
+  webNotification: WebNotificationEvent;
 };
 
 const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebViewNativeEvents>(
@@ -143,6 +148,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "popup",
       "popupWindow",
       "externalNavigation",
+      "webNotification",
     ],
   },
 );
@@ -176,6 +182,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onProgress?: (e: KumikoWebViewProgress) => void;
     onPdfSaved?: (e: KumikoWebViewPdfSaved) => void;
     onPdfSaveFailed?: (e: KumikoWebViewPdfSaveFailed) => void;
+    onWebNotification?: (e: KumikoWebViewNotification) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -249,6 +256,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     startDownload: (url) => command("startDownload", { url }),
     savePdf: () => command("savePdf"),
     setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
+    acknowledgeWebNotification: (ack) => command("notificationResult", ack),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {
