@@ -12,6 +12,7 @@ import {
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
+import { GEOLOCATION_SCRIPT } from "../geolocation";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
 import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
@@ -740,7 +741,7 @@ export function ViewportPanel(props: { tabId: string }) {
           html={errorHtml()}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
-          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT}
+          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
           onLoadStart={() => {

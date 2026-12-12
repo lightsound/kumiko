@@ -18,6 +18,7 @@
     "errorpage.test.ts",
     "history.test.tsx",
     "webnav.test.ts",
+    "geolocation.test.ts",
     "searchengine.test.ts",
     "zoom-media.test.ts",
     "space-favorites.test.tsx",

@@ -1,0 +1,1100 @@
+//! CoreLocation backing for the page-side `navigator.geolocation` shim.
+//!
+//! On WebKit versions without a native geolocation provider, the page-side
+//! shim posts `kumiko:geolocation:*` messages and this module answers them
+//! with public CLLocationManager API. macOS 27 WebKit can instead ask for
+//! permission itself; both paths share this module's session-only origin
+//! consent. All objects and callbacks in this module are main-thread only.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    ffi::CStr,
+    rc::{Rc, Weak},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use nsh_core::JsonValue;
+use objc2::{
+    DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Bool},
+};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use serde_json::json;
+
+use super::{class, dialogs, evaluate_javascript};
+
+/// The caps applied to untrusted page options. They are deliberately generous:
+/// normal web uses are seconds to minutes, while unbounded values must not
+/// keep native timers or stale-cache acceptance alive forever.
+const MAX_TIMEOUT_MS: f64 = 60_000.0;
+const MAXIMUM_AGE_CAP_MS: f64 = 3_600_000.0;
+/// A fix this recent is the fix CoreLocation just acquired rather than a
+/// cached position, even when the web maximumAge is its default zero.
+const CURRENT_FIX_GRACE_MS: f64 = 1_000.0;
+
+const PERMISSION_DENIED: u32 = 1;
+const POSITION_UNAVAILABLE: u32 = 2;
+const TIMEOUT: u32 = 3;
+
+static CORELOCATION_PATH: &CStr = c"/System/Library/Frameworks/CoreLocation.framework/CoreLocation";
+
+fn marker() -> MainThreadMarker {
+    MainThreadMarker::new().expect("geolocation runs on the main thread")
+}
+
+fn corelocation() -> bool {
+    // SAFETY: loads the public system framework; the handle is never closed.
+    !unsafe { libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY) }.is_null()
+}
+
+/// Reads one exported CLLocationAccuracy constant from CoreLocation. These
+/// are public documented constants; dynamic lookup keeps the framework a
+/// first-use dependency of the webview rather than of the process.
+fn accuracy_constant(name: &CStr) -> Option<f64> {
+    if !corelocation() {
+        return None;
+    }
+    // SAFETY: the framework is loaded above; the symbol names public constant
+    // doubles and the process never unloads the framework handle.
+    unsafe {
+        let handle = libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY);
+        if handle.is_null() {
+            return None;
+        }
+        let symbol = libc::dlsym(handle, name.as_ptr());
+        (!symbol.is_null()).then(|| *(symbol as *const f64))
+    }
+}
+
+fn desired_accuracy(high_accuracy: bool) -> f64 {
+    let name = if high_accuracy {
+        c"kCLLocationAccuracyBest"
+    } else {
+        c"kCLLocationAccuracyHundredMeters"
+    };
+    accuracy_constant(name).unwrap_or(if high_accuracy { -2.0 } else { 100.0 })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Coordinate {
+    latitude: f64,
+    longitude: f64,
+}
+
+// SAFETY: the layout and encoding of CoreLocation's documented
+// CLLocationCoordinate2D (`{?=dd}`).
+unsafe impl Encode for Coordinate {
+    const ENCODING: Encoding = Encoding::Struct("?", &[f64::ENCODING, f64::ENCODING]);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GeoOptions {
+    enable_high_accuracy: bool,
+    timeout_ms: Option<f64>,
+    maximum_age_ms: f64,
+}
+
+fn nonnegative_ms(value: Option<&JsonValue>, cap: f64) -> Option<f64> {
+    value
+        .and_then(|value| value.as_f64())
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0).min(cap))
+}
+
+/// Validates and clamps the untrusted page options. Unknown fields are not
+/// represented here and therefore cannot reach CoreLocation.
+fn parse_options(value: Option<&JsonValue>) -> GeoOptions {
+    let Some(object) = value.and_then(|value| value.as_object()) else {
+        return GeoOptions::default();
+    };
+    GeoOptions {
+        enable_high_accuracy: object
+            .get("enableHighAccuracy")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        timeout_ms: nonnegative_ms(object.get("timeout"), MAX_TIMEOUT_MS),
+        maximum_age_ms: nonnegative_ms(object.get("maximumAge"), MAXIMUM_AGE_CAP_MS).unwrap_or(0.0),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    SiteGate,
+    SystemGate,
+    Active,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceMode {
+    Idle,
+    Single(u32),
+    Continuous,
+}
+
+struct GeoRequest {
+    watch: bool,
+    options: GeoOptions,
+    stage: Stage,
+    order: u64,
+    timeout_generation: u64,
+    answered_once: bool,
+}
+
+/// One consumer of a per-origin consent answer: either a shim request that
+/// continues into the system/CoreLocation gate, or WebKit's own macOS 27
+/// geolocation permission callback.
+enum SiteWaiter {
+    Request(u32),
+    Permission(Box<dyn Fn(bool)>),
+}
+
+struct GeoInner {
+    web: RefCell<Option<objc2::rc::Weak<AnyObject>>>,
+    manager: RefCell<Option<Retained<AnyObject>>>,
+    delegate: RefCell<Option<Retained<KumikoLocationDelegate>>>,
+    requests: RefCell<HashMap<u32, GeoRequest>>,
+    site_memory: RefCell<HashMap<String, bool>>,
+    site_prompting: RefCell<HashSet<String>>,
+    site_waiting: RefCell<HashMap<String, Vec<SiteWaiter>>>,
+    authorization_requested: Cell<bool>,
+    mode: Cell<ServiceMode>,
+    suppressed_single_error: Cell<Option<u32>>,
+    sequence: Cell<u64>,
+    shutdown: Cell<bool>,
+}
+
+impl GeoInner {
+    fn next_sequence(&self) -> u64 {
+        let next = self.sequence.get() + 1;
+        self.sequence.set(next);
+        next
+    }
+}
+
+struct KumikoLocationDelegateIvars {
+    inner: Weak<GeoInner>,
+}
+
+define_class!(
+    /// CLLocationManagerDelegate implementation. The selectors are the
+    /// documented public methods in CoreLocation's CLLocationManagerDelegate.h:
+    /// `locationManager:didUpdateLocations:` (macOS 10.9), `didFailWithError`,
+    /// and `locationManagerDidChangeAuthorization:` (macOS 11).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = KumikoLocationDelegateIvars]
+    #[name = "KumikoLocationDelegate"]
+    struct KumikoLocationDelegate;
+
+    unsafe impl NSObjectProtocol for KumikoLocationDelegate {}
+
+    impl KumikoLocationDelegate {
+        #[unsafe(method(locationManager:didUpdateLocations:))]
+        fn did_update_locations(&self, _manager: &AnyObject, locations: &AnyObject) {
+            if let Some(inner) = self.ivars().inner.upgrade() {
+                did_update_locations(&inner, locations);
+            }
+        }
+
+        #[unsafe(method(locationManager:didFailWithError:))]
+        fn did_fail_with_error(&self, _manager: &AnyObject, error: &AnyObject) {
+            if let Some(inner) = self.ivars().inner.upgrade() {
+                did_fail_with_error(&inner, error);
+            }
+        }
+
+        #[unsafe(method(locationManagerDidChangeAuthorization:))]
+        fn did_change_authorization(&self, manager: &AnyObject) {
+            if let Some(inner) = self.ivars().inner.upgrade() {
+                did_change_authorization(&inner, manager);
+            }
+        }
+    }
+);
+
+impl KumikoLocationDelegate {
+    fn new(mtm: MainThreadMarker, inner: &Rc<GeoInner>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(KumikoLocationDelegateIvars {
+            inner: Rc::downgrade(inner),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// One component instance's geolocation service. Cloning the handle is cheap;
+/// the object graph itself is the shared main-thread `GeoInner`.
+#[derive(Clone)]
+pub struct Geolocation {
+    inner: Rc<GeoInner>,
+}
+
+impl Geolocation {
+    pub fn new() -> Self {
+        Self {
+            inner: Rc::new(GeoInner {
+                web: RefCell::new(None),
+                manager: RefCell::new(None),
+                delegate: RefCell::new(None),
+                requests: RefCell::new(HashMap::new()),
+                site_memory: RefCell::new(HashMap::new()),
+                site_prompting: RefCell::new(HashSet::new()),
+                site_waiting: RefCell::new(HashMap::new()),
+                authorization_requested: Cell::new(false),
+                mode: Cell::new(ServiceMode::Idle),
+                suppressed_single_error: Cell::new(None),
+                sequence: Cell::new(0),
+                shutdown: Cell::new(false),
+            }),
+        }
+    }
+
+    /// Handles one script message body. Returns whether it belonged to the
+    /// geolocation namespace, including malformed geolocation payloads (which
+    /// are deliberately not forwarded to the browser shell).
+    pub fn handle_script_message(&self, web: &AnyObject, message: &AnyObject, data: &str) -> bool {
+        let Ok(value) = serde_json::from_str::<JsonValue>(data) else {
+            return false;
+        };
+        let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
+            return false;
+        };
+        if !kind.starts_with("kumiko:geolocation:") {
+            return false;
+        }
+        *self.inner.web.borrow_mut() = Some(objc2::rc::Weak::from(web));
+        let Some(id) = value
+            .get("id")
+            .and_then(|id| id.as_u64())
+            .and_then(|id| u32::try_from(id).ok())
+            .filter(|id| *id != 0)
+        else {
+            return true;
+        };
+        if kind == "kumiko:geolocation:clear" {
+            self.clear(id);
+            return true;
+        }
+        if !matches!(kind, "kumiko:geolocation:get" | "kumiko:geolocation:watch") {
+            return true;
+        }
+        if self.inner.requests.borrow().contains_key(&id) {
+            log::warn!("kumiko/webview: ignored duplicate geolocation request id {id}");
+            return true;
+        }
+        let options = parse_options(value.get("options"));
+        let order = self.inner.next_sequence();
+        let generation = self.inner.next_sequence();
+        self.inner.requests.borrow_mut().insert(
+            id,
+            GeoRequest {
+                watch: kind == "kumiko:geolocation:watch",
+                options,
+                stage: Stage::SiteGate,
+                order,
+                timeout_generation: generation,
+                answered_once: false,
+            },
+        );
+        if let Some(timeout) = options.timeout_ms {
+            schedule_timeout(&self.inner, id, timeout, generation);
+        }
+        let origin = script_message_origin(message);
+        self.gate_site(web, origin, id);
+        true
+    }
+
+    /// A main-frame navigation invalidates every page callback and every id
+    /// namespace. The new document starts with no watches, exactly as a real
+    /// geolocation implementation would.
+    pub fn reset_for_navigation(&self) {
+        self.inner.requests.borrow_mut().clear();
+        // Navigation invalidates shim request ids, but not a WebKit permission
+        // completion already waiting on the same alert: that completion is a
+        // borrowed WebKit callback and must still be answered exactly once.
+        let mut site_waiting = self.inner.site_waiting.borrow_mut();
+        for waiters in site_waiting.values_mut() {
+            waiters.retain(|waiter| matches!(waiter, SiteWaiter::Permission(_)));
+        }
+        site_waiting.retain(|_, waiters| !waiters.is_empty());
+        drop(site_waiting);
+        self.inner.mode.set(ServiceMode::Idle);
+        self.inner.suppressed_single_error.set(None);
+        if let Some(manager) = self.inner.manager.borrow().as_ref() {
+            // SAFETY: documented CLLocationManager stop method.
+            unsafe {
+                let _: () = msg_send![&**manager, stopUpdatingLocation];
+            }
+        }
+    }
+
+    /// Stops CoreLocation and breaks the delegate edge before teardown.
+    pub fn shutdown(&self) {
+        self.inner.shutdown.set(true);
+        self.reset_for_navigation();
+        if let Some(manager) = self.inner.manager.borrow().as_ref() {
+            // SAFETY: documented CLLocationManager delegate property.
+            unsafe {
+                let _: () = msg_send![&**manager, setDelegate: std::ptr::null::<AnyObject>()];
+            }
+        }
+    }
+
+    fn clear(&self, id: u32) {
+        let removed = self.inner.requests.borrow_mut().remove(&id).is_some();
+        if !removed {
+            return;
+        }
+        self.inner
+            .site_waiting
+            .borrow_mut()
+            .values_mut()
+            .for_each(|waiters| {
+                waiters.retain(
+                    |waiter| !matches!(waiter, SiteWaiter::Request(waiting) if *waiting == id),
+                );
+            });
+        if self.inner.mode.get() == ServiceMode::Single(id) {
+            self.inner.mode.set(ServiceMode::Idle);
+            if let Some(manager) = self.inner.manager.borrow().as_ref() {
+                // SAFETY: documented CLLocationManager stop method; this is
+                // also the documented cancellation of an outstanding requestLocation.
+                unsafe {
+                    let _: () = msg_send![&**manager, stopUpdatingLocation];
+                }
+            }
+        }
+        reconcile_service(&self.inner);
+    }
+
+    /// WebKit's macOS 27 geolocation permission delegate uses the same
+    /// session-only per-origin consent as the shim. Unlike a shim request, its
+    /// answer goes straight back to WebKit; WebKit/CoreLocation then enforce
+    /// the system authorization themselves.
+    pub fn request_webview_permission(
+        &self,
+        web: &AnyObject,
+        origin: String,
+        finish: impl Fn(bool) + 'static,
+    ) {
+        self.gate_site_waiter(web, origin, SiteWaiter::Permission(Box::new(finish)));
+    }
+
+    /// Per-origin session consent runs before any CLLocationManager object is
+    /// touched. The origin comes from WebKit's script-message frameInfo, never
+    /// from the page-controlled JSON body.
+    fn gate_site(&self, web: &AnyObject, origin: String, id: u32) {
+        self.gate_site_waiter(web, origin, SiteWaiter::Request(id));
+    }
+
+    fn gate_site_waiter(&self, web: &AnyObject, origin: String, waiter: SiteWaiter) {
+        if let Some(granted) = self.inner.site_memory.borrow().get(&origin).copied() {
+            self.answer_site_waiter(origin, waiter, granted);
+            return;
+        }
+        self.inner
+            .site_waiting
+            .borrow_mut()
+            .entry(origin.clone())
+            .or_default()
+            .push(waiter);
+        if !self
+            .inner
+            .site_prompting
+            .borrow_mut()
+            .insert(origin.clone())
+        {
+            return;
+        }
+        let inner = self.inner.clone();
+        let prompt_origin = origin.clone();
+        dialogs::geolocation_permission(web, &prompt_origin, move |granted| {
+            inner.site_prompting.borrow_mut().remove(&origin);
+            inner
+                .site_memory
+                .borrow_mut()
+                .insert(origin.clone(), granted);
+            let waiters = inner
+                .site_waiting
+                .borrow_mut()
+                .remove(&origin)
+                .unwrap_or_default();
+            for waiter in waiters {
+                match waiter {
+                    SiteWaiter::Request(id) => site_answer(&inner, origin.clone(), id, granted),
+                    SiteWaiter::Permission(finish) => finish(granted),
+                }
+            }
+            reconcile_service(&inner);
+        });
+    }
+
+    fn answer_site_waiter(&self, origin: String, waiter: SiteWaiter, granted: bool) {
+        match waiter {
+            SiteWaiter::Request(id) => self.site_answer(origin, id, granted),
+            SiteWaiter::Permission(finish) => finish(granted),
+        }
+    }
+
+    fn site_answer(&self, origin: String, id: u32, granted: bool) {
+        site_answer(&self.inner, origin, id, granted);
+    }
+}
+
+fn site_answer(inner: &Rc<GeoInner>, _origin: String, id: u32, granted: bool) {
+    if !granted {
+        fail_request(
+            inner,
+            id,
+            PERMISSION_DENIED,
+            "Location permission was denied for this origin",
+            true,
+        );
+        return;
+    }
+    {
+        let mut requests = inner.requests.borrow_mut();
+        let Some(request) = requests.get_mut(&id) else {
+            return;
+        };
+        if request.stage != Stage::SiteGate {
+            return;
+        }
+        request.stage = Stage::SystemGate;
+    }
+    gate_system(inner, id);
+}
+
+fn ensure_manager(inner: &Rc<GeoInner>) -> Option<Retained<AnyObject>> {
+    if let Some(manager) = inner.manager.borrow().as_ref() {
+        return Some(manager.clone());
+    }
+    if !corelocation() {
+        return None;
+    }
+    // SAFETY: public CLLocationManager creation and delegate assignment.
+    unsafe {
+        let cls = class(c"CLLocationManager")?;
+        let manager: Retained<AnyObject> = msg_send![cls, new];
+        let delegate = KumikoLocationDelegate::new(marker(), inner);
+        let _: () = msg_send![&manager, setDelegate: &*delegate];
+        *inner.delegate.borrow_mut() = Some(delegate);
+        *inner.manager.borrow_mut() = Some(manager.clone());
+        Some(manager)
+    }
+}
+
+fn usage_description_present() -> bool {
+    // Apple documents NSLocationUsageDescription for macOS. The WhenInUse key
+    // is accepted as a second form because CoreLocation's cross-platform
+    // requestWhenInUseAuthorization documentation names it and some macOS
+    // versions have honored it.
+    for key in [
+        "NSLocationUsageDescription",
+        "NSLocationWhenInUseUsageDescription",
+    ] {
+        // SAFETY: Foundation's public NSBundle info-dictionary lookup.
+        unsafe {
+            let Some(bundle_class) = class(c"NSBundle") else {
+                continue;
+            };
+            let bundle: Retained<AnyObject> = msg_send![bundle_class, mainBundle];
+            let value: Option<Retained<AnyObject>> = msg_send![
+                &bundle,
+                objectForInfoDictionaryKey: &*NSString::from_str(key)
+            ];
+            if value.is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn location_services_enabled() -> bool {
+    // SAFETY: documented CLLocationManager class property.
+    unsafe {
+        let Some(cls) = class(c"CLLocationManager") else {
+            return false;
+        };
+        let enabled: Bool = msg_send![cls, locationServicesEnabled];
+        enabled.as_bool()
+    }
+}
+
+fn authorization_status(manager: &AnyObject) -> i32 {
+    // SAFETY: documented macOS 11 CLLocationManager authorizationStatus property.
+    unsafe { msg_send![manager, authorizationStatus] }
+}
+
+fn gate_system(inner: &Rc<GeoInner>, id: u32) {
+    if inner.shutdown.get() {
+        return;
+    }
+    if !usage_description_present() {
+        fail_request(
+            inner,
+            id,
+            PERMISSION_DENIED,
+            "The host app does not declare location usage in its Info.plist",
+            true,
+        );
+        return;
+    }
+    if !location_services_enabled() {
+        fail_request(
+            inner,
+            id,
+            POSITION_UNAVAILABLE,
+            "Location services are unavailable",
+            true,
+        );
+        return;
+    }
+    let Some(manager) = ensure_manager(inner) else {
+        fail_request(
+            inner,
+            id,
+            POSITION_UNAVAILABLE,
+            "CoreLocation is unavailable",
+            true,
+        );
+        return;
+    };
+    match authorization_status(&manager) {
+        // kCLAuthorizationStatusAuthorizedAlways/Authorized = 3;
+        // kCLAuthorizationStatusAuthorizedWhenInUse = 4 (not produced on macOS,
+        // but accepting it is harmless if a shared runtime ever reports it).
+        3 | 4 => activate_request(inner, id),
+        // kCLAuthorizationStatusRestricted = 1, Denied = 2.
+        1 | 2 => fail_request(
+            inner,
+            id,
+            PERMISSION_DENIED,
+            "The host app is not authorized to use location services",
+            true,
+        ),
+        // kCLAuthorizationStatusNotDetermined = 0. Apple documents macOS
+        // authorization as automatic when a location service starts, so the
+        // request must not remain queued behind requestWhenInUseAuthorization:
+        // call that documented API and start the service as the trigger.
+        0 => {
+            if !inner.authorization_requested.replace(true) {
+                // SAFETY: documented CLLocationManager requestWhenInUseAuthorization
+                // (macOS 10.15). It is a no-op without the Info.plist usage key;
+                // that case is rejected before this point.
+                unsafe {
+                    let _: () = msg_send![&manager, requestWhenInUseAuthorization];
+                }
+            }
+            activate_request(inner, id);
+        }
+        _ => fail_request(
+            inner,
+            id,
+            POSITION_UNAVAILABLE,
+            "CoreLocation returned an unknown authorization state",
+            true,
+        ),
+    }
+}
+
+fn activate_request(inner: &Rc<GeoInner>, id: u32) {
+    {
+        let mut requests = inner.requests.borrow_mut();
+        let Some(request) = requests.get_mut(&id) else {
+            return;
+        };
+        if request.stage == Stage::Active {
+            return;
+        }
+        request.stage = Stage::Active;
+    }
+    reconcile_service(inner);
+}
+
+fn did_change_authorization(inner: &Rc<GeoInner>, manager: &AnyObject) {
+    // Services are already started in notDetermined state because that is the
+    // documented macOS prompt trigger. The important transition here is a
+    // later denial/restriction, which invalidates every active request.
+    if matches!(authorization_status(manager), 1 | 2) {
+        fail_all_requests(
+            inner,
+            PERMISSION_DENIED,
+            "The host app is not authorized to use location services",
+        );
+    }
+}
+
+fn active_requests(inner: &Rc<GeoInner>) -> Vec<(u32, bool, bool, u64)> {
+    let mut active: Vec<_> = inner
+        .requests
+        .borrow()
+        .iter()
+        .filter_map(|(id, request)| {
+            (request.stage == Stage::Active).then_some((
+                *id,
+                request.watch,
+                request.options.enable_high_accuracy,
+                request.order,
+            ))
+        })
+        .collect();
+    active.sort_by_key(|(_, _, _, order)| *order);
+    active
+}
+
+fn reconcile_service(inner: &Rc<GeoInner>) {
+    if inner.shutdown.get() {
+        return;
+    }
+    let active = active_requests(inner);
+    let has_watch = active.iter().any(|(_, watch, _, _)| *watch);
+    let next_get = active
+        .iter()
+        .find(|(_, watch, _, _)| !*watch)
+        .map(|(id, _, high, _)| (*id, *high));
+    let Some(manager) = inner.manager.borrow().as_ref().cloned() else {
+        return;
+    };
+    if has_watch {
+        let high = active.iter().any(|(_, _, high, _)| *high);
+        // SAFETY: documented CLLocationManager desiredAccuracy and
+        // startUpdatingLocation. Starting updates cancels an outstanding
+        // requestLocation; that single request stays active and is answered
+        // from the continuous stream instead.
+        unsafe {
+            let _: () = msg_send![&manager, setDesiredAccuracy: desired_accuracy(high)];
+        }
+        if let ServiceMode::Single(id) = inner.mode.get() {
+            inner.suppressed_single_error.set(Some(id));
+        }
+        if inner.mode.get() != ServiceMode::Continuous {
+            inner.mode.set(ServiceMode::Continuous);
+            unsafe {
+                let _: () = msg_send![&manager, startUpdatingLocation];
+            }
+        }
+        return;
+    }
+    if inner.mode.get() == ServiceMode::Continuous {
+        // SAFETY: documented CLLocationManager stop method.
+        unsafe {
+            let _: () = msg_send![&manager, stopUpdatingLocation];
+        }
+        inner.mode.set(ServiceMode::Idle);
+    }
+    if let Some((id, high)) = next_get {
+        if inner.mode.get() == ServiceMode::Idle {
+            // SAFETY: documented CLLocationManager requestLocation (macOS
+            // 10.14), used only while no continuous watch is active because
+            // CoreLocation documents them as mutually exclusive.
+            unsafe {
+                let _: () = msg_send![&manager, setDesiredAccuracy: desired_accuracy(high)];
+                let _: () = msg_send![&manager, requestLocation];
+            }
+            inner.mode.set(ServiceMode::Single(id));
+        }
+        return;
+    }
+    if inner.mode.get() != ServiceMode::Idle {
+        // SAFETY: documented CLLocationManager stop method.
+        unsafe {
+            let _: () = msg_send![&manager, stopUpdatingLocation];
+        }
+        inner.mode.set(ServiceMode::Idle);
+    }
+}
+
+fn now_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn finite(value: f64) -> JsonValue {
+    if value.is_finite() {
+        json!(value)
+    } else {
+        JsonValue::Null
+    }
+}
+
+fn finite_nonnegative(value: f64) -> JsonValue {
+    if value.is_finite() && value >= 0.0 {
+        json!(value)
+    } else {
+        JsonValue::Null
+    }
+}
+
+/// Converts the last public CLLocation properties to the web payload shape.
+/// Negative CoreLocation accuracy/course/speed sentinels become JSON null;
+/// a location with invalid coordinates or horizontal accuracy is no fix.
+fn position_payload(location: &AnyObject) -> Option<(JsonValue, f64)> {
+    // SAFETY: documented public CLLocation properties in CLLocation.h /
+    // CLLocationEssentials.h. `coordinate` is documented as two WGS-84 doubles.
+    unsafe {
+        let coordinate: Coordinate = msg_send![location, coordinate];
+        let horizontal_accuracy: f64 = msg_send![location, horizontalAccuracy];
+        if !coordinate.latitude.is_finite()
+            || !coordinate.longitude.is_finite()
+            || !horizontal_accuracy.is_finite()
+            || horizontal_accuracy < 0.0
+            || coordinate.latitude.abs() > 90.0
+            || coordinate.longitude.abs() > 180.0
+        {
+            return None;
+        }
+        let altitude: f64 = msg_send![location, altitude];
+        let vertical_accuracy: f64 = msg_send![location, verticalAccuracy];
+        let course: f64 = msg_send![location, course];
+        let speed: f64 = msg_send![location, speed];
+        let timestamp: Option<Retained<AnyObject>> = msg_send![location, timestamp];
+        let timestamp = timestamp?;
+        let seconds: f64 = msg_send![&timestamp, timeIntervalSince1970];
+        if !seconds.is_finite() {
+            return None;
+        }
+        let timestamp_ms = (seconds * 1000.0).round();
+        let altitude_valid = vertical_accuracy.is_finite() && vertical_accuracy >= 0.0;
+        let position = json!({
+            "coords": {
+                "latitude": coordinate.latitude,
+                "longitude": coordinate.longitude,
+                "accuracy": horizontal_accuracy,
+                "altitude": if altitude_valid { finite(altitude) } else { JsonValue::Null },
+                "altitudeAccuracy": if altitude_valid { finite_nonnegative(vertical_accuracy) } else { JsonValue::Null },
+                "heading": finite_nonnegative(course),
+                "speed": finite_nonnegative(speed),
+            },
+            "timestamp": timestamp_ms,
+        });
+        Some((position, timestamp_ms))
+    }
+}
+
+fn acceptable(request: &GeoRequest, timestamp_ms: f64) -> bool {
+    let age = (now_ms() - timestamp_ms).max(0.0);
+    if request.options.maximum_age_ms == 0.0 {
+        age <= CURRENT_FIX_GRACE_MS
+    } else {
+        age <= request.options.maximum_age_ms
+    }
+}
+
+fn respond(inner: &Rc<GeoInner>, id: u32, payload: JsonValue) {
+    let Some(web) = inner.web.borrow().as_ref().and_then(|web| web.load()) else {
+        return;
+    };
+    let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(&payload))
+    else {
+        return;
+    };
+    // JSON is a subset of JavaScript; both operands are serializer output,
+    // never string interpolation of page or location data.
+    let script = format!(
+        "typeof window.__kumikoGeoDispatch === 'function' && window.__kumikoGeoDispatch({id},{payload});"
+    );
+    evaluate_javascript(&web, &script);
+}
+
+fn position_response(position: JsonValue) -> JsonValue {
+    json!({ "position": position, "fatal": false })
+}
+
+fn error_response(code: u32, message: &str, fatal: bool) -> JsonValue {
+    json!({
+        "error": { "code": code, "message": message },
+        "fatal": fatal,
+    })
+}
+
+fn succeed_request(inner: &Rc<GeoInner>, id: u32, position: JsonValue) {
+    let remove = {
+        let mut requests = inner.requests.borrow_mut();
+        let Some(request) = requests.get_mut(&id) else {
+            return;
+        };
+        request.answered_once = true;
+        request.timeout_generation = request.timeout_generation.wrapping_add(1);
+        !request.watch
+    };
+    if remove {
+        inner.requests.borrow_mut().remove(&id);
+    }
+    respond(inner, id, position_response(position));
+}
+
+fn fail_request(inner: &Rc<GeoInner>, id: u32, code: u32, message: &str, fatal: bool) {
+    let remove = {
+        let mut requests = inner.requests.borrow_mut();
+        let Some(request) = requests.get_mut(&id) else {
+            return;
+        };
+        request.answered_once = true;
+        request.timeout_generation = request.timeout_generation.wrapping_add(1);
+        fatal || !request.watch
+    };
+    if remove {
+        inner.requests.borrow_mut().remove(&id);
+        if inner.mode.get() == ServiceMode::Single(id) {
+            inner.mode.set(ServiceMode::Idle);
+        }
+    }
+    respond(inner, id, error_response(code, message, fatal));
+    if remove {
+        reconcile_service(inner);
+    }
+}
+
+fn fail_all_requests(inner: &Rc<GeoInner>, code: u32, message: &str) {
+    let ids: Vec<u32> = inner.requests.borrow().keys().copied().collect();
+    for id in ids {
+        fail_request(inner, id, code, message, true);
+    }
+}
+
+fn did_update_locations(inner: &Rc<GeoInner>, locations: &AnyObject) {
+    if inner.shutdown.get() {
+        return;
+    }
+    // SAFETY: NSArray's documented count/lastObject accessors.
+    let location = unsafe {
+        let count: usize = msg_send![locations, count];
+        if count == 0 {
+            None
+        } else {
+            let last: Option<Retained<AnyObject>> = msg_send![locations, lastObject];
+            last
+        }
+    };
+    let Some(location) = location else { return };
+    let Some((position, timestamp_ms)) = position_payload(&location) else {
+        return;
+    };
+    // A delivered fix supersedes any pending cancellation-error suppression.
+    inner.suppressed_single_error.set(None);
+    match inner.mode.get() {
+        ServiceMode::Single(id) => {
+            let usable = inner
+                .requests
+                .borrow()
+                .get(&id)
+                .is_some_and(|request| acceptable(request, timestamp_ms));
+            inner.mode.set(ServiceMode::Idle);
+            if usable {
+                succeed_request(inner, id, position);
+            } else {
+                fail_request(
+                    inner,
+                    id,
+                    POSITION_UNAVAILABLE,
+                    "No sufficiently recent location was available",
+                    true,
+                );
+            }
+            reconcile_service(inner);
+        }
+        ServiceMode::Continuous => {
+            let matching: Vec<u32> = inner
+                .requests
+                .borrow()
+                .iter()
+                .filter_map(|(id, request)| {
+                    (request.stage == Stage::Active && acceptable(request, timestamp_ms))
+                        .then_some(*id)
+                })
+                .collect();
+            for id in matching {
+                succeed_request(inner, id, position.clone());
+            }
+            reconcile_service(inner);
+        }
+        ServiceMode::Idle => {}
+    }
+}
+
+fn did_fail_with_error(inner: &Rc<GeoInner>, error: &AnyObject) {
+    if inner.shutdown.get() {
+        return;
+    }
+    // SAFETY: documented NSError code. CoreLocation's documented CLError
+    // values: locationUnknown = 0, denied = 1, network = 2.
+    let code: isize = unsafe { msg_send![error, code] };
+    // Starting continuous updates deliberately cancels an outstanding
+    // requestLocation (documented CoreLocation behavior). That cancellation is
+    // not a location failure: the request is now served by the continuous
+    // stream, so consume one expected locationUnknown callback. Authorization
+    // errors are never treated as cancellation noise.
+    if code == 0 {
+        if let Some(id) = inner.suppressed_single_error.replace(None) {
+            if inner.requests.borrow().get(&id).is_some_and(|request| {
+                request.stage == Stage::Active && inner.mode.get() == ServiceMode::Continuous
+            }) {
+                return;
+            }
+        }
+    }
+    if code == 1 {
+        fail_all_requests(inner, PERMISSION_DENIED, "Location access was denied");
+        reconcile_service(inner);
+        return;
+    }
+    let web_code = POSITION_UNAVAILABLE;
+    let message = if code == 0 {
+        "The location is currently unavailable"
+    } else {
+        "The location could not be determined"
+    };
+    match inner.mode.get() {
+        ServiceMode::Single(id) => {
+            inner.mode.set(ServiceMode::Idle);
+            fail_request(inner, id, web_code, message, true);
+        }
+        ServiceMode::Continuous => {
+            let gets: Vec<u32> = inner
+                .requests
+                .borrow()
+                .iter()
+                .filter_map(|(id, request)| {
+                    (request.stage == Stage::Active && !request.watch).then_some(*id)
+                })
+                .collect();
+            for id in gets {
+                fail_request(inner, id, web_code, message, true);
+            }
+            let watches: Vec<u32> = inner
+                .requests
+                .borrow()
+                .iter()
+                .filter_map(|(id, request)| {
+                    (request.stage == Stage::Active && request.watch && !request.answered_once)
+                        .then_some(*id)
+                })
+                .collect();
+            for id in watches {
+                fail_request(inner, id, web_code, message, false);
+            }
+        }
+        ServiceMode::Idle => {}
+    }
+    reconcile_service(inner);
+}
+
+fn schedule_timeout(inner: &Rc<GeoInner>, id: u32, timeout_ms: f64, generation: u64) {
+    let weak = Rc::downgrade(inner);
+    let pending = dispatch2::MainThreadBound::new(weak, marker());
+    let nanoseconds = (timeout_ms.max(0.0) * 1_000_000.0) as i64;
+    let when = dispatch2::DispatchTime::NOW.time(nanoseconds);
+    if let Err(error) = dispatch2::DispatchQueue::main().after(when, move || {
+        let mtm = marker();
+        let weak = pending.into_inner(mtm);
+        let Some(inner) = weak.upgrade() else { return };
+        timeout_request(&inner, id, generation);
+    }) {
+        log::warn!("kumiko/webview: geolocation timeout could not be scheduled: {error:?}");
+    }
+}
+
+fn timeout_request(inner: &Rc<GeoInner>, id: u32, generation: u64) {
+    if inner.shutdown.get() {
+        return;
+    }
+    let valid =
+        inner.requests.borrow().get(&id).is_some_and(|request| {
+            request.timeout_generation == generation && !request.answered_once
+        });
+    if !valid {
+        return;
+    }
+    fail_request(inner, id, TIMEOUT, "The location request timed out", false);
+}
+
+/// Canonical `scheme://host[:port]` text of WebKit's documented
+/// WKSecurityOrigin object. The JSON body of a page message is page controlled
+/// and is never consulted for this key.
+pub(super) fn security_origin_string(origin: &AnyObject) -> String {
+    // SAFETY: public WKSecurityOrigin protocol/host/port properties.
+    unsafe {
+        let protocol: Option<Retained<NSString>> = msg_send![origin, protocol];
+        let host: Option<Retained<NSString>> = msg_send![origin, host];
+        let port: isize = msg_send![origin, port];
+        let protocol = protocol
+            .map(|value| value.to_string().to_lowercase())
+            .unwrap_or_default();
+        let host = host
+            .map(|value| value.to_string().to_lowercase())
+            .unwrap_or_default();
+        if protocol.is_empty() {
+            return String::new();
+        }
+        if host.is_empty() {
+            return format!("{protocol}://");
+        }
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        if port > 0 {
+            format!("{protocol}://{host}:{port}")
+        } else {
+            format!("{protocol}://{host}")
+        }
+    }
+}
+
+/// The origin WebKit attributes to the script message through its frameInfo.
+fn script_message_origin(message: &AnyObject) -> String {
+    // SAFETY: public WKScriptMessage.frameInfo and
+    // WKFrameInfo.securityOrigin properties.
+    unsafe {
+        let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
+        let Some(frame) = frame else {
+            return String::new();
+        };
+        let origin: Option<Retained<AnyObject>> = msg_send![&frame, securityOrigin];
+        let Some(origin) = origin else {
+            return String::new();
+        };
+        security_origin_string(&origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TIMEOUT_MS, MAXIMUM_AGE_CAP_MS, parse_options};
+    use serde_json::json;
+
+    #[test]
+    fn options_are_validated_and_clamped() {
+        let options = parse_options(Some(&json!({
+            "enableHighAccuracy": true,
+            "timeout": 120_000,
+            "maximumAge": 10_000_000,
+        })));
+        assert!(options.enable_high_accuracy);
+        assert_eq!(options.timeout_ms, Some(MAX_TIMEOUT_MS));
+        assert_eq!(options.maximum_age_ms, MAXIMUM_AGE_CAP_MS);
+
+        let negative = parse_options(Some(&json!({ "timeout": -10, "maximumAge": -20 })));
+        assert_eq!(negative.timeout_ms, Some(0.0));
+        assert_eq!(negative.maximum_age_ms, 0.0);
+    }
+
+    #[test]
+    fn malformed_options_fall_back_to_web_defaults() {
+        let options = parse_options(Some(
+            &json!({ "enableHighAccuracy": "yes", "timeout": "10" }),
+        ));
+        assert!(!options.enable_high_accuracy);
+        assert_eq!(options.timeout_ms, None);
+        assert_eq!(options.maximum_age_ms, 0.0);
+        assert_eq!(parse_options(None), super::GeoOptions::default());
+    }
+}

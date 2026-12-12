@@ -261,6 +261,26 @@ pub fn media_permission(
     });
 }
 
+/// A page geolocation permission prompt. Unlike WebKit's media callback,
+/// this one belongs to kumiko's shim: the completion is ordinary Rust code
+/// that resumes or denies the queued CoreLocation requests.
+pub fn geolocation_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+    let name = if origin.is_empty() {
+        "This page"
+    } else {
+        origin
+    };
+    let view = alert(
+        &format!("“{name}” wants to use your location"),
+        "Choose whether this page may use it during this session.",
+    );
+    view.addButtonWithTitle(&NSString::from_str("Allow"));
+    view.addButtonWithTitle(&NSString::from_str("Deny"));
+    present(&view, web, move |response| {
+        finish(response == NSAlertFirstButtonReturn);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BEFORE_UNLOAD_LEAVE, BEFORE_UNLOAD_STAY, before_unload_result};

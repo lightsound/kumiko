@@ -4,6 +4,7 @@
 import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
 import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
@@ -162,6 +163,33 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
+function assertGeoPositionShape(event: any, label: string) {
+  assert(event.position, `${label} missing position ${JSON.stringify(event)}`);
+  const coords = event.position.coords;
+  assert(coords, `${label} missing coords ${JSON.stringify(event)}`);
+  assert(typeof coords.latitude === "number", `${label} latitude ${JSON.stringify(event)}`);
+  assert(typeof coords.longitude === "number", `${label} longitude ${JSON.stringify(event)}`);
+  assert(typeof coords.accuracy === "number", `${label} accuracy ${JSON.stringify(event)}`);
+  assert(typeof event.position.timestamp === "number", `${label} timestamp ${JSON.stringify(event)}`);
+}
+
+function assertGeoErrorShape(event: any, label: string) {
+  assert(event.kind === "error", `${label} unexpected event ${JSON.stringify(event)}`);
+  assert([1, 2, 3].includes(event.code), `${label} error code ${JSON.stringify(event)}`);
+  assert(typeof event.message === "string", `${label} error message type ${JSON.stringify(event)}`);
+  assert(event.message.length > 0, `${label} empty error message ${JSON.stringify(event)}`);
+}
+
+function geolocationOutcome(event: any, label: string): string {
+  assert(event && typeof event === "object", `${label} produced no event`);
+  if (event.kind === "position") {
+    assertGeoPositionShape(event, label);
+    return "position";
+  }
+  assertGeoErrorShape(event, label);
+  return `error ${event.code}`;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -295,6 +323,86 @@ async function expectLoad(count: number) {
   await sleep(150);
 }
 
+async function geolocationProbe() {
+  assert((await evaluate<boolean>("!!navigator.geolocation")) === true, "navigator.geolocation is absent");
+  const geoDebug = await evaluate<any>(`(() => {
+    const geo = navigator.geolocation;
+    const protoDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'geolocation');
+    return {
+      type: Object.prototype.toString.call(geo),
+      ctor: geo && geo.constructor && geo.constructor.name,
+      own: Object.prototype.hasOwnProperty.call(navigator, 'geolocation'),
+      protoConfigurable: protoDesc && protoDesc.configurable,
+      protoGet: !!(protoDesc && protoDesc.get),
+      dispatch: typeof window.__kumikoGeoDispatch,
+      text: String(geo),
+    };
+  })()`);
+  const shimInitiallyInstalled = geoDebug.dispatch === "function";
+  if (!shimInitiallyInstalled) {
+    assert(geoDebug.type === "[object Geolocation]", `unexpected geolocation object ${JSON.stringify(geoDebug)}`);
+    await evaluate<string>(`(() => {
+      window.nativeGeoProbe = { events: [], threw: '' };
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (position) => window.nativeGeoProbe.events.push({ kind: 'position', position }),
+          (error) => window.nativeGeoProbe.events.push({ kind: 'error', code: error.code, message: error.message }),
+          { timeout: 800 },
+        );
+      } catch (error) {
+        window.nativeGeoProbe.threw = String(error);
+      }
+      return 'native probe requested';
+    })()`);
+    const nativeEvent = await evaluateUntil<any>(
+      "window.nativeGeoProbe && window.nativeGeoProbe.events[0]",
+      (event) => !!event,
+      "native WebKit geolocation round trip",
+      4000,
+    );
+    note(`native WebKit geolocation ${geolocationOutcome(nativeEvent, "native WebKit geolocation")}`);
+
+    // This WebKit has a native Geolocation object, so the production shim
+    // correctly deferred to it. Hide that object only inside this probe
+    // document and evaluate the same installer once more to prove the
+    // fallback host-CoreLocation pipeline used when native geolocation is absent.
+    const forced = await evaluate<any>(`(() => {
+      let forced = false;
+      try {
+        Object.defineProperty(navigator, 'geolocation', { value: undefined, writable: true, configurable: true });
+        forced = navigator.geolocation === undefined;
+      } catch (error) {}
+      if (!forced) {
+        try {
+          Object.defineProperty(Navigator.prototype, 'geolocation', { value: undefined, writable: true, configurable: true });
+          forced = navigator.geolocation === undefined;
+        } catch (error) {}
+      }
+      window.__kumikoGeo = false;
+      return { forced, own: Object.prototype.hasOwnProperty.call(navigator, 'geolocation') };
+    })()`);
+    assert(forced.forced === true, `could not hide native geolocation for the fallback probe ${JSON.stringify(forced)}`);
+    await evaluate<string>(GEOLOCATION_SCRIPT + "\n'shim evaluated'");
+  }
+  assert((await evaluate<boolean>("typeof window.__kumikoGeoDispatch === 'function'")) === true, `geolocation dispatcher shim is absent: ${JSON.stringify(geoDebug)}`);
+  await evaluate<string>(`(() => {
+    window.geoProbe = { events: [] };
+    navigator.geolocation.getCurrentPosition(
+      (position) => window.geoProbe.events.push({ kind: 'position', position }),
+      (error) => window.geoProbe.events.push({ kind: 'error', code: error.code, message: error.message }),
+      { enableHighAccuracy: true, timeout: 1800, maximumAge: 0 },
+    );
+    return 'requested';
+  })()`);
+  const geoEvent = await evaluateUntil<any>(
+    "window.geoProbe && window.geoProbe.events[0]",
+    (event) => !!event,
+    "geolocation shim round trip",
+    6000,
+  );
+  note(`geolocation shim ${geolocationOutcome(geoEvent, "geolocation shim")}`);
+}
+
 async function run() {
   try {
     seedIntegrationStore();
@@ -329,6 +437,8 @@ async function run() {
     assert(textResult.allKeysTrusted === true, "a keydown event was not trusted");
     assert(textResult.inputTrusted === true, "an input event was not trusted");
     note("text trusted");
+
+    await geolocationProbe();
 
     html.set(popupHtml());
     await expectLoad(2);
@@ -660,7 +770,7 @@ function Harness() {
         baseUrl={BASE}
         pageZoom={zoom()}
         desktop={{ allowsBackForwardNavigationGestures: true }}
-        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT}
+        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT}
         ref={(node) => {
           web = node;
           if (node && !started) {

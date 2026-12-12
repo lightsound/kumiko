@@ -11,11 +11,13 @@ use std::{
 
 mod dialogs;
 mod downloads;
+mod geolocation;
 mod input;
 mod popup;
 mod prewarm;
 
 use downloads::Downloads;
+use geolocation::Geolocation;
 pub(crate) use prewarm::prewarm_later;
 
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
@@ -191,6 +193,8 @@ struct KumikoWebIvars {
     /// Session-only TLS exceptions of this one component instance, keyed as
     /// `host` for the default HTTPS port and `host:port` otherwise.
     insecure_exceptions: RefCell<HashSet<String>>,
+    /// CoreLocation backing of this one component instance's page shim.
+    geolocation: Geolocation,
     /// The webview whose page bridge this handler serves. Popup webviews use
     /// the exact configuration WebKit supplies, which can inherit this shared
     /// user-content controller; the weak owner lets the handler drop messages
@@ -301,6 +305,13 @@ define_class!(
             }
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
             let data = body.map(|b| describe(&b)).unwrap_or_default();
+            if self
+                .ivars()
+                .geolocation
+                .handle_script_message(&sender, message, &data)
+            {
+                return;
+            }
             self.ivars().cx.emit("message", json!({ "data": data }));
         }
 
@@ -493,6 +504,30 @@ define_class!(
             );
         }
 
+        /// macOS 27 WebKit exposes a native geolocation provider and asks the
+        /// embedding app for the origin decision. Use the same session-only
+        /// consent memory as the fallback shim; on older WebKit versions this
+        /// selector simply never fires.
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn geolocation_permission(
+            &self,
+            web: &AnyObject,
+            origin: &AnyObject,
+            _frame: &AnyObject,
+            decide: &block2::Block<dyn Fn(isize)>,
+        ) {
+            let origin = geolocation::security_origin_string(origin);
+            let decide = decide.copy();
+            self.ivars().geolocation.request_webview_permission(
+                web,
+                origin,
+                move |granted| {
+                    // WKPermissionDecisionGrant = 1, Deny = 2.
+                    decide.call((if granted { 1 } else { 2 },));
+                },
+            );
+        }
+
         /// `<input type="file">`: the open panel, the files the user chose
         /// to the page. Without this method WebKit shows nothing.
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
@@ -631,6 +666,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             self.ivars().evaluations.navigated();
+            self.ivars().geolocation.reset_for_navigation();
             self.ivars().last_progress.set(None);
             self.ivars().navigation.set(navigation.map(download_key));
             self.ivars().cx.emit("loadStart", navigation_state(web, true));
@@ -640,6 +676,7 @@ define_class!(
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_terminated(&self, _web: &AnyObject) {
             self.ivars().evaluations.process_terminated();
+            self.ivars().geolocation.reset_for_navigation();
             self.ivars().cx.emit(
                 "error",
                 json!({
@@ -697,6 +734,7 @@ impl KumikoWebHandler {
             last_navigation_state: RefCell::new(None),
             last_progress: Cell::new(None),
             insecure_exceptions: RefCell::new(HashSet::new()),
+            geolocation: Geolocation::new(),
             web: RefCell::new(None),
         });
         // SAFETY: NSObject's designated initializer.
@@ -734,6 +772,12 @@ impl KumikoWebHandler {
         self.ivars()
             .cx
             .emit("progress", json!({ "progress": progress }));
+    }
+
+    /// Stops this component's CoreLocation service before the web object graph
+    /// is torn down.
+    fn geolocation_shutdown(&self) {
+        self.ivars().geolocation.shutdown();
     }
 
     /// Adds a session-only server-trust exception. It belongs to this handler,
@@ -1182,6 +1226,7 @@ impl WebState {
 
 impl Drop for WebState {
     fn drop(&mut self) {
+        self.handler.geolocation_shutdown();
         self.evaluations.dispose();
         self.downloads.cancel_all();
         // SAFETY: breaks the cycle web view → configuration → content
