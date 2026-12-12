@@ -6,7 +6,7 @@ import { Window } from "nsh/desktop";
 import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
-import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
+import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
@@ -42,6 +42,7 @@ const errors: KumikoWebViewError[] = [];
 const navStates: WebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 const progressEvents: KumikoWebViewProgress[] = [];
+const insecureCommands: Array<{ host: string; port?: number }> = [];
 let retryHooks = 0;
 let proceedHooks = 0;
 let loadStarts = 0;
@@ -140,14 +141,6 @@ function spaHtml(): string {
   return `<!doctype html><html><head><title>spa source</title></head><body>spa source</body></html>`;
 }
 
-function beforeUnloadHtml(): string {
-  return `<!doctype html><html><body><a id="beforeunload-go" href="about:blank" style="display:block;width:160px;height:40px">leave</a><script>
-    window.addEventListener('beforeunload', function(event) {
-      event.preventDefault();
-      event.returnValue = 'kumiko-unsaved-changes';
-    });
-  </script></body></html>`;
-}
 
 function note(text: string) {
   notes.push(text);
@@ -231,18 +224,29 @@ function activePanel(): string {
   return group.panels[group.activeIndex];
 }
 
-function retryErrorPage() {
+function harnessCommandView(): KumikoWebViewRef | null {
+  if (!web) return null;
+  return {
+    ...web,
+    allowInsecure: (target) => {
+      insecureCommands.push({ ...target });
+      web?.allowInsecure(target);
+    },
+  };
+}
+
+function retryErrorPage(nonce?: unknown) {
   retryHooks += 1;
-  const error = tabLoadErrors()[SOURCE_TAB_ID];
-  if (web && retryErrorPageLoad(web, error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
+  const error = consumeTabLoadErrorNonce(SOURCE_TAB_ID, nonce);
+  if (error && retryErrorPageLoad(harnessCommandView(), error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
     errorPageLoadPending = false;
   }
 }
 
-function proceedInsecure() {
+function proceedInsecure(nonce?: unknown) {
   proceedHooks += 1;
-  const error = tabLoadErrors()[SOURCE_TAB_ID];
-  if (web && proceedInsecureErrorPageLoad(web, error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
+  const error = consumeTabLoadErrorNonce(SOURCE_TAB_ID, nonce);
+  if (error && proceedInsecureErrorPageLoad(harnessCommandView(), error, tabs()[SOURCE_TAB_ID]?.url ?? "")) {
     errorPageLoadPending = false;
   }
 }
@@ -259,8 +263,8 @@ function handleError(event: KumikoWebViewError) {
     nsError: event.nsError!,
     provisional: event.provisional === true,
   };
-  setTabLoadError(SOURCE_TAB_ID, error);
-  errorHtmlOverride.set(errorPageHtml(error));
+  const stored = setTabLoadError(SOURCE_TAB_ID, error);
+  if (stored) errorHtmlOverride.set(errorPageHtml(stored));
 }
 
 function handleLoadStart(event: WebViewNavigation) {
@@ -550,6 +554,20 @@ async function run() {
     assert(externalAfter === externalBefore, `mailto navigated the source page: ${externalBefore} -> ${externalAfter}`);
     note("mailto external navigation captured");
 
+    const scriptExternalEvents = externalNavigations.length;
+    const scriptExternalOpened = externalOpened.length;
+    try {
+      await evaluate<string>(`location.href = ${JSON.stringify(MAILTO_URL)}; 'scripted mailto requested'`, 1000);
+    } catch {
+      // A cancelled external navigation may interrupt the evaluation reply on
+      // some WebKit versions; the delegate-side assertions below are the test.
+    }
+    await sleep(700);
+    assert(externalNavigations.length === scriptExternalEvents, `script-initiated mailto reached externalNavigation ${JSON.stringify(externalNavigations)}`);
+    assert(externalOpened.length === scriptExternalOpened, `script-initiated mailto opened an external application ${JSON.stringify(externalOpened)}`);
+    assert((await evaluate<string>("location.href")) === externalBefore, "script-initiated mailto navigated the source page");
+    note("script-initiated mailto cancelled");
+
     const plainLink = await center("plain");
     web.sendInput({ type: "click", x: plainLink.x, y: plainLink.y });
     await sleep(350);
@@ -635,7 +653,9 @@ async function run() {
     assert(failure.code === undefined, `navigation failure fabricated code ${failure.code}`);
     assert(failure.provisional === true, `provisional flag ${failure.provisional}`);
     assert(errorPageDecision(failure), "errorPageDecision rejected the connection failure");
-    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === FAIL_URL, `stored error ${JSON.stringify(tabLoadErrors()[SOURCE_TAB_ID])}`);
+    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === FAIL_URL, `stored error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
+    const retryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
+    assert(typeof retryNonce === "string" && /^[0-9a-f]{32}$/.test(retryNonce), "missing 128-bit retry error nonce");
     note(`error ${failure.domain} ${failure.nsError} provisional`);
 
     const retryText = await evaluateUntil<string>(
@@ -653,10 +673,13 @@ async function run() {
       // clicking retry can navigate before the evaluation's own reply returns
     }
     await until(() => retryHooks === 1, "retry message through production webnav wiring");
+    await until(() => tabLoadErrors()[SOURCE_TAB_ID]?.nonce === null || tabLoadErrors()[SOURCE_TAB_ID] === undefined, "retry nonce consumption");
     await until(() => loadStarts > startsBeforeRetry, "retry navigation loadStart");
     assert(errorStateClears > stateClearsBeforeRetry, `retry loadStart did not clear the error state; starts ${JSON.stringify(loadStartStates)} pending ${errorPageLoadPending}`);
     assert(errorOverrideClears > overrideClearsBeforeRetry, "retry loadStart did not remove the error html override");
     await until(() => errors.filter((event) => event.url === FAIL_URL).length >= 2, "second failure proving retry reload", 8000);
+    const replacementRetryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
+    assert(typeof replacementRetryNonce === "string" && replacementRetryNonce !== retryNonce, "failed retry did not receive a fresh nonce");
     // The connection failure and the generated-page load can race the harness
     // statements above. Count base-URL document loads from a checkpoint taken
     // before the first failure: the first and second generated error pages
@@ -683,14 +706,43 @@ async function run() {
     errorPageLoadPending = false;
     errors.length = 0;
     proceedHooks = 0;
+    insecureCommands.length = 0;
+    bridgeMessages.length = 0;
+    // Reproduce the audit's attack shape: the old document spams both missing-
+    // nonce and wrong-nonce commands while the TLS failure and generated error
+    // page are racing into place. Neither may register an exception or reload.
+    await evaluate<string>(`window.kumikoForgeCount = 0; window.kumikoForgeTimer = setInterval(function(){
+      window.kumikoForgeCount += 1;
+      window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure"}));
+      window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
+    }, 1); 'forgery armed'`);
     web.load({ src: TLS_URL });
     await until(() => errors.some((event) => event.url === TLS_URL), "self-signed TLS navigation error", 8000);
+    // If the interval died with the old document before the error state was
+    // visible, post the same forged messages directly from the active page.
+    // Either path is page-controlled input over the production bridge.
+    try {
+      await evaluate<string>(`window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure"}));
+        window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
+        'forged directly'`, 1000);
+    } catch {
+      // The generated page may replace the document mid-evaluation; the spam
+      // above still counts as the same attacker-controlled input.
+    }
+    await sleep(500);
+    const forgedCount = bridgeMessages.filter((data) => data.includes("kumiko:proceed-insecure")).length;
+    assert(forgedCount > 0, "TLS negative test did not receive any forged proceed messages");
+    assert(insecureCommands.length === 0, `forged proceed registered certificate exceptions ${JSON.stringify(insecureCommands)}`);
+    assert(errors.filter((event) => event.url === TLS_URL).length === 1, `forged proceed caused another TLS navigation/error ${JSON.stringify(errors)}`);
+    assert(!navStates.some((state) => state.url === TLS_URL && state.loading === false), `forged proceed committed the TLS page ${JSON.stringify(navStates)}`);
+    note(`forged proceed ignored ${forgedCount}x`);
     const tlsFailure = errors.find((event) => event.url === TLS_URL);
     assert(tlsFailure, "missing TLS failure event");
     assert(tlsFailure.domain === "NSURLErrorDomain", `TLS error domain ${tlsFailure.domain}`);
     assert(tlsFailure.nsError === -1200 || tlsFailure.nsError === -1202, `TLS error code ${tlsFailure.nsError}; start the self-signed test server on 127.0.0.1:18443`);
     assert(errorPageDecision(tlsFailure), "errorPageDecision rejected the TLS failure");
-    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === TLS_URL, `stored TLS error ${JSON.stringify(tabLoadErrors()[SOURCE_TAB_ID])}`);
+    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === TLS_URL, `stored TLS error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
+    assert(typeof tabLoadErrors()[SOURCE_TAB_ID]?.nonce === "string", "TLS error state lost its nonce before the real error-page action");
     note(`tls error ${tlsFailure.nsError}`);
 
     const proceedText = await evaluateUntil<string>(
@@ -700,12 +752,14 @@ async function run() {
     );
     assert(proceedText === "Proceed anyway (unsafe)", `proceed button text ${JSON.stringify(proceedText)}`);
     const loadsBeforeProceed = loads;
+    const proceedHooksBeforeRealClick = proceedHooks;
     try {
       await evaluate<string>("document.getElementById('proceed-insecure').click(); 'proceed clicked'", 1000);
     } catch {
       // clicking proceed can navigate before the evaluation's own reply returns
     }
-    await until(() => proceedHooks === 1, "proceed message through production webnav wiring");
+    await until(() => proceedHooks > proceedHooksBeforeRealClick, "proceed message through production webnav wiring");
+    assert(insecureCommands.slice().length === 1, `real nonce did not reach allowInsecure exactly once ${JSON.stringify(insecureCommands)}`);
     await until(() => loads > loadsBeforeProceed, "TLS proceed-anyway load", 10000);
     const tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
     assert(tlsLocation === TLS_URL, `TLS final location ${tlsLocation}`);
@@ -729,26 +783,6 @@ async function run() {
     assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
     note("startDownload finished through download delegate");
 
-    const beforeUnloadLoads = loads;
-    html.set(beforeUnloadHtml());
-    await until(() => loads > beforeUnloadLoads, "beforeunload probe load");
-    const beforeUnloadUrl = await evaluate<string>("location.href");
-    const leaveLink = await center("beforeunload-go");
-    web.sendInput({ type: "click", x: leaveLink.x, y: leaveLink.y });
-    await sleep(900);
-    let afterBeforeUnload = "";
-    try {
-      afterBeforeUnload = await evaluate<string>("location.href", 1500);
-    } catch {
-      afterBeforeUnload = "evaluation-unavailable";
-    }
-    if (afterBeforeUnload === beforeUnloadUrl) {
-      note("beforeunload stay blocked navigation");
-    } else if (afterBeforeUnload === "about:blank") {
-      note("beforeunload public delegate unavailable in this WebKit");
-    } else {
-      note(`beforeunload probe inconclusive ${afterBeforeUnload}`);
-    }
 
     status.set("PHASE2 PASS");
   } catch (error) {

@@ -15,6 +15,9 @@ export type ErrorPageDetails = {
   message: string;
   domain: string;
   nsError: number;
+  // Single-use bearer capability generated with the error state. Null means
+  // the action has already been consumed; such a page must become inert.
+  nonce: string | null;
 };
 
 export type InsecureExceptionTarget = {
@@ -164,21 +167,30 @@ function displayName(url: string): string {
   }
 }
 
+// Generated nonces are lowercase hex. Keep the script interpolation constrained
+// to that alphabet rather than HTML-escaping arbitrary text: script elements do
+// not decode HTML entities, and JSON string escaping alone would not stop a
+// literal </script> breakout if a future caller supplied a malformed nonce.
+function errorPageNonceForScript(nonce: string | null): string {
+  return nonce && /^[0-9a-f]{32,128}$/.test(nonce) ? nonce : "";
+}
+
 // Self-contained by design: no network access, no external fonts, and no app
 // chrome assumptions. The retry button uses the same window.nsh bridge that
 // the native component installs in every document.
-export function errorPageHtml({ url, message, domain, nsError }: ErrorPageDetails): string {
+export function errorPageHtml({ url, message, domain, nsError, nonce }: ErrorPageDetails): string {
   const name = escapeHtml(displayName(url));
   const reason = escapeHtml(errorPageReason(domain, nsError));
   const shownUrl = escapeHtml(url);
   const detail = escapeHtml(`${message} (${domain} ${nsError})`);
   const insecure = errorPageAllowsInsecure(domain, nsError);
+  const actionNonce = errorPageNonceForScript(nonce);
   const proceedAction = insecure
     ? `<p class="risk">Proceeding bypasses certificate checks for this host in this tab, so attackers could intercept or alter your connection.</p><button id="proceed-insecure" class="secondary" type="button">Proceed anyway (unsafe)</button>`
     : "";
   const proceedScript = insecure
     ? `document.getElementById('proceed-insecure').addEventListener('click',function(){
-  window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure"}));
+  window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure",nonce:"${actionNonce}"}));
 });
 `
     : "";
@@ -199,7 +211,7 @@ button:active{opacity:.82}
 @media (prefers-color-scheme:dark){:root{background:#17181a;color:#f2f2f5}.url,.details{color:#a0a0a6}button{background:#2f7dff}button.secondary{background:transparent;color:#ff8a80}.risk{color:#ff8a80}}
 </style></head><body><main><h1>${name} failed to load</h1><p>${reason}</p>${url ? `<p class="url">${shownUrl}</p>` : ""}<button id="retry" type="button">Try Again</button>${proceedAction}<p class="details">${detail}</p></main><script>
 document.getElementById('retry').addEventListener('click',function(){
-  window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page"}));
+  window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page",nonce:"${actionNonce}"}));
 });
 ${proceedScript}</script></body></html>`;
 }

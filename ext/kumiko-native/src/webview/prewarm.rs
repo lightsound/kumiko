@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_foundation::{NSRect, NSString};
 
-use super::{class, webkit};
+use super::{class, set_draws_background_transparent, webkit};
 
 thread_local! {
     /// The process pool warm-up reached. Holding it keeps WebKit's shared
@@ -146,12 +146,10 @@ fn make_spare_web() {
                 initWithFrame: NSRect::ZERO,
                 configuration: &*config
             ];
-            let no: Retained<AnyObject> = msg_send![class(c"NSNumber")?, numberWithBool: false];
-            let _: () = msg_send![
-                &web,
-                setValue: &*no,
-                forKey: &*NSString::from_str("drawsBackground")
-            ];
+            // Same deliberate drawsBackground KVC exception as component
+            // creation, shared so warmed and unwarmed webviews behave alike
+            // and so both use the private-implementation availability guard.
+            set_draws_background_transparent(&web);
             Some((config, web))
         })()
     };

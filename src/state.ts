@@ -34,13 +34,26 @@ export interface Space {
 
 // session-only main-frame load failure replacing a tab's content with the
 // generated error page; deliberately outside TabEntity so persistence never
-// resurrects it as normal page state
+// resurrects it as normal page state. The nonce is a single-use capability
+// embedded only in that generated page; it is never part of persisted state.
 export interface TabLoadError {
   url: string;
   message: string;
   domain: string;
   nsError: number;
   provisional: boolean;
+  nonce: string | null;
+}
+
+// 128 bits of randomness, lowercase hex. The nonce is a bearer capability for
+// exactly one error-page action, so predictable ids or Math.random are not
+// acceptable here.
+export function newTabLoadErrorNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
 }
 
 export const tabs = signal<Record<string, TabEntity>>({});

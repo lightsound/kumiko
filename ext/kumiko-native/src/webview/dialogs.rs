@@ -68,16 +68,7 @@ fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: usize) {
 /// Runs `alert` as a sheet where the web view has a window, else application
 /// modal. `finish` runs exactly once with the alert's modal response.
 fn present(alert: &Retained<NSAlert>, web: &AnyObject, finish: impl Fn(NSModalResponse) + 'static) {
-    present_with_test_button(alert, web, 0, finish);
-}
-
-fn present_with_test_button(
-    alert: &Retained<NSAlert>,
-    web: &AnyObject,
-    test_button_index: usize,
-    finish: impl Fn(NSModalResponse) + 'static,
-) {
-    auto_dismiss_in_tests(alert, test_button_index);
+    auto_dismiss_in_tests(alert, 0);
     if let Some(window) = window(web) {
         let key = &**alert as *const NSAlert as usize;
         SHOWN_ALERTS.with(|alerts| alerts.borrow_mut().push(alert.clone()));
@@ -160,39 +151,6 @@ pub fn java_script_prompt(
     });
 }
 
-const BEFORE_UNLOAD_LEAVE: isize = 0;
-const BEFORE_UNLOAD_STAY: isize = 1;
-
-fn before_unload_result(response: NSModalResponse) -> isize {
-    if response == NSAlertFirstButtonReturn {
-        BEFORE_UNLOAD_LEAVE
-    } else {
-        BEFORE_UNLOAD_STAY
-    }
-}
-
-/// A beforeunload confirmation. The public API's completion enum is
-/// `WKBeforeUnloadConfirmResult`: Leave = 0, Stay = 1. Leave is the
-/// affirmative browser action; Stay is every cancellation or dismissal.
-pub fn before_unload_confirm(
-    web: &AnyObject,
-    message: &str,
-    completion: &block2::Block<dyn Fn(isize)>,
-) {
-    let completion = completion.copy();
-    let title = if message.trim().is_empty() {
-        "Leave this page?"
-    } else {
-        message
-    };
-    let view = alert(title, "Changes you made may not be saved.");
-    view.addButtonWithTitle(&NSString::from_str("Leave"));
-    view.addButtonWithTitle(&NSString::from_str("Stay"));
-    present_with_test_button(&view, web, 1, move |response| {
-        completion.call((before_unload_result(response),));
-    });
-}
-
 /// `<input type="file">`: an application-modal open panel. Modal is enough
 /// here and keeps WebKit's completion synchronous; a page file input is rare
 /// and the panel itself runs the user's session.
@@ -230,10 +188,10 @@ pub fn open_panel(
 }
 
 /// A getUserMedia permission prompt. The answer is remembered for this web
-/// view's lifetime, keyed by origin host and capture kind.
+/// view's lifetime, keyed by full origin and capture kind.
 pub fn media_permission(
     web: &AnyObject,
-    host: &str,
+    origin: &str,
     kind: isize,
     completion: &block2::Block<dyn Fn(isize)>,
     memory: Rc<RefCell<HashMap<(String, isize), bool>>>,
@@ -244,18 +202,22 @@ pub fn media_permission(
         1 => "microphone",
         _ => "camera and microphone",
     };
-    let name = if host.is_empty() { "This page" } else { host };
+    let name = if origin.is_empty() {
+        "This page"
+    } else {
+        origin
+    };
     let view = alert(
         &format!("“{name}” wants to use your {what}"),
         "Choose whether this page may use it during this session.",
     );
     view.addButtonWithTitle(&NSString::from_str("Allow"));
     view.addButtonWithTitle(&NSString::from_str("Deny"));
-    let host = host.to_owned();
+    let origin = origin.to_owned();
     present(&view, web, move |response| {
         // The sheet's close button is not Allow and counts as a denial.
         let granted = response == NSAlertFirstButtonReturn;
-        memory.borrow_mut().insert((host.clone(), kind), granted);
+        memory.borrow_mut().insert((origin.clone(), kind), granted);
         // WKPermissionDecisionGrant = 1, Deny = 2.
         completion.call((if granted { 1 } else { 2 },));
     });
@@ -279,23 +241,4 @@ pub fn geolocation_permission(web: &AnyObject, origin: &str, finish: impl Fn(boo
     present(&view, web, move |response| {
         finish(response == NSAlertFirstButtonReturn);
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BEFORE_UNLOAD_LEAVE, BEFORE_UNLOAD_STAY, before_unload_result};
-    use objc2_app_kit::{NSAlertFirstButtonReturn, NSAlertSecondButtonReturn};
-
-    #[test]
-    fn before_unload_completion_uses_public_enum_values() {
-        assert_eq!(
-            before_unload_result(NSAlertFirstButtonReturn),
-            BEFORE_UNLOAD_LEAVE
-        );
-        assert_eq!(
-            before_unload_result(NSAlertSecondButtonReturn),
-            BEFORE_UNLOAD_STAY
-        );
-        assert_eq!(before_unload_result(0), BEFORE_UNLOAD_STAY);
-    }
 }

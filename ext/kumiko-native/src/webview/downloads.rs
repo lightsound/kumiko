@@ -203,6 +203,30 @@ define_class!(
             }
         }
 
+        /// WebKit is following an HTTP redirect for the download. The
+        /// documented delegate contract answers a WKDownloadRedirectPolicy:
+        /// Cancel = 0, Allow = 1. Keep downloads confined to web URLs; a
+        /// redirect into a custom scheme must never escape this transport.
+        #[unsafe(method(download:willPerformHTTPRedirection:newRequest:decisionHandler:))]
+        fn redirect(
+            &self,
+            _download: &AnyObject,
+            _response: &NSURLResponse,
+            request: &NSURLRequest,
+            decide: &block2::Block<dyn Fn(isize)>,
+        ) {
+            let scheme = request
+                .URL()
+                .and_then(|url| url.scheme())
+                .map(|scheme| scheme.to_string().to_lowercase())
+                .unwrap_or_default();
+            let allow = redirect_allows_scheme(&scheme);
+            if !allow {
+                log::warn!("kumiko/webview download redirect cancelled: target is not http/https");
+            }
+            decide.call((if allow { 1 } else { 0 },));
+        }
+
         /// WebKit finished writing the file: report its size.
         #[unsafe(method(downloadDidFinish:))]
         fn finished(&self, download: &AnyObject) {
@@ -273,6 +297,11 @@ impl KumikoDownloadDelegate {
     }
 }
 
+/// Whether a redirect target scheme may remain inside the download transport.
+fn redirect_allows_scheme(scheme: &str) -> bool {
+    matches!(scheme, "https" | "http")
+}
+
 /// The destination path and its file URL. WebKit creates the leaf itself, so
 /// the parent is made here and an existing leaf is never chosen.
 fn destination(
@@ -337,4 +366,19 @@ fn emit_download(
 
 fn download_key(download: &AnyObject) -> usize {
     download as *const AnyObject as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_allows_scheme;
+
+    #[test]
+    fn download_redirects_allow_only_web_schemes() {
+        assert!(redirect_allows_scheme("https"));
+        assert!(redirect_allows_scheme("http"));
+        assert!(!redirect_allows_scheme("mailto"));
+        assert!(!redirect_allows_scheme("file"));
+        assert!(!redirect_allows_scheme("javascript"));
+        assert!(!redirect_allows_scheme(""));
+    }
 }

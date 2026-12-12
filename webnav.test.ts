@@ -1,5 +1,6 @@
 import { test, expect } from "nsh/test";
 import { classifyNavUrl, sanitizeNavUrl, webMenuItems, handleWebNavMessage, installNavBridge, markdownLink, openExternalNavUrl, NAV_BRIDGE_SCRIPT } from "./src/webnav";
+import { installGeolocationBridge } from "./src/geolocation";
 import {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
   allGroupsInCenter, openUrlInNewTab,
@@ -113,14 +114,18 @@ test("handleWebNavMessage dispatches error-page actions to their viewport hooks"
   seed();
   let retries = 0;
   let proceeds = 0;
+  let retryNonce: unknown = "unset";
+  let proceedNonce: unknown = "unset";
   const hooks = {
-    retryErrorPage: () => retries += 1,
-    proceedInsecure: () => proceeds += 1,
+    retryErrorPage: (nonce: unknown) => { retries += 1; retryNonce = nonce; },
+    proceedInsecure: (nonce: unknown) => { proceeds += 1; proceedNonce = nonce; },
   };
-  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" }, hooks);
-  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure" }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:retry-error-page", nonce: "retry-nonce" }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure", nonce: "proceed-nonce" }, hooks);
   expect(retries).toBe(1);
   expect(proceeds).toBe(1);
+  expect(retryNonce).toBe("retry-nonce");
+  expect(proceedNonce).toBe("proceed-nonce");
   expect(Object.keys(tabs()).length).toBe(3);
   handleWebNavMessage("s1", { type: "kumiko:retry-error-page" });
   handleWebNavMessage("s1", { type: "kumiko:proceed-insecure" });
@@ -384,4 +389,192 @@ test("nav bridge hover supports svg hrefs and skips blocked schemes", () => {
   b.posted.length = 0;
   b.fire("mouseover", fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null)));
   expect(b.posted).toEqual([]);
+});
+
+// NSH test bundles deliberately disable dynamic code compilation, so the
+// guard cannot simply `new Function` the serialized installer. This is a
+// deliberately small lexical analysis instead: enough to catch obvious
+// references that are neither declared inside the installer nor standard JS
+// globals. It is not a complete JavaScript parser. In particular it treats
+// declarations as function-wide, understands only simple object keys, and its
+// regexp/division discrimination is heuristic. That is an acceptable trade-off
+// for these intentionally ES5-style installers; a failure here is a prompt to
+// keep the installer self-contained, not something to silence casually.
+
+type Token = { text: string; kind: "id" | "literal" | "punct" };
+
+const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*/;
+
+function regexAllowedAfter(previous: string): boolean {
+  return !previous ||
+    ["=", "(", "{", "[", ",", ";", ":", "!", "?", "+", "-", "*", "%", "&", "|", "^", "~", "<", ">"].includes(previous) ||
+    ["return", "typeof", "case", "delete", "void", "in", "of", "new", "else", "do"].includes(previous);
+}
+
+function tokenize(source: string): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  let previous = "";
+  while (i < source.length) {
+    const ch = source[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (source.startsWith("//", i)) {
+      const end = source.indexOf("\n", i + 2);
+      i = end < 0 ? source.length : end + 1;
+      continue;
+    }
+    if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") i += 2;
+        else if (source[i] === quote) {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      previous = "literal";
+      tokens.push({ text: "literal", kind: "literal" });
+      continue;
+    }
+    if (ch === "/" && regexAllowedAfter(previous)) {
+      i += 1;
+      let inClass = false;
+      while (i < source.length) {
+        if (source[i] === "\\") i += 2;
+        else if (source[i] === "[") {
+          inClass = true;
+          i += 1;
+        } else if (source[i] === "]") {
+          inClass = false;
+          i += 1;
+        } else if (source[i] === "/" && !inClass) {
+          i += 1;
+          while (/[a-z]/i.test(source[i] ?? "")) i += 1;
+          break;
+        } else i += 1;
+      }
+      previous = "literal";
+      tokens.push({ text: "literal", kind: "literal" });
+      continue;
+    }
+    const ident = IDENT.exec(source.slice(i))?.[0];
+    if (ident) {
+      tokens.push({ text: ident, kind: "id" });
+      previous = ident;
+      i += ident.length;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      const number = /^[0-9][A-Za-z0-9_.]*/.exec(source.slice(i))?.[0] ?? ch;
+      tokens.push({ text: "literal", kind: "literal" });
+      previous = "literal";
+      i += number.length;
+      continue;
+    }
+    tokens.push({ text: ch, kind: "punct" });
+    previous = ch;
+    i += 1;
+  }
+  return tokens;
+}
+
+const KEYWORDS = new Set([
+  "break", "case", "catch", "continue", "debugger", "default", "delete", "do", "else", "finally", "for", "function",
+  "if", "in", "instanceof", "new", "return", "switch", "this", "throw", "try", "typeof", "var", "void", "while", "with",
+  "let", "const", "null", "true", "false", "undefined",
+]);
+
+const STANDARD_GLOBALS = new Set([
+  "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Promise",
+  "RegExp", "Set", "String", "TypeError", "decodeURIComponent", "encodeURIComponent", "globalThis", "isFinite", "isNaN",
+  "parseFloat", "parseInt", "setTimeout", "clearTimeout",
+]);
+
+function declaredIdentifiers(tokens: Token[]): Set<string> {
+  const declared = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const text = tokens[i].text;
+    if (text === "function") {
+      if (tokens[i + 1]?.kind === "id") declared.add(tokens[i + 1].text);
+      const open = tokens.findIndex((token, index) => index >= i && token.text === "(");
+      if (open < 0) continue;
+      let depth = 0;
+      for (let j = open + 1; j < tokens.length; j += 1) {
+        if (tokens[j].text === "(") depth += 1;
+        if (tokens[j].text === ")") {
+          if (depth === 0) break;
+          depth -= 1;
+        }
+        if (depth === 0 && tokens[j].kind === "id") declared.add(tokens[j].text);
+      }
+    }
+    if (text === "var" || text === "let" || text === "const") {
+      let expectName = true;
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const token = tokens[j];
+        if (token.text === ";" && depth === 0) break;
+        if (["(", "[", "{"].includes(token.text)) depth += 1;
+        if ([")", "]", "}"].includes(token.text)) depth -= 1;
+        if (depth === 0 && token.text === ",") {
+          expectName = true;
+          continue;
+        }
+        if (depth === 0 && expectName && token.kind === "id") {
+          declared.add(token.text);
+          expectName = false;
+        }
+      }
+    }
+    if (text === "catch" && tokens[i + 1]?.text === "(") {
+      for (let j = i + 2; j < tokens.length && tokens[j].text !== ")"; j += 1) {
+        if (tokens[j].kind === "id") declared.add(tokens[j].text);
+      }
+    }
+  }
+  return declared;
+}
+
+function freeIdentifiers(source: string): string[] {
+  const tokens = tokenize(source);
+  const declared = declaredIdentifiers(tokens);
+  const free = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind !== "id" || KEYWORDS.has(token.text) || STANDARD_GLOBALS.has(token.text) || declared.has(token.text)) continue;
+    const previous = tokens[i - 1]?.text ?? "";
+    const next = tokens[i + 1]?.text ?? "";
+    if (previous === ".") continue;
+    if ((previous === "{" || previous === ",") && next === ":") continue;
+    free.add(token.text);
+  }
+  return [...free].sort();
+}
+
+function expectSelfContained(installer: (...args: any[]) => void) {
+  const serialized = installer.toString();
+  expect(serialized.length > 100).toBe(true);
+  expect(freeIdentifiers(serialized)).toEqual([]);
+}
+
+test("navigation installer serialization has no obvious free identifiers", () => {
+  expectSelfContained(installNavBridge);
+});
+
+test("geolocation installer serialization has no obvious free identifiers", () => {
+  expectSelfContained(installGeolocationBridge);
+});
+
+test("installer free-identifier scan catches an obvious captured module binding", () => {
+  const source = "function installer(win){ var local=function(m){ win.nsh.postMessage(JSON.stringify(m)); }; local(1); capturedModule(); }";
+  expect(freeIdentifiers(source)).toEqual(["capturedModule"]);
 });

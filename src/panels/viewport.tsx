@@ -5,7 +5,7 @@ import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
   tabs, tabLoadErrors, updateTab, activateTab, closeTab, createTab, panelKey,
-  setTabLoadError, clearTabLoadError, type TabLoadError,
+  setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce, type TabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
 } from "../store";
@@ -392,7 +392,7 @@ function recoverTerminatedWebView(
   return true;
 }
 
-function navigationLoadError(e: KumikoWebViewError, fallbackUrl: string | undefined): TabLoadError | null {
+function navigationLoadError(e: KumikoWebViewError, fallbackUrl: string | undefined): Omit<TabLoadError, "nonce"> | null {
   if (!errorPageDecision(e)) return null;
   return {
     url: e.url || fallbackUrl || "",
@@ -454,15 +454,35 @@ function LoadProgressBar(props: { navigation: WebViewNavigation | null; progress
   );
 }
 
+// Error-page bridge messages are bearer-capability uses: exact-match the
+// live error state's unguessable nonce, consume it so replay is inert, and
+// only then command the owning webview. The proceed command additionally
+// registers a session-only certificate exception, still only for the exact
+// failing URL represented by that live error state. Browser-chrome reload
+// remains trusted internal input and uses commandRetry below instead.
+function errorPageMessageAction(
+  view: KumikoWebViewRef | null,
+  tabId: string,
+  nonce: unknown,
+  fallbackUrl: string,
+  action: "retry" | "proceed",
+): boolean {
+  const error = consumeTabLoadErrorNonce(tabId, nonce);
+  if (!error) return false;
+  return action === "retry"
+    ? retryErrorPageLoad(view, error, fallbackUrl)
+    : proceedInsecureErrorPageLoad(view, error, fallbackUrl);
+}
+
 function makePageNavHooks(
   web: () => KumikoWebViewRef | null,
-  retryErrorPage: (view: KumikoWebViewRef | null) => void,
-  proceedInsecure: (view: KumikoWebViewRef | null) => void,
+  retryErrorPage: (view: KumikoWebViewRef | null, nonce: unknown) => void,
+  proceedInsecure: (view: KumikoWebViewRef | null, nonce: unknown) => void,
   hover: (url: string | null) => void,
 ): WebNavHooks {
   return {
-    retryErrorPage: () => retryErrorPage(web()),
-    proceedInsecure: () => proceedInsecure(web()),
+    retryErrorPage: (nonce) => retryErrorPage(web(), nonce),
+    proceedInsecure: (nonce) => proceedInsecure(web(), nonce),
     downloadFile: (url) => web()?.startDownload(url),
     hover,
   };
@@ -486,22 +506,20 @@ export function ViewportPanel(props: { tabId: string }) {
   // remount the webview while its session-only error state survives.
   let errorPageLoadPending = !!loadError();
 
-  const retryErrorPage = (view: KumikoWebViewRef | null) => {
-    // Only the generated error page may command this retry. Once the explicit
-    // replacement load is commanded, the next start is that navigation's;
-    // clearing the html-backed error state still waits for loadStart.
-    if (retryErrorPageLoad(view, loadError(), tab()?.url ?? "")) {
+  const commandRetry = (view: KumikoWebViewRef | null, error: TabLoadError | null) => {
+    // Once the explicit replacement load is commanded, the next start is that
+    // navigation's; clearing the html-backed error state still waits for loadStart.
+    if (retryErrorPageLoad(view, error, tab()?.url ?? "")) {
       errorPageLoadPending = false;
     }
   };
 
-  const proceedInsecure = (view: KumikoWebViewRef | null) => {
-    // The same error-state guard applies here: web content cannot register a
-    // certificate exception unless this viewport is already showing the TLS
-    // error page for the exact failing URL being reloaded.
-    if (proceedInsecureErrorPageLoad(view, loadError(), tab()?.url ?? "")) {
-      errorPageLoadPending = false;
-    }
+  const retryErrorPage = (view: KumikoWebViewRef | null, nonce: unknown) => {
+    if (errorPageMessageAction(view, tabId, nonce, tab()?.url ?? "", "retry")) errorPageLoadPending = false;
+  };
+
+  const proceedInsecure = (view: KumikoWebViewRef | null, nonce: unknown) => {
+    if (errorPageMessageAction(view, tabId, nonce, tab()?.url ?? "", "proceed")) errorPageLoadPending = false;
   };
 
   const assignWebRef = (r: KumikoWebViewRef | null) => {
@@ -509,7 +527,7 @@ export function ViewportPanel(props: { tabId: string }) {
     // native reload would otherwise reload the generated HTML document itself.
     const view = r ? {
       ...r,
-      reload: () => (loadError() ? retryErrorPage(r) : r.reload()),
+      reload: () => (loadError() ? commandRetry(r, loadError() ?? null) : r.reload()),
     } as KumikoWebViewRef : null;
     web = view as KumikoWebViewRef;
     if (view) webRefs.set(tabId, view);

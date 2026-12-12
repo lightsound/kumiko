@@ -230,8 +230,8 @@ export function parsePageMessage(data: string): any | null {
 
 export type WebNavHooks = {
   // implemented by the viewport because only it owns the live WebViewRef
-  retryErrorPage?: () => void;
-  proceedInsecure?: () => void;
+  retryErrorPage?: (nonce: unknown) => void;
+  proceedInsecure?: (nonce: unknown) => void;
   // starts a download through the owning viewport's live webview
   downloadFile?: (url: string) => void;
   // session-only status text of the owning viewport; null clears it
@@ -239,15 +239,17 @@ export type WebNavHooks = {
 };
 
 // Error-page actions are commands to the owning viewport only. They are
-// deliberately inert without that viewport hook: web content cannot use them
-// as a general navigation or certificate-bypass primitive.
+// unforgeable without the per-error nonce embedded only in the generated error
+// page; the viewport hooks exact-match and consume it before acting. Without
+// that hook they are deliberately inert, so web content cannot use them as a
+// general navigation or certificate-bypass primitive.
 function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
   if (m?.type === "kumiko:retry-error-page") {
-    hooks.retryErrorPage?.();
+    hooks.retryErrorPage?.(m.nonce);
     return true;
   }
   if (m?.type === "kumiko:proceed-insecure") {
-    hooks.proceedInsecure?.();
+    hooks.proceedInsecure?.(m.nonce);
     return true;
   }
   return false;

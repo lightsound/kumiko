@@ -4,7 +4,7 @@
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
-  panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS,
+  panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
 import { scheduleSave, bootstrap } from "./persist";
@@ -43,9 +43,29 @@ export function cycleSearchEngine(): SearchEngineId {
 // ---------- tab operations ----------
 // NOTE: layout mutations happen through the layout signal; App passes it to DockArea.
 
-export function setTabLoadError(id: string, error: TabLoadError) {
-  if (!tabs()[id]) return;
-  tabLoadErrors.set({ ...tabLoadErrors(), [id]: error });
+// Every error instance receives a fresh nonce here, at the point its runtime
+// state is created. A retry that fails again is a new error instance and
+// therefore a new nonce; the consumed nonce of the previous page cannot be
+// replayed against it.
+export function setTabLoadError(id: string, error: Omit<TabLoadError, "nonce">): TabLoadError | null {
+  if (!tabs()[id]) return null;
+  const stored: TabLoadError = { ...error, nonce: newTabLoadErrorNonce() };
+  tabLoadErrors.set({ ...tabLoadErrors(), [id]: stored });
+  return stored;
+}
+
+// Validates and consumes the bearer nonce of the tab's live error state.
+// Exact string equality is required; missing, malformed, stale or replayed
+// nonces are ignored silently. The mutation is deliberately in place: the
+// nonce is a non-rendered capability, and publishing a state update here would
+// regenerate/reload the error HTML in the instant before the commanded retry
+// navigation starts. The error details themselves remain immutable UI state.
+export function consumeTabLoadErrorNonce(id: string, nonce: unknown): TabLoadError | null {
+  const error = tabLoadErrors()[id];
+  if (!error?.nonce || typeof nonce !== "string" || nonce !== error.nonce) return null;
+  const consumed = { ...error };
+  error.nonce = null;
+  return consumed;
 }
 
 export function clearTabLoadError(id: string) {

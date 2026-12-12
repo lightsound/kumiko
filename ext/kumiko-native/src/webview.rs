@@ -93,6 +93,45 @@ fn describe(object: &AnyObject) -> String {
     description.to_string()
 }
 
+/// Makes a WKWebView transparent through the long-standing private KVC key
+/// `drawsBackground`.
+///
+/// This is a deliberate, documented exception to kumiko's documented-only
+/// standard: it matches official NSH upstream behavior in
+/// `nsh-platform-macos/src/native.rs` and has been stable since macOS 10.12.
+/// KVC has no documented capability probe, and `respondsToSelector` is not
+/// meaningful here because current WebKit exposes the implementation as the
+/// underscored private property `_drawsBackground`, not as public selectors.
+/// That property's presence is therefore used only as a forward-compatibility
+/// guard: if WebKit removes the implementation, skip transparency instead of
+/// raising NSUnknownKeyException. The residual risk that the property remains
+/// but KVC lookup semantics change is accepted with the upstream exception.
+pub(super) fn set_draws_background_transparent(web: &AnyObject) {
+    let available = class(c"WKWebView").is_some_and(|cls| {
+        // SAFETY: class_getProperty is documented Objective-C runtime API. It
+        // is used only as a presence probe for the private implementation that
+        // the deliberate KVC exception below depends on.
+        unsafe { !objc2::ffi::class_getProperty(cls, c"_drawsBackground".as_ptr()).is_null() }
+    });
+    if !available {
+        log::warn!(
+            "kumiko/webview: WKWebView drawsBackground KVC key is unavailable; leaving the default opaque background"
+        );
+        return;
+    }
+    // SAFETY: NSObject's documented KVC entry point, used with the deliberate
+    // private-key exception documented above. The value is an NSNumber bool.
+    unsafe {
+        let no: Retained<AnyObject> =
+            msg_send![class(c"NSNumber").expect("Foundation"), numberWithBool: false];
+        let _: () = msg_send![
+            web,
+            setValue: &*no,
+            forKey: &*NSString::from_str("drawsBackground")
+        ];
+    }
+}
+
 /// Send a no-argument object-returning message without objc2's debug method
 /// signature verification.
 ///
@@ -179,8 +218,8 @@ struct KumikoWebIvars {
     cx: ComponentContext,
     evaluations: Rc<Evaluations>,
     downloads: Rc<Downloads>,
-    /// Media capture answers the user gave this session, by origin host and
-    /// WKMediaCaptureType.
+    /// Media capture answers the user gave this session, by full
+    /// scheme://host[:port] origin and WKMediaCaptureType.
     media_memory: Rc<RefCell<HashMap<(String, isize), bool>>>,
     navigation: Cell<Option<usize>>,
     /// Response policies that converted a navigation into a download.
@@ -363,7 +402,19 @@ define_class!(
             if !scheme.is_empty()
                 && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
             {
-                self.ivars().cx.emit("externalNavigation", json!({ "url": url }));
+                // WKNavigationTypeLinkActivated = 0 is the only navigation
+                // type that represents activation of a link with an href.
+                // Script-driven assignments such as location.href are not
+                // link activations. The macOS harness observes navigationType
+                // -1 for them even though current SDK headers name only
+                // WKNavigationTypeOther = 5: cancel either representation.
+                if navigation_type == 0 {
+                    self.ivars().cx.emit("externalNavigation", json!({ "url": url }));
+                } else {
+                    log::warn!(
+                        "kumiko/webview cancelled script-initiated external navigation (scheme {scheme}, navigationType {navigation_type})"
+                    );
+                }
                 // WKNavigationActionPolicyCancel = 0.
                 decide.call((0isize,));
                 return;
@@ -487,17 +538,22 @@ define_class!(
             kind: isize,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
-            // SAFETY: WKSecurityOrigin's documented `host` property.
-            let host: Option<Retained<NSString>> = unsafe { msg_send![origin, host] };
-            let host = host.map(|host| host.to_string()).unwrap_or_default();
-            if let Some(granted) = self.ivars().media_memory.borrow().get(&(host.clone(), kind)) {
+            // Full origins are the security boundary here: different schemes
+            // or ports on one host must not inherit camera/microphone consent.
+            let origin = geolocation::security_origin_string(origin);
+            if let Some(granted) = self
+                .ivars()
+                .media_memory
+                .borrow()
+                .get(&(origin.clone(), kind))
+            {
                 // WKPermissionDecisionGrant = 1, Deny = 2.
                 decide.call((if *granted { 1 } else { 2 },));
                 return;
             }
             dialogs::media_permission(
                 web,
-                &host,
+                &origin,
                 kind,
                 decide,
                 self.ivars().media_memory.clone(),
@@ -589,22 +645,6 @@ define_class!(
             );
         }
 
-        /// A page with a beforeunload handler asks whether an interacted
-        /// navigation or close may unload it. The public completion enum is
-        /// NSInteger-based (Leave = 0, Stay = 1), unlike the older boolean SPI;
-        /// dialogs.rs performs that mapping. The selector itself is the public,
-        /// non-underscore API spelling; the legacy underscore callback is SPI
-        /// and deliberately remains unimplemented.
-        #[unsafe(method(webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
-        fn before_unload_confirm(
-            &self,
-            web: &AnyObject,
-            message: &NSString,
-            _frame: &AnyObject,
-            complete: &block2::Block<dyn Fn(isize)>,
-        ) {
-            dialogs::before_unload_confirm(web, &message.to_string(), complete);
-        }
 
         /// `window.open` receives a real native popup. The legacy `popup`
         /// event is now only a fallback for creation failure; emitting it for
@@ -1291,13 +1331,11 @@ fn make_web(
             let _: () = msg_send![&web, setUIDelegate: &**handler];
             set_web_observation(&web, observer, true);
             // Transparent by default: a page without a background shows the
-            // view behind it, the way the node's background expects.
-            let no: Retained<AnyObject> = msg_send![class(c"NSNumber")?, numberWithBool: false];
-            let _: () = msg_send![
-                &web,
-                setValue: &*no,
-                forKey: &*NSString::from_str("drawsBackground")
-            ];
+            // view behind it, the way the node's background expects. This is
+            // the deliberate drawsBackground KVC exception documented at the
+            // helper; its private-implementation guard skips the write if a
+            // future WebKit removes the key.
+            set_draws_background_transparent(&web);
             Some((config, web))
         })()
     }
