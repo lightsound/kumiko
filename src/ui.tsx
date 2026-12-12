@@ -1,7 +1,8 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { signal, View, Text } from "nsh";
 import { Command } from "nsh/base";
-import { tabs, createTab, activateTab, history } from "./store";
+import { tabs, createTab, activateTab, history, cycleSearchEngine } from "./store";
+import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
@@ -23,13 +24,6 @@ export function openCommandBar() {
   commandBarOpen.set(true);
 }
 
-function queryToUrl(q: string): string {
-  const t = q.trim();
-  if (/^https?:\/\//i.test(t)) return t;
-  if (/^[^\s]+\.[^\s]{2,}$/.test(t)) return "https://" + t;
-  return "https://www.google.com/search?q=" + encodeURIComponent(t);
-}
-
 // computed inside the JSX expression so it re-evaluates with the query: the
 // action row embeds the query verbatim, so the native filter never hides it
 const PALETTE_HISTORY_LIMIT = 50;
@@ -40,6 +34,12 @@ function paletteItems() {
     id: "open",
     label: q.trim() ? 'Open "' + q.trim() + '"' : "New Tab",
     keywords: [] as string[],
+    group: "Actions",
+  };
+  const engineAction = {
+    id: "search-engine",
+    label: "Search Engine: " + engineMeta().label,
+    keywords: ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)],
     group: "Actions",
   };
   const tabItems = Object.values(tabs())
@@ -61,7 +61,7 @@ function paletteItems() {
       keywords: [e.url],
       group: "History",
     }));
-  return [action, ...tabItems, ...histItems];
+  return [action, engineAction, ...tabItems, ...histItems];
 }
 
 // a history pick prefers a live tab on the same url, else opens a new one in
@@ -90,7 +90,9 @@ export function CommandPaletteOverlay() {
               commandBarOpen.set(false);
               if (id === "open") {
                 const qq = commandQuery().trim();
-                createTab(qq ? queryToUrl(qq) : "");
+                createTab(qq ? normalizeUrl(qq) : "");
+              } else if (id === "search-engine") {
+                cycleSearchEngine();
               } else if (id.startsWith("tab:")) {
                 activateTab(id.slice(4));
               } else if (id.startsWith("hist:")) {

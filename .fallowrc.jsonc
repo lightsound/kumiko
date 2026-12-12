@@ -17,6 +17,7 @@
     "errorpage.test.ts",
     "history.test.tsx",
     "webnav.test.ts",
+    "searchengine.test.ts",
     "zoom-media.test.ts",
     "space-favorites.test.tsx",
     "kumiko-webview.harness.tsx",

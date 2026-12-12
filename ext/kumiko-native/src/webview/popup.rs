@@ -1,0 +1,593 @@
+//! Real popup windows for `window.open`.
+//!
+//! A popup is deliberately independent of kumiko's tab strip in v1: the tab
+//! strip is TypeScript application state, while OAuth-style popups are
+//! transient native windows owned by WebKit's window-open flow. The native
+//! registry below owns each window/webview/delegate graph until either the
+//! page calls `window.close()` or AppKit reports the window closing.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+};
+
+use nsh_platform_macos::ComponentContext;
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::{Allocated, Retained, Weak},
+    runtime::{AnyClass, AnyObject, Bool, Sel},
+    sel,
+};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSKeyValueObservingOptions, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSURL,
+};
+use serde_json::json;
+
+use super::{as_view, class, forwarded_object, web_url, webkit};
+
+thread_local! {
+    /// Live popups, keyed by the diagnostic id emitted in `popupWindow`.
+    /// Everything in this module is created and called on the main thread;
+    /// the thread-local is therefore a lifetime registry, not shared state.
+    static POPUPS: RefCell<HashMap<usize, PopupState>> = RefCell::new(HashMap::new());
+    static NEXT_POPUP_ID: Cell<usize> = const { Cell::new(1) };
+}
+
+struct PopupState {
+    url: String,
+    window: Retained<NSWindow>,
+    web: Retained<AnyObject>,
+    handler: Retained<KumikoPopupHandler>,
+    observer: Retained<KumikoPopupObserver>,
+}
+
+/// The context of the popup title KVO registrations. Using this observer
+/// class's address keeps it distinct from observations WebKit or a superclass
+/// makes, and from the tab webview observer's context.
+fn popup_kvo_context() -> *mut c_void {
+    KumikoPopupObserver::class() as *const AnyClass as *mut c_void
+}
+
+struct KumikoPopupObserverIvars {
+    /// The registry owns both objects. Keeping this weak makes KVO inert if
+    /// the delegate is released first and avoids every possible strong cycle.
+    handler: Weak<KumikoPopupHandler>,
+}
+
+define_class!(
+    /// Old-style KVO observer for the documented `title` property of a popup
+    /// WKWebView. The popup window title is the only chrome state v1 tracks.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = KumikoPopupObserverIvars]
+    #[name = "KumikoPopupObserver"]
+    struct KumikoPopupObserver;
+
+    unsafe impl NSObjectProtocol for KumikoPopupObserver {}
+
+    impl KumikoPopupObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            key_path: Option<&NSString>,
+            object: Option<&AnyObject>,
+            change: Option<&AnyObject>,
+            context: *mut c_void,
+        ) {
+            if context != popup_kvo_context() {
+                // SAFETY: unrecognized KVO contexts belong to the superclass,
+                // as documented for old-style key-value observation.
+                unsafe {
+                    let _: () = msg_send![
+                        super(self),
+                        observeValueForKeyPath: key_path,
+                        ofObject: object,
+                        change: change,
+                        context: context
+                    ];
+                }
+                return;
+            }
+            let Some(web) = object else { return };
+            let Some(handler) = self.ivars().handler.load() else {
+                return;
+            };
+            handler.title_changed(web);
+        }
+    }
+);
+
+impl KumikoPopupObserver {
+    fn new(mtm: MainThreadMarker, handler: &Retained<KumikoPopupHandler>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(KumikoPopupObserverIvars {
+            handler: Weak::from(handler),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+struct KumikoPopupIvars {
+    id: usize,
+    /// Diagnostic/lifecycle events go to the originating tab component. This
+    /// is deliberately not a browsing-data bridge into TypeScript.
+    events: ComponentContext,
+    last_title: RefCell<Option<String>>,
+}
+
+define_class!(
+    /// Navigation, UI and window delegate of one popup. The three delegate
+    /// roles live on one object, as they do for the tab webview handler.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = KumikoPopupIvars]
+    #[name = "KumikoPopupHandler"]
+    struct KumikoPopupHandler;
+
+    unsafe impl NSObjectProtocol for KumikoPopupHandler {}
+
+    impl KumikoPopupHandler {
+        /// Popup navigations are intentionally narrower than tab navigations:
+        /// ordinary web schemes stay in the popup; external schemes are
+        /// cancelled and logged rather than routed through browser-shell TS.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_policy(
+            &self,
+            web: &AnyObject,
+            action: &AnyObject,
+            decide: &block2::Block<dyn Fn(isize)>,
+        ) {
+            // SAFETY: WebKit's documented WKNavigationAction and
+            // NSURLRequest API.
+            let (new_window, url, scheme, navigation_type, request) = unsafe {
+                let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
+                let request: Retained<AnyObject> = msg_send![action, request];
+                let url: Option<Retained<NSURL>> = msg_send![&request, URL];
+                let scheme = url
+                    .as_ref()
+                    .and_then(|u| u.scheme())
+                    .map(|s| s.to_string().to_lowercase())
+                    .unwrap_or_default();
+                let navigation_type: isize = msg_send![action, navigationType];
+                (
+                    frame.is_none(),
+                    url.and_then(|u| u.absoluteString())
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
+                    scheme,
+                    navigation_type,
+                    request,
+                )
+            };
+            if !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
+                && !scheme.is_empty()
+            {
+                log::warn!(
+                    "kumiko/webview popup: cancelled external navigation scheme for {url}"
+                );
+                // WKNavigationActionPolicyCancel = 0.
+                decide.call((0isize,));
+                return;
+            }
+            // v1 choice: a link with target=_blank inside a popup is loaded in
+            // that same popup. Loading it explicitly is needed because its
+            // target frame is nil; merely allowing the action would ask
+            // WebKit for another new window. Only link activations are
+            // rewritten this way so the initial window.open request cannot be
+            // reloaded underneath script that is writing into about:blank.
+            if new_window && navigation_type == 0 {
+                // SAFETY: WebKit's documented loadRequest: API.
+                unsafe {
+                    let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
+                }
+                decide.call((0isize,));
+                return;
+            }
+            // WKNavigationActionPolicyAllow = 1.
+            decide.call((1isize,));
+        }
+
+        /// Nested `window.open` receives the same real-popup treatment.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            _web: &AnyObject,
+            config: &AnyObject,
+            action: &AnyObject,
+            features: &AnyObject,
+        ) -> *mut AnyObject {
+            if let Some(popup) = create(config, action, features, self.ivars().events.clone()) {
+                return Retained::autorelease_return(popup);
+            }
+            self.ivars()
+                .events
+                .emit("popup", json!({ "url": action_url(action) }));
+            std::ptr::null_mut()
+        }
+
+        /// OAuth completion pages commonly end with `window.close()`. WebKit
+        /// reports that here; close the AppKit window and tear down the graph.
+        #[unsafe(method(webViewDidClose:))]
+        fn web_view_did_close(&self, _web: &AnyObject) {
+            teardown(self.ivars().id, true);
+        }
+
+        /// `alert()`: a sheet on the popup window when there is one.
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn java_script_alert(
+            &self,
+            web: &AnyObject,
+            message: &NSString,
+            _frame: &AnyObject,
+            complete: &block2::Block<dyn Fn()>,
+        ) {
+            super::dialogs::java_script_alert(web, &message.to_string(), complete);
+        }
+
+        /// `confirm()`: a sheet whose answer is true only for OK.
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn java_script_confirm(
+            &self,
+            web: &AnyObject,
+            message: &NSString,
+            _frame: &AnyObject,
+            complete: &block2::Block<dyn Fn(Bool)>,
+        ) {
+            super::dialogs::java_script_confirm(web, &message.to_string(), complete);
+        }
+
+        /// `prompt()`: a sheet with a text field; cancel answers `nil`.
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn java_script_prompt(
+            &self,
+            web: &AnyObject,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            _frame: &AnyObject,
+            complete: &block2::Block<dyn Fn(*mut NSString)>,
+        ) {
+            super::dialogs::java_script_prompt(
+                web,
+                &prompt.to_string(),
+                &default_text.map(|text| text.to_string()).unwrap_or_default(),
+                complete,
+            );
+        }
+
+        /// The red close button arrives here through NSWindow's delegate.
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _notification: &AnyObject) {
+            teardown(self.ivars().id, false);
+        }
+    }
+);
+
+impl KumikoPopupHandler {
+    fn new(mtm: MainThreadMarker, id: usize, events: ComponentContext) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(KumikoPopupIvars {
+            id,
+            events,
+            last_title: RefCell::new(None),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Copies the webview's KVO-observed title into its window title and
+    /// emits the harness-visible diagnostic transition.
+    fn title_changed(&self, web: &AnyObject) {
+        // SAFETY: WKWebView's documented title getter.
+        let title: Option<Retained<NSString>> = unsafe { msg_send![web, title] };
+        let title = title.map(|title| title.to_string()).unwrap_or_default();
+        {
+            let mut last = self.ivars().last_title.borrow_mut();
+            if last.as_deref() == Some(title.as_str()) {
+                return;
+            }
+            *last = Some(title.clone());
+        }
+        set_window_title(self.ivars().id, &title);
+        emit_popup_event(
+            &self.ivars().events,
+            self.ivars().id,
+            "title",
+            web_url(web),
+            Some(&title),
+            None,
+        );
+    }
+}
+
+/// Extracts the request URL WebKit intended for the popup.
+pub(super) fn action_url(action: &AnyObject) -> String {
+    // SAFETY: WKNavigationAction's and NSURLRequest's documented API.
+    unsafe {
+        let request: Retained<AnyObject> = msg_send![action, request];
+        let url: Option<Retained<NSURL>> = msg_send![&request, URL];
+        url.and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+}
+
+fn popup_count() -> usize {
+    POPUPS.with(|popups| popups.borrow().len())
+}
+
+fn emit_popup_event(
+    events: &ComponentContext,
+    id: usize,
+    phase: &str,
+    url: String,
+    title: Option<&str>,
+    size: Option<(f64, f64)>,
+) {
+    let mut payload = json!({
+        "id": id,
+        "phase": phase,
+        "url": url,
+        "count": popup_count(),
+    });
+    if let Some(title) = title {
+        payload["title"] = json!(title);
+    }
+    if let Some((width, height)) = size {
+        payload["width"] = json!(width);
+        payload["height"] = json!(height);
+    }
+    events.emit("popupWindow", payload);
+}
+
+fn set_window_title(id: usize, title: &str) {
+    POPUPS.with(|popups| {
+        if let Some(state) = popups.borrow().get(&id) {
+            state.window.setTitle(&NSString::from_str(title));
+        }
+    });
+}
+
+/// Reads a nullable NSNumber property of WKWindowFeatures.
+///
+/// # Safety
+///
+/// `selector` must be one of WKWindowFeatures' nullable NSNumber getters.
+unsafe fn feature_number(features: &AnyObject, selector: Sel) -> Option<f64> {
+    // SAFETY: the getter is a documented no-argument object-returning
+    // property. Raw sending is used here because the selector is dynamic.
+    let object = unsafe { Retained::retain(forwarded_object(features, selector)) }?;
+    let is_number = class(c"NSNumber").is_some_and(|number_class| {
+        // SAFETY: NSObject's documented class introspection.
+        let is_number: Bool = unsafe { msg_send![&*object, isKindOfClass: number_class] };
+        is_number.as_bool()
+    });
+    if !is_number {
+        return None;
+    }
+    // SAFETY: NSNumber's documented doubleValue getter.
+    let value: f64 = unsafe { msg_send![&*object, doubleValue] };
+    value.is_finite().then_some(value)
+}
+
+fn primary_screen_height() -> Option<f64> {
+    // SAFETY: NSScreen's documented screens array, firstObject and frame
+    // properties. The first screen is the primary display whose top-left web
+    // coordinates window.open uses; mainScreen would follow the key window
+    // instead and would convert positions wrongly on a secondary display.
+    unsafe {
+        let screens: Option<Retained<AnyObject>> = msg_send![class(c"NSScreen")?, screens];
+        let screen: Option<Retained<AnyObject>> = msg_send![&*screens?, firstObject];
+        let frame: NSRect = msg_send![&*screen?, frame];
+        Some(frame.origin.y + frame.size.height)
+    }
+}
+
+/// The popup content rectangle and whether windowFeatures supplied a screen
+/// position. Width and height default to a conventional OAuth popup size.
+fn popup_frame(features: &AnyObject) -> (NSRect, NSSize, bool) {
+    // SAFETY: these are the documented nullable WKWindowFeatures getters.
+    let (feature_width, feature_height, feature_x, feature_y) = unsafe {
+        (
+            feature_number(features, sel!(width)),
+            feature_number(features, sel!(height)),
+            feature_number(features, sel!(x)),
+            feature_number(features, sel!(y)),
+        )
+    };
+    let width = feature_width.unwrap_or(600.0).clamp(1.0, 10_000.0);
+    let height = feature_height.unwrap_or(700.0).clamp(1.0, 10_000.0);
+    let positioned = feature_x.is_some() || feature_y.is_some();
+    let screen_height = primary_screen_height().unwrap_or(1_000.0);
+    // Web window coordinates are top-left based, while an NSRect origin is
+    // bottom-left based. Missing coordinates use a stable nominal position;
+    // fully unspecified windows are cascaded after creation instead.
+    let x = feature_x.unwrap_or(100.0);
+    let top = feature_y.unwrap_or(100.0);
+    let y = screen_height - top - height;
+    let size = NSSize::new(width, height);
+    (NSRect::new(NSPoint::new(x, y), size), size, positioned)
+}
+
+/// Creates, displays and registers one real popup. The configuration object
+/// is the exact object WebKit passed to the delegate method; copying it would
+/// lose WebKit's opener/process-pool relationship.
+pub(super) fn create(
+    config: &AnyObject,
+    action: &AnyObject,
+    features: &AnyObject,
+    events: ComponentContext,
+) -> Option<Retained<AnyObject>> {
+    if !webkit() {
+        return None;
+    }
+    let mtm = MainThreadMarker::new()?;
+    let url = action_url(action);
+    let id = NEXT_POPUP_ID.with(|next| {
+        let id = next.get();
+        next.set(id.saturating_add(1));
+        id
+    });
+    let (content_rect, content_size, positioned) = popup_frame(features);
+    let web_frame = NSRect::new(NSPoint::new(0.0, 0.0), content_size);
+    let handler = KumikoPopupHandler::new(mtm, id, events.clone());
+    let observer = KumikoPopupObserver::new(mtm, &handler);
+
+    // SAFETY: WebKit's documented WKWebView initializer. The exact borrowed
+    // configuration object is passed through, as required by createWebView.
+    let web: Retained<AnyObject> = unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
+        msg_send![alloc, initWithFrame: web_frame, configuration: config]
+    };
+
+    // SAFETY: delegates are main-thread objects; observation is removed in
+    // teardown before either object is released.
+    unsafe {
+        let _: () = msg_send![&web, setNavigationDelegate: &**handler];
+        let _: () = msg_send![&web, setUIDelegate: &**handler];
+        set_popup_observation(&web, &observer, true);
+    }
+
+    let container = NSView::new(mtm);
+    container.setFrame(web_frame);
+    // SAFETY: a WKWebView is an NSView.
+    unsafe {
+        let view = as_view(&web);
+        view.setFrame(web_frame);
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        container.addSubview(view);
+    }
+
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable;
+    // SAFETY: AppKit's documented NSWindow initializer on the main thread.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            content_rect,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    // The registry controls the lifetime. AppKit's releasedWhenClose behavior
+    // must not race Rust's ownership.
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setContentView(Some(&container));
+    window.setTitle(&NSString::from_str("Popup"));
+    // SAFETY: NSWindow's delegate is an object property. The generated typed
+    // setter is protocol-constrained, while this handler implements the
+    // informal delegate methods dynamically.
+    unsafe {
+        let _: () = msg_send![&*window, setDelegate: &**handler];
+    }
+    if !positioned {
+        window.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0));
+    }
+    // WebKit requires the returned webview to be visible for window.open to
+    // succeed. Making it key is also what users expect of an OAuth popup.
+    window.makeKeyAndOrderFront(None);
+    // Report the actual content size after AppKit has applied the style mask
+    // and frame conversion, not merely the numbers parsed from windowFeatures.
+    let actual_content = window.contentRectForFrameRect(window.frame());
+
+    let state = PopupState {
+        url: url.clone(),
+        window,
+        web: web.clone(),
+        handler,
+        observer,
+    };
+    POPUPS.with(|popups| popups.borrow_mut().insert(id, state));
+    emit_popup_event(
+        &events,
+        id,
+        "open",
+        url,
+        None,
+        Some((actual_content.size.width, actual_content.size.height)),
+    );
+    Some(web)
+}
+
+/// Registers or removes old-style KVO for the popup webview title.
+fn set_popup_observation(web: &AnyObject, observer: &KumikoPopupObserver, add: bool) {
+    let key_path = NSString::from_str("title");
+    // SAFETY: documented NSObject KVO registration. Removal uses the same
+    // observer, key path and context as registration, before the webview and
+    // observer are dropped.
+    unsafe {
+        if add {
+            let _: () = msg_send![
+                web,
+                addObserver: observer,
+                forKeyPath: &*key_path,
+                options: NSKeyValueObservingOptions::New,
+                context: popup_kvo_context()
+            ];
+        } else {
+            let _: () = msg_send![
+                web,
+                removeObserver: observer,
+                forKeyPath: &*key_path,
+                context: popup_kvo_context()
+            ];
+        }
+    }
+}
+
+/// Closes a popup through NSWindow's ordinary close path. Programmatic close
+/// is a verification proxy for the red button: both produce windowWillClose:.
+pub(super) fn close(id: usize) -> bool {
+    let window = POPUPS.with(|popups| popups.borrow().get(&id).map(|state| state.window.clone()));
+    let Some(window) = window else {
+        return false;
+    };
+    window.close();
+    true
+}
+
+/// Detaches the object graph and removes the registry's strong ownership.
+/// The final release is deferred one main-queue turn so a delegate callback
+/// cannot deallocate the window or webview underneath AppKit/WebKit.
+fn teardown(id: usize, close_window: bool) {
+    let state = POPUPS.with(|popups| popups.borrow_mut().remove(&id));
+    let Some(state) = state else { return };
+    let events = state.handler.ivars().events.clone();
+    let url = state.url.clone();
+
+    // SAFETY: breaks delegate/KVO edges before ownership is released. Popup
+    // creation never adds a script-message handler. WebKit's copied window.open
+    // configuration can inherit the parent's user-content-controller chain,
+    // but that chain is shared configuration state rather than a popup-owned
+    // cycle and must not be mutated here.
+    unsafe {
+        set_popup_observation(&state.web, &state.observer, false);
+        let _: () = msg_send![&state.web, stopLoading];
+        let _: () = msg_send![&state.web, setNavigationDelegate: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&state.web, setUIDelegate: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&*state.window, setDelegate: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&state.web, removeFromSuperview];
+    }
+    state.window.setContentView(None);
+    if close_window {
+        state.window.close();
+    }
+
+    emit_popup_event(&events, id, "close", url, None, None);
+
+    let mtm = MainThreadMarker::new().expect("popup teardown runs on the main thread");
+    let pending = dispatch2::MainThreadBound::new(state, mtm);
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let mtm = MainThreadMarker::new().expect("main queue");
+        drop(pending.into_inner(mtm));
+    });
+}

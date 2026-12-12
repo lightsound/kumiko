@@ -8,6 +8,7 @@ import {
   newId, newOrder, seedOrderSeq, ensureNodeIds,
 } from "./state";
 import { loadHistory } from "./history";
+import { searchEngine, searchEngineIdFrom } from "./searchengine";
 
 const SAVE_KEY = "kumiko-state-v4";
 const CLOSED_KEY = "kumiko-closed-v1";
@@ -18,6 +19,7 @@ interface Persisted {
   spaces: Space[];
   activeSpaceId: string;
   layout: DockAreaLayout | null;
+  searchEngine?: string;
 }
 
 let saveTimer: any = null;
@@ -30,6 +32,7 @@ export function scheduleSave() {
       spaces: spaces(),
       activeSpaceId: activeSpaceId(),
       layout: layout(),
+      searchEngine: searchEngine(),
     };
     Storage.setItem(SAVE_KEY, JSON.stringify(data));
     Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
@@ -66,6 +69,7 @@ export async function bootstrap() {
   console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
   closedStack.set(await loadClosedStack());
   await loadHistory();
+  searchEngine.set(searchEngineIdFrom(saved));
   if (saved && saved.spaces?.length) {
     const loaded = saved.tabs ?? {};
     {

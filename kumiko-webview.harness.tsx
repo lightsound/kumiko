@@ -3,7 +3,7 @@
 // result line for the test runner.
 import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
@@ -13,7 +13,6 @@ import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryEr
 // self-contained, and the download below is a blob made by the page itself.
 const BASE = "https://example.com/";
 const TARGET_URL = `${BASE}target`;
-const POPUP_URL = `${BASE}popup`;
 const MIDDLE_URL = `${BASE}middle`;
 const MAILTO_URL = "mailto:integration@example.com";
 const FAIL_URL = "http://127.0.0.1:65534/";
@@ -32,6 +31,8 @@ let started = false;
 let loads = 0;
 const notes: string[] = [];
 const popups: KumikoWebViewPopup[] = [];
+const popupWindows: KumikoWebViewPopupWindow[] = [];
+const bridgeMessages: string[] = [];
 const newTabs: KumikoWebViewOpenInNewTab[] = [];
 const downloads: KumikoWebViewDownload[] = [];
 const externalNavigations: string[] = [];
@@ -75,7 +76,40 @@ function inputHtml(): string {
 
 function popupHtml(): string {
   return `<!doctype html><html><body><script>
-    window.popupResult = window.open(${JSON.stringify(POPUP_URL)}, '_blank');
+    // Blob popups are local and offline-safe while still exercising a real
+    // navigation. Popups have no intentional nsh bridge (an inherited facade
+    // may exist, but the native owner check drops its messages), so the page
+    // encodes opener/bridge proof in document.title; native KVO copies that
+    // into the popup window title and emits popupWindow.
+    window.popupProbe = { calls: [] };
+    window.openTestPopup = function(label, autoClose) {
+      const labelText = String(label);
+      let innerUrl = '';
+      if (labelText === 'nested-blank') {
+        const innerSource = '<!doctype html><html><body>inner<scr' + 'ipt>' +
+          'document.title = "KUMIKO nested-inner opener=" + (window.opener ? "yes" : "no");' +
+          '</scr' + 'ipt></body></html>';
+        innerUrl = URL.createObjectURL(new Blob([innerSource], { type: 'text/html' }));
+      }
+      let popupSource = '<!doctype html><html><head><meta charset="utf-8"><title>popup boot</title></head><body>popup<scr' + 'ipt>' +
+        'var openerYes = !!window.opener;' +
+        'var bridgeYes = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nsh);' +
+        'var nshYes = !!window.nsh;' +
+        'var storageYes = false; try { storageYes = window.localStorage.getItem("kumiko-popup-storage") === "yes"; } catch (e) {}' +
+        'document.title = "KUMIKO " + ' + JSON.stringify(labelText) + ' + " opener=" + (openerYes ? "yes" : "no") + " bridge=" + (bridgeYes ? "yes" : "no") + " nsh=" + (nshYes ? "yes" : "no") + " storage=" + (storageYes ? "yes" : "no");' +
+        'if (window.nsh) window.nsh.postMessage("kumiko-popup-bridge-probe");';
+      if (innerUrl) {
+        popupSource += 'setTimeout(function(){ var inner=document.createElement("a"); inner.target="_blank"; inner.href=' + JSON.stringify(innerUrl) + '; inner.textContent="inner"; document.body.appendChild(inner); inner.click(); }, 40);';
+      }
+      if (autoClose) popupSource += 'setTimeout(function(){ window.close(); }, 180);';
+      popupSource += '</scr' + 'ipt></body></html>';
+      const url = URL.createObjectURL(new Blob([popupSource], { type: 'text/html' }));
+      try { window.localStorage.setItem('kumiko-popup-storage', 'yes'); } catch (e) {}
+      const child = window.open(url, '_blank', 'width=420,height=360,left=80,top=90');
+      const result = { opened: !!child, url, innerUrl, label: labelText, autoClose: !!autoClose };
+      window.popupProbe.calls.push(result);
+      return result;
+    };
   </script>popup source</body></html>`;
 }
 
@@ -288,18 +322,87 @@ async function run() {
 
     html.set(popupHtml());
     await expectLoad(2);
-    await until(() => popups.length > 0, "popup event");
-    const popupUrl = popups[0]?.url ?? "";
-    assert(!newTabs.some((event) => event.url === popupUrl && popupUrl), "window.open also reached openInNewTab");
-    assert(tabIdWithUrl(POPUP_URL), "popup did not open a foreground tab through production wiring");
-    note(`popup ${popupUrl || "(empty url)"}`);
+    assert((await evaluate<boolean>("typeof window.openTestPopup === 'function'")) === true, "popup probe page did not initialize");
+
+    const first = await evaluate<{ opened: boolean; url: string; label: string }>("window.openTestPopup('auto-1', true)");
+    assert(first.opened, "window.open returned null for the real popup");
+    await until(() => popupWindows.some((event) => event.phase === "open" && event.url === first.url), "real popup open event");
+    const firstOpen = popupWindows.find((event) => event.phase === "open" && event.url === first.url);
+    assert(firstOpen, "missing first popup open event");
+    assert(firstOpen.count === 1, `first popup open count ${firstOpen.count}`);
+    assert(firstOpen.width === 420 && firstOpen.height === 360, `windowFeatures size ${firstOpen.width}x${firstOpen.height}`);
+    assert(popups.length === 0, `legacy popup fallback emitted for a real popup: ${JSON.stringify(popups)}`);
+    assert(!tabIdWithUrl(first.url), "real popup incorrectly opened through tab wiring");
+    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === firstOpen.id && (event.title ?? "").includes("opener=yes")), "popup opener proof in title");
+    const firstTitle = popupWindows.find((event) => event.phase === "title" && event.id === firstOpen.id);
+    assert(firstTitle, "missing first popup title event");
+    assert(firstTitle.url === first.url, `popup loaded URL ${firstTitle.url}; expected ${first.url}`);
+    assert((firstTitle.title ?? "").includes("KUMIKO auto-1 opener=yes"), `popup title proof ${firstTitle.title}`);
+    note(`real popup opener/title ${firstTitle.title}`);
+    await sleep(250);
+    assert(!bridgeMessages.includes("kumiko-popup-bridge-probe"), "a popup posted into the tab's nsh bridge");
+    note("inherited popup bridge messages ignored");
+    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === firstOpen.id), "window.close popup teardown");
+    const firstClose = popupWindows.find((event) => event.phase === "close" && event.id === firstOpen.id);
+    assert(firstClose?.count === 0, `first popup close count ${firstClose?.count}`);
+    note("window.close closed real popup");
+
+    const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
+    const manualB = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-b', false)");
+    assert(manualA.opened && manualB.opened, "simultaneous window.open calls returned null");
+    await until(() => popupWindows.filter((event) => event.phase === "open" && (event.url === manualA.url || event.url === manualB.url)).length === 2, "simultaneous popup opens");
+    const openA = popupWindows.find((event) => event.phase === "open" && event.url === manualA.url);
+    const openB = popupWindows.find((event) => event.phase === "open" && event.url === manualB.url);
+    assert(openA && openB, "missing simultaneous popup open records");
+    assert(openB.count === 2, `simultaneous popup count ${openB.count}`);
+    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openA.id && (event.title ?? "").includes("opener=yes")), "manual-a opener proof");
+    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openB.id && (event.title ?? "").includes("opener=yes")), "manual-b opener proof");
+    note("two simultaneous popups tracked independently");
+    // NSWindow.close() is the same ordinary close path the red button takes:
+    // both produce windowWillClose:. This is the automatable user-close proxy.
+    web.closePopup(openA.id);
+    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openA.id), "manual-a native close");
+    const closeA = popupWindows.find((event) => event.phase === "close" && event.id === openA.id);
+    assert(closeA?.count === 1, `manual-a close count ${closeA?.count}`);
+    web.closePopup(openB.id);
+    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openB.id), "manual-b native close");
+    const closeB = popupWindows.find((event) => event.phase === "close" && event.id === openB.id);
+    assert(closeB?.count === 0, `manual-b close count ${closeB?.count}`);
+    note("NSWindow close path torn down cleanly");
+
+    for (let index = 1; index <= 3; index += 1) {
+      const cycle = await evaluate<{ opened: boolean; url: string }>(`window.openTestPopup('cycle-${index}', true)`);
+      assert(cycle.opened, `cycle ${index} window.open returned null`);
+      await until(() => popupWindows.some((event) => event.phase === "open" && event.url === cycle.url), `cycle ${index} open`);
+      const cycleOpen = popupWindows.find((event) => event.phase === "open" && event.url === cycle.url);
+      assert(cycleOpen, `cycle ${index} open record missing`);
+      await until(() => popupWindows.some((event) => event.phase === "close" && event.id === cycleOpen.id), `cycle ${index} close`);
+    }
+    assert(!popupWindows.some((event) => event.phase === "close" && event.count !== 0 && event.id !== openA.id), `unexpected overlapping close counts ${JSON.stringify(popupWindows)}`);
+    assert(popups.length === 0, `legacy popup fallback emitted during popup cycles: ${JSON.stringify(popups)}`);
+    note("3 repeated open/close cycles clean");
+
+    const nested = await evaluate<{ opened: boolean; url: string; innerUrl: string }>("window.openTestPopup('nested-blank', false)");
+    assert(nested.opened && nested.innerUrl, "nested popup probe did not initialize");
+    await until(() => popupWindows.some((event) => event.phase === "open" && event.url === nested.url), "nested popup open");
+    const nestedOpen = popupWindows.find((event) => event.phase === "open" && event.url === nested.url);
+    assert(nestedOpen, "missing nested popup open record");
+    const opensBeforeInner = popupWindows.filter((event) => event.phase === "open").length;
+    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === nestedOpen.id && (event.title ?? "").includes("nested-inner opener=yes")), "target=_blank inside popup title");
+    assert(!popupWindows.some((event) => event.phase === "open" && event.url === nested.innerUrl), "target=_blank inside popup created another native popup");
+    assert(popupWindows.filter((event) => event.phase === "open").length === opensBeforeInner, "target=_blank inside popup increased the popup count");
+    web.closePopup(nestedOpen.id);
+    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === nestedOpen.id), "nested popup close");
+    note("target blank inside popup stayed same-window");
 
     html.set(targetHtml());
     await expectLoad(3);
     const beforeBlank = await evaluate<string>("location.href");
     const link = await center("blank");
+    const popupEventsBeforeBlank = popupWindows.length;
     web.sendInput({ type: "click", x: link.x, y: link.y });
     await until(() => newTabs.length > 0, "openInNewTab event");
+    assert(popupWindows.length === popupEventsBeforeBlank, "plain target=_blank reached createWebView instead of only decidePolicy/openInNewTab");
     assert(newTabs[0]?.url === TARGET_URL, `openInNewTab url ${newTabs[0]?.url}`);
     assert(newTabs[0]?.modifiers.command === false && newTabs[0]?.modifiers.shift === false && newTabs[0]?.modifiers.option === false && newTabs[0]?.modifiers.control === false, `unexpected modifiers ${JSON.stringify(newTabs[0]?.modifiers)}`);
     const afterBlank = await evaluate<string>("location.href");
@@ -307,7 +410,7 @@ async function run() {
     const targetTab = tabIdWithUrl(TARGET_URL);
     assert(targetTab, "target=_blank did not open a tab through production wiring");
     assert(activePanel() === panelKey(targetTab), "plain target=_blank click did not open in the foreground");
-    note("target blank captured+opened");
+    note("target blank captured+opened, no createWebView popup");
 
     const middleDispatch = await evaluate<boolean>(`document.getElementById('middle').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))`);
     assert(middleDispatch === false, "middle-click auxclick was not preventDefaulted by the remaining bridge");
@@ -401,6 +504,7 @@ async function run() {
     retryHooks = 0;
     clearTabLoadError(SOURCE_TAB_ID);
     errorHtmlOverride.set(undefined);
+    const baseHtmlLoadsBeforeErrors = loadStartStates.filter((state) => state.url === BASE).length;
     web.load({ src: FAIL_URL });
     await until(() => errors.some((event) => event.url === FAIL_URL), "enriched navigation error", 8000);
     const failure = errors.find((event) => event.url === FAIL_URL);
@@ -432,9 +536,16 @@ async function run() {
     await until(() => loadStarts > startsBeforeRetry, "retry navigation loadStart");
     assert(errorStateClears > stateClearsBeforeRetry, `retry loadStart did not clear the error state; starts ${JSON.stringify(loadStartStates)} pending ${errorPageLoadPending}`);
     assert(errorOverrideClears > overrideClearsBeforeRetry, "retry loadStart did not remove the error html override");
-    const startsBeforeSecondFailure = loadStarts;
     await until(() => errors.filter((event) => event.url === FAIL_URL).length >= 2, "second failure proving retry reload", 8000);
-    await until(() => loadStarts > startsBeforeSecondFailure, "second error page loadStart");
+    // The connection failure and the generated-page load can race the harness
+    // statements above. Count base-URL document loads from a checkpoint taken
+    // before the first failure: the first and second generated error pages
+    // are the two new loads. Titles cannot identify them because loadStart
+    // reports the previous document's title.
+    await until(
+      () => loadStartStates.filter((state) => state.url === BASE).length >= baseHtmlLoadsBeforeErrors + 2,
+      "second error page loadStart",
+    );
     note("error page retry reloaded failing url");
 
     const removalProbe = "<!doctype html><html><head><title>removal probe</title></head><body>removal probe</body></html>";
@@ -519,6 +630,7 @@ function Harness() {
           popups.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID);
         }}
+        onPopupWindow={(event) => popupWindows.push({ ...event })}
         onOpenInNewTab={(event) => {
           newTabs.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true });
@@ -529,7 +641,10 @@ function Harness() {
             externalOpened.push(url);
           });
         }}
-        onMessage={(event) => handleBridgeMessage(event.data)}
+        onMessage={(event) => {
+          bridgeMessages.push(event.data);
+          handleBridgeMessage(event.data);
+        }}
         onDownload={(event) => downloads.push({ ...event })}
       />
     </View>

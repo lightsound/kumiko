@@ -7,7 +7,7 @@ import {
   tabs, tabLoadErrors, updateTab, activateTab, closeTab, createTab, panelKey,
   setTabLoadError, clearTabLoadError, type TabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
-  moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText,
+  moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
 } from "../store";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads } from "../downloads";
@@ -17,6 +17,7 @@ import { pageZoomOf } from "../zoom";
 import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
+import { normalizeUrl } from "../searchengine";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
@@ -43,14 +44,6 @@ let findScanTimer: any = null;
 
 function displayUrl(url: string): string {
   return url.startsWith("about:") ? "" : url;
-}
-
-function normalizeUrl(input: string): string {
-  const s = input.trim();
-  if (!s) return "";
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return s;
-  if (/^[^\s]+\.[^\s]{2,}$/.test(s)) return `https://${s}`;
-  return `https://www.google.com/search?q=${encodeURIComponent(s)}`;
 }
 
 // in-page find engine: scans text nodes into Ranges and paints them through the
@@ -408,14 +401,53 @@ function navigationLoadError(e: KumikoWebViewError, fallbackUrl: string | undefi
   };
 }
 
+function navigationUrlPatch(n: WebViewNavigation, tt: any): Record<string, unknown> {
+  return n.url && n.url !== tt.url && !n.url.startsWith("about:") ? { url: n.url } : {};
+}
+
+function navigationTitlePatch(n: WebViewNavigation, tt: any): Record<string, unknown> {
+  return n.title && n.title !== tt.title ? { title: n.title } : {};
+}
+
+function navigationEntityPatch(n: WebViewNavigation, tt: any): Record<string, unknown> | null {
+  if (!tt) return null;
+  const patch = { ...navigationUrlPatch(n, tt), ...navigationTitlePatch(n, tt) };
+  return Object.keys(patch).length ? { ...patch, lastActiveAt: Date.now() } : null;
+}
+
+// loading a document or committing a spa navigation invalidates the target
+// the pointer was over; title-only navigation state updates do not
+function navigationClearsHover(n: WebViewNavigation, currentUrl: string | undefined): boolean {
+  return n.loading || (!!n.url && n.url !== currentUrl);
+}
+
+function hoverOverlayVisible(tabId: string, url: string | null): boolean {
+  return url !== null && tabOnScreen(tabId);
+}
+
+function LinkHoverOverlay(props: { tabId: string; url: () => string | null }) {
+  return (
+    <If when={hoverOverlayVisible(props.tabId, props.url())}>
+      <View
+        class="absolute left-2 bottom-2 max-w-md rounded-md bg-muted px-2 py-1"
+        style={{ overflow: "hidden", pointerEvents: "none" }}
+      >
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: "ellipsis" }}>
+          {props.url()}
+        </Text>
+      </View>
+    </If>
+  );
+}
+
 export function ViewportPanel(props: { tabId: string }) {
   const tabId = props.tabId;
   let web!: KumikoWebViewRef;
   let addrInput!: any;
   const nav = signal<WebViewNavigation | null>(null);
   const editing = signal<string | null>(null);
-
-
+  // session-only status-overlay target reported by this tab's page
+  const hoverUrl = signal<string | null>(null);
 
   const tab = () => tabs()[tabId];
   const loadError = () => tabLoadErrors()[tabId];
@@ -471,6 +503,7 @@ export function ViewportPanel(props: { tabId: string }) {
   const pageNavHooks: WebNavHooks = {
     retryErrorPage: () => retryErrorPage(web),
     proceedInsecure: () => proceedInsecure(web),
+    hover: (url) => hoverUrl.set(url),
   };
 
   const onPageMessage = (e: { data: string }) => {
@@ -676,7 +709,7 @@ export function ViewportPanel(props: { tabId: string }) {
         </View>
       )}
       {/* web content */}
-      <View class="flex-1">
+      <View class="flex-1 relative">
         <KumikoWebView
           ref={assignWebRef}
           src={t0?.url || "about:blank"}
@@ -687,6 +720,7 @@ export function ViewportPanel(props: { tabId: string }) {
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
           onLoadStart={() => {
+            hoverUrl.set(null);
             if (errorPageLoadPending) {
               errorPageLoadPending = false;
               return;
@@ -695,13 +729,10 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
           onNavigationStateChange={(n) => {
             nav.set(n);
+            if (navigationClearsHover(n, tab()?.url)) hoverUrl.set(null);
             if (!n.loading) editing.set(null);
-            const tt = tab();
-            if (!tt) return;
-            const patch: any = {};
-            if (n.url && n.url !== tt.url && !n.url.startsWith("about:")) patch.url = n.url;
-            if (n.title && n.title !== tt.title) patch.title = n.title;
-            if (Object.keys(patch).length) updateTab(tabId, { ...patch, lastActiveAt: Date.now() });
+            const patch = navigationEntityPatch(n, tab());
+            if (patch) updateTab(tabId, patch);
           }}
           onLoad={() => {
             resetRecovery(tabId);
@@ -715,6 +746,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onExternalNavigation={nativeExternalNavigation}
           onMessage={onPageMessage}
         />
+        <LinkHoverOverlay tabId={tabId} url={hoverUrl} />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
       <View

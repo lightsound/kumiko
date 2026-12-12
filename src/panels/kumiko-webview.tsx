@@ -33,12 +33,27 @@ export type KumikoWebViewOpenInNewTab = {
 };
 
 export type KumikoWebViewPopup = { url: string };
+// Native popup lifecycle diagnostics. These are intentionally not tab UI
+// state; the harness uses them because independent native popup windows are
+// otherwise invisible to NSH's window/test APIs.
+export type KumikoWebViewPopupWindow = {
+  id: number;
+  phase: "open" | "title" | "close";
+  url: string;
+  count: number;
+  title?: string;
+  width?: number;
+  height?: number;
+};
 export type KumikoWebViewExternalNavigation = { url: string };
 export type KumikoWebViewDownload = WebViewDownload;
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
   // Session-only, per-native-component TLS exception; never persisted.
   allowInsecure: (target: KumikoWebViewInsecureTarget) => void;
+  // Exercises NSWindow's ordinary close path for a popup. The browser shell
+  // does not manage popups in v1; this exists for native lifecycle verification.
+  closePopup: (id: number) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -62,6 +77,7 @@ type KumikoWebViewNativeEvents = {
   download: KumikoWebViewDownload;
   openInNewTab: KumikoWebViewOpenInNewTab;
   popup: KumikoWebViewPopup;
+  popupWindow: KumikoWebViewPopupWindow;
   externalNavigation: KumikoWebViewExternalNavigation;
 };
 
@@ -90,6 +106,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "download",
       "openInNewTab",
       "popup",
+      "popupWindow",
       "externalNavigation",
     ],
   },
@@ -117,6 +134,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     pageZoom?: number;
     onOpenInNewTab?: (e: KumikoWebViewOpenInNewTab) => void;
     onPopup?: (e: KumikoWebViewPopup) => void;
+    onPopupWindow?: (e: KumikoWebViewPopupWindow) => void;
     onExternalNavigation?: (e: KumikoWebViewExternalNavigation) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
@@ -187,6 +205,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     goForward: () => command("goForward"),
     stopLoading: () => command("stopLoading"),
     allowInsecure: (target) => command("allowInsecure", target),
+    closePopup: (id) => command("closePopup", { id }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

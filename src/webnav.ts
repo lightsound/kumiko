@@ -20,7 +20,7 @@ export function installNavBridge(win: any): void {
       try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
     };
     var SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
-    var BLOCKED: any = { javascript: 1, data: 1, file: 1, blob: 1, vbscript: 1, filesystem: 1, about: 1 };
+    var BLOCKED: any = { javascript: 1, data: 1, file: 1, blob: 1, vbscript: 1, filesystem: 1, about: 1, chrome: 1, "chrome-extension": 1 };
     var schemeOf = function(url: string) {
       var m = SCHEME.exec(url);
       return m ? m[1].toLowerCase() : "";
@@ -43,6 +43,31 @@ export function installNavBridge(win: any): void {
     var postOpen = function(url: string, background: boolean) {
       if (isWeb(url)) post({ type: "kumiko:open-tab", url: url, background: !!background });
       else if (isExternal(url)) post({ type: "kumiko:open-external", url: url });
+    };
+    // the status overlay's page-side state: only transitions across the
+    // link/no-link boundary (or between different urls) are worth a post
+    var hoverUrl = "";
+    var usableHoverUrl = function(t: any) {
+      var a = anchorOf(t);
+      if (!a) return "";
+      var url = hrefOf(a);
+      return url && (isWeb(url) || isExternal(url)) ? url : "";
+    };
+    var postHover = function(url: string) {
+      if (url === hoverUrl) return;
+      hoverUrl = url;
+      if (url) post({ type: "kumiko:hover", url: url });
+      else post({ type: "kumiko:hover" });
+    };
+    var onHoverOver = function(e: any) {
+      postHover(usableHoverUrl(e.target));
+    };
+    var onHoverOut = function(e: any) {
+      if (!anchorOf(e.target)) return;
+      // the related target is where the pointer actually went: inside the
+      // same anchor this is a no-op, in another anchor it is that url once,
+      // and outside anchors it clears — no clear/post pair between links
+      postHover(usableHoverUrl(e.relatedTarget));
     };
     var onAux = function(e: any) {
       if (e.button !== 1) return; // middle click only; the right button is contextmenu
@@ -78,6 +103,8 @@ export function installNavBridge(win: any): void {
     };
     win.addEventListener("auxclick", onAux, true);
     win.addEventListener("contextmenu", onMenu, false);
+    win.addEventListener("mouseover", onHoverOver, true);
+    win.addEventListener("mouseout", onHoverOut, true);
   };
   var tries = 0;
   var boot = function() {
@@ -192,6 +219,8 @@ export type WebNavHooks = {
   // implemented by the viewport because only it owns the live WebViewRef
   retryErrorPage?: () => void;
   proceedInsecure?: () => void;
+  // session-only status text of the owning viewport; null clears it
+  hover?: (url: string | null) => void;
 };
 
 // Error-page actions are commands to the owning viewport only. They are
@@ -207,6 +236,16 @@ function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
     return true;
   }
   return false;
+}
+
+// the hover report is display-only, but it is still page-controlled input:
+// the same absolute-url sanitizer as navigation messages decides what may be shown
+function routeHoverMessage(m: any, hooks: WebNavHooks): boolean {
+  if (m?.type !== "kumiko:hover") return false;
+  const raw = typeof m.url === "string" ? m.url : "";
+  const url = raw ? sanitizeNavUrl(raw) : null;
+  if (!raw || url) hooks.hover?.(url);
+  return true;
 }
 
 function routeOpenMessage(sourceTabId: string, m: any): boolean {
@@ -232,6 +271,7 @@ function routeContextMenuMessage(sourceTabId: string, m: any): boolean {
 // unknown payloads are dropped silently
 export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
   if (routeErrorPageMessage(m, hooks)) return;
+  if (routeHoverMessage(m, hooks)) return;
   if (routeOpenMessage(sourceTabId, m)) return;
   routeContextMenuMessage(sourceTabId, m);
 }

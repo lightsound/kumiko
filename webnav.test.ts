@@ -207,7 +207,10 @@ test("NAV_BRIDGE_SCRIPT embeds the self-contained installer", () => {
   expect(NAV_BRIDGE_SCRIPT.includes("__kumikoNav")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("kumiko:open-tab")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("kumiko:context-menu")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("kumiko:hover")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("auxclick")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("mouseover")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("mouseout")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("win.open =")).toBe(false);
   expect(NAV_BRIDGE_SCRIPT.includes("win.setTimeout")).toBe(true);
 });
@@ -283,5 +286,77 @@ test("nav bridge script reports context menus only over links and images", () =>
   b.posted.length = 0;
   const handled = fakeEvent(fakeTarget(fakeAnchor("https://a.example/x"), null), { defaultPrevented: true });
   b.fire("contextmenu", handled);
+  expect(b.posted).toEqual([]);
+});
+
+test("handleWebNavMessage routes sanitized hover state to the viewport hook", () => {
+  seed();
+  const seen: (string | null)[] = [];
+  const hooks = { hover: (url: string | null) => seen.push(url) };
+  handleWebNavMessage("s1", { type: "kumiko:hover", url: " https://a.example/x " }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:hover" }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:hover", url: "javascript:alert(1)" }, hooks);
+  handleWebNavMessage("s1", { type: "kumiko:hover", url: "/relative" }, hooks);
+  expect(seen).toEqual(["https://a.example/x", null]);
+  expect(Object.keys(tabs()).length).toBe(3);
+});
+
+test("nav bridge reports link hover once and clears once outside links", () => {
+  const b = installBridge();
+  const anchor = fakeAnchor("https://a.example/x");
+  const inside = fakeTarget(anchor, null);
+  b.fire("mouseover", fakeEvent(inside));
+  expect(b.posted).toEqual([{ type: "kumiko:hover", url: "https://a.example/x" }]);
+
+  // moving across descendants of the same anchor is not a display-state change
+  b.fire("mouseover", fakeEvent(fakeTarget(anchor, null)));
+  b.fire("mouseout", fakeEvent(inside, { relatedTarget: fakeTarget(anchor, null) }));
+  expect(b.posted.length).toBe(1);
+
+  // the first non-link mouseover clears; moving across more non-links posts nothing
+  b.fire("mouseover", fakeEvent(fakeTarget(null, null)));
+  expect(b.posted).toEqual([
+    { type: "kumiko:hover", url: "https://a.example/x" },
+    { type: "kumiko:hover" },
+  ]);
+  b.fire("mouseover", fakeEvent(fakeTarget(null, null)));
+  expect(b.posted.length).toBe(2);
+});
+
+test("nav bridge coalesces direct anchor-to-anchor movement", () => {
+  const b = installBridge();
+  const a = fakeAnchor("https://a.example/x");
+  const targetA = fakeTarget(a, null);
+  const targetB = fakeTarget(fakeAnchor("https://b.example/y"), null);
+  b.fire("mouseover", fakeEvent(targetA));
+  b.fire("mouseout", fakeEvent(targetA, { relatedTarget: targetB }));
+  b.fire("mouseover", fakeEvent(targetB));
+  expect(b.posted).toEqual([
+    { type: "kumiko:hover", url: "https://a.example/x" },
+    { type: "kumiko:hover", url: "https://b.example/y" },
+  ]);
+
+  // leaving the window has no related target, so the status still clears
+  b.fire("mouseout", fakeEvent(targetB, { relatedTarget: null }));
+  expect(b.posted).toEqual([
+    { type: "kumiko:hover", url: "https://a.example/x" },
+    { type: "kumiko:hover", url: "https://b.example/y" },
+    { type: "kumiko:hover" },
+  ]);
+});
+
+test("nav bridge hover supports svg hrefs and skips blocked schemes", () => {
+  const b = installBridge();
+  const svgAnchor = { href: { baseVal: "https://svg.example/x" }, textContent: "svg", hasAttribute: () => false };
+  b.fire("mouseover", fakeEvent(fakeTarget(svgAnchor, null)));
+  expect(b.posted).toEqual([{ type: "kumiko:hover", url: "https://svg.example/x" }]);
+
+  b.fire("mouseover", fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null)));
+  expect(b.posted).toEqual([
+    { type: "kumiko:hover", url: "https://svg.example/x" },
+    { type: "kumiko:hover" },
+  ]);
+  b.posted.length = 0;
+  b.fire("mouseover", fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null)));
   expect(b.posted).toEqual([]);
 });

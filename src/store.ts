@@ -12,6 +12,7 @@ import { downloadingTabs } from "./downloads";
 import { clearTabMedia, mediaPlayingTabs } from "./media";
 import { autoSleepDueIds } from "./autosleep";
 import { history, recordVisit, updateVisitTitle } from "./history";
+import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searchengine";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -22,6 +23,22 @@ export {
   newNodeId, panelsOptions, scheduleSave, bootstrap, closedStack, touchTabMru, history,
 };
 export type { TabEntity, Space, TabKind, TabLoadError };
+
+// ---------- settings operations ----------
+
+function setSearchEngine(next: SearchEngineId) {
+  if (next === searchEngine()) return;
+  searchEngine.set(next);
+  scheduleSave();
+}
+
+// the palette's single settings row cycles the presets; each pick is saved
+// with the regular session-state write rather than a settings-side channel
+export function cycleSearchEngine(): SearchEngineId {
+  const next = nextSearchEngine();
+  setSearchEngine(next);
+  return next;
+}
 
 // ---------- tab operations ----------
 // NOTE: layout mutations happen through the layout signal; App passes it to DockArea.

@@ -12,6 +12,7 @@ use std::{
 mod dialogs;
 mod downloads;
 mod input;
+mod popup;
 
 use downloads::Downloads;
 
@@ -186,6 +187,11 @@ struct KumikoWebIvars {
     /// Session-only TLS exceptions of this one component instance, keyed as
     /// `host` for the default HTTPS port and `host:port` otherwise.
     insecure_exceptions: RefCell<HashSet<String>>,
+    /// The webview whose page bridge this handler serves. Popup webviews use
+    /// the exact configuration WebKit supplies, which can inherit this shared
+    /// user-content controller; the weak owner lets the handler drop messages
+    /// sent by those popups instead of attributing them to the tab.
+    web: RefCell<Option<Weak<AnyObject>>>,
 }
 
 /// The context of kumiko's own KVO registrations. Using this observer class's
@@ -267,7 +273,24 @@ define_class!(
     impl KumikoWebHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive_message(&self, _controller: &AnyObject, message: &AnyObject) {
-            // SAFETY: `body` of a WKScriptMessage.
+            // SAFETY: `webView` and `body` of a WKScriptMessage. The weak
+            // owner comparison is object identity, not equality: a popup
+            // inheriting this user-content controller through WebKit's exact
+            // window.open configuration must not post into the tab's bridge.
+            let sender: Option<Retained<AnyObject>> = unsafe { msg_send![message, webView] };
+            let owner = self
+                .ivars()
+                .web
+                .borrow()
+                .as_ref()
+                .and_then(Weak::load);
+            let (Some(owner), Some(sender)) = (owner, sender) else {
+                return;
+            };
+            if !std::ptr::eq(&*owner, &*sender) {
+                log::warn!("kumiko/webview: ignored script message from an inherited popup bridge");
+                return;
+            }
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
             let data = body.map(|b| describe(&b)).unwrap_or_default();
             self.ivars().cx.emit("message", json!({ "data": data }));
@@ -523,25 +546,26 @@ define_class!(
             );
         }
 
-        /// `window.open` gets no native popup window: the browser shell decides
-        /// what to do with the URL. Returning nil creates no web view.
+        /// `window.open` receives a real native popup. The legacy `popup`
+        /// event is now only a fallback for creation failure; emitting it for
+        /// a successful popup would make the browser shell open a duplicate
+        /// tab and break the opener relationship the native window provides.
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
             _web: &AnyObject,
-            _config: &AnyObject,
+            config: &AnyObject,
             action: &AnyObject,
-            _features: &AnyObject,
+            features: &AnyObject,
         ) -> *mut AnyObject {
-            // SAFETY: WKNavigationAction's and NSURLRequest's documented API.
-            let url = unsafe {
-                let request: Retained<AnyObject> = msg_send![action, request];
-                let url: Option<Retained<NSURL>> = msg_send![&request, URL];
-                url.and_then(|u| u.absoluteString())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default()
-            };
-            self.ivars().cx.emit("popup", json!({ "url": url }));
+            if let Some(popup) = popup::create(config, action, features, self.ivars().cx.clone())
+            {
+                return Retained::autorelease_return(popup);
+            }
+            log::warn!("kumiko/webview: popup window creation failed");
+            self.ivars()
+                .cx
+                .emit("popup", json!({ "url": popup::action_url(action) }));
             std::ptr::null_mut()
         }
 
@@ -646,6 +670,7 @@ impl KumikoWebHandler {
             downloading: RefCell::new(HashSet::new()),
             last_navigation_state: RefCell::new(None),
             insecure_exceptions: RefCell::new(HashSet::new()),
+            web: RefCell::new(None),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -1005,6 +1030,20 @@ impl WebState {
             self.run_evaluation_command(name, args);
             return;
         }
+        if name == "closePopup" {
+            let id = args
+                .get("id")
+                .and_then(|id| id.as_u64())
+                .and_then(|id| usize::try_from(id).ok());
+            if let Some(id) = id {
+                if !popup::close(id) {
+                    log::warn!("kumiko/webview: ignored closePopup for unknown popup {id}");
+                }
+            } else {
+                log::warn!("kumiko/webview: ignored invalid closePopup command");
+            }
+            return;
+        }
         if name == "allowInsecure" {
             let host = args.get("host").and_then(|host| host.as_str());
             let port = match args.get("port") {
@@ -1145,6 +1184,7 @@ fn make_web(
                 initWithFrame: NSRect::ZERO,
                 configuration: &*config
             ];
+            *handler.ivars().web.borrow_mut() = Some(Weak::from(&web));
             let _: () = msg_send![&web, setNavigationDelegate: &**handler];
             let _: () = msg_send![&web, setUIDelegate: &**handler];
             set_web_observation(&web, observer, true);
