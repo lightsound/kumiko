@@ -5,6 +5,8 @@ set -eu
 
 PORT=18443
 TMPDIR_TLS=$(mktemp -d /tmp/kumiko-webview-tls.XXXXXX)
+FILE_FIXTURE=/tmp/kumiko-webview-file-test.html
+FILE_FIXTURE_CREATED=0
 SERVER_PID=""
 
 cleanup() {
@@ -13,8 +15,20 @@ cleanup() {
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   rm -rf "$TMPDIR_TLS"
+  if [ "$FILE_FIXTURE_CREATED" = 1 ]; then
+    rm -f "$FILE_FIXTURE"
+  fi
 }
 trap cleanup EXIT INT TERM
+
+if [ -e "$FILE_FIXTURE" ]; then
+  echo "refusing to replace existing $FILE_FIXTURE" >&2
+  exit 1
+fi
+FILE_FIXTURE_CREATED=1
+cat >"$FILE_FIXTURE" <<'EOF'
+<!doctype html><html><head><meta charset="utf-8"><title>kumiko file fixture</title></head><body>kumiko local file fixture</body></html>
+EOF
 
 openssl req -x509 -newkey rsa:2048 \
   -keyout "$TMPDIR_TLS/key.pem" \

@@ -8,8 +8,10 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
+    rc::Rc,
+    time::Instant,
 };
 
 use nsh_platform_macos::ComponentContext;
@@ -28,7 +30,10 @@ use objc2_foundation::{
 };
 use serde_json::json;
 
-use super::{as_view, class, forwarded_object, web_url, webkit};
+use super::{
+    admit_window_creation, as_view, blocks_top_level_scheme, class, forwarded_object, web_url,
+    webkit,
+};
 
 thread_local! {
     /// Live popups, keyed by the diagnostic id emitted in `popupWindow`.
@@ -118,6 +123,13 @@ struct KumikoPopupIvars {
     /// is deliberately not a browsing-data bridge into TypeScript.
     events: ComponentContext,
     last_title: RefCell<Option<String>>,
+    /// The initial blob document URL WebKit requested when this popup was
+    /// created. It may be consumed once by the first main-frame navigation;
+    /// it is not a standing permission for later blob navigations.
+    initial_blob: RefCell<Option<String>>,
+    /// Nested popups share the originating component's window-creation burst
+    /// budget instead of receiving a fresh allowance per popup.
+    window_creations: Rc<RefCell<VecDeque<Instant>>>,
 }
 
 define_class!(
@@ -142,10 +154,14 @@ define_class!(
             action: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
-            // SAFETY: WebKit's documented WKNavigationAction and
+            // SAFETY: WebKit's documented WKNavigationAction, WKFrameInfo and
             // NSURLRequest API.
-            let (new_window, url, scheme, navigation_type, request) = unsafe {
+            let (new_window, main_frame, url, scheme, navigation_type, request) = unsafe {
                 let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
+                let main_frame = frame.as_ref().is_some_and(|frame| {
+                    let main: Bool = msg_send![frame, isMainFrame];
+                    main.as_bool()
+                });
                 let request: Retained<AnyObject> = msg_send![action, request];
                 let url: Option<Retained<NSURL>> = msg_send![&request, URL];
                 let scheme = url
@@ -156,6 +172,7 @@ define_class!(
                 let navigation_type: isize = msg_send![action, navigationType];
                 (
                     frame.is_none(),
+                    main_frame,
                     url.and_then(|u| u.absoluteString())
                         .map(|s| s.to_string())
                         .unwrap_or_default(),
@@ -173,6 +190,37 @@ define_class!(
                 // WKNavigationActionPolicyCancel = 0.
                 decide.call((0isize,));
                 return;
+            }
+            // targetFrame is nil for the target=_blank case that this popup
+            // deliberately rewrites into itself, so dangerous schemes must be
+            // stopped for that shape as well as for ordinary main frames.
+            if (main_frame || new_window) && blocks_top_level_scheme(&scheme, &url) {
+                log::warn!("kumiko/webview popup blocked top-level {scheme} navigation");
+                decide.call((0isize,));
+                return;
+            }
+            if (main_frame || new_window) && scheme == "file" {
+                log::warn!("kumiko/webview popup blocked page-initiated file navigation");
+                decide.call((0isize,));
+                return;
+            }
+            if main_frame && scheme == "blob" {
+                let initial = self.ivars().initial_blob.borrow_mut().take();
+                // Blob is the popup mechanism itself in kumiko's window.open
+                // flow. Once the popup is already a blob document, another
+                // blob navigation stays within the same same-origin object
+                // capability the page already had; block only a script
+                // navigation that reaches blob from a non-blob popup document.
+                // Link activations also remain allowed here because the
+                // same-popup target=_blank compatibility path depends on them.
+                let current_is_blob = web_url(web)
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("blob:"));
+                if initial.as_deref() != Some(url.as_str()) && !current_is_blob && navigation_type != 0 {
+                    log::warn!("kumiko/webview popup blocked script-initiated top-level blob navigation");
+                    decide.call((0isize,));
+                    return;
+                }
             }
             // v1 choice: a link with target=_blank inside a popup is loaded in
             // that same popup. Loading it explicitly is needed because its
@@ -201,7 +249,17 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> *mut AnyObject {
-            if let Some(popup) = create(config, action, features, self.ivars().events.clone()) {
+            if !admit_window_creation(&self.ivars().window_creations) {
+                log::warn!("kumiko/webview popup: refused nested popup burst");
+                return std::ptr::null_mut();
+            }
+            if let Some(popup) = create(
+                config,
+                action,
+                features,
+                self.ivars().events.clone(),
+                self.ivars().window_creations.clone(),
+            ) {
                 return Retained::autorelease_return(popup);
             }
             self.ivars()
@@ -269,11 +327,23 @@ define_class!(
 );
 
 impl KumikoPopupHandler {
-    fn new(mtm: MainThreadMarker, id: usize, events: ComponentContext) -> Retained<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        id: usize,
+        events: ComponentContext,
+        initial_url: &str,
+        window_creations: Rc<RefCell<VecDeque<Instant>>>,
+    ) -> Retained<Self> {
+        let initial_blob = initial_url
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("blob:"))
+            .then(|| initial_url.to_owned());
         let this = Self::alloc(mtm).set_ivars(KumikoPopupIvars {
             id,
             events,
             last_title: RefCell::new(None),
+            initial_blob: RefCell::new(initial_blob),
+            window_creations,
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -421,6 +491,7 @@ pub(super) fn create(
     action: &AnyObject,
     features: &AnyObject,
     events: ComponentContext,
+    window_creations: Rc<RefCell<VecDeque<Instant>>>,
 ) -> Option<Retained<AnyObject>> {
     if !webkit() {
         return None;
@@ -434,7 +505,7 @@ pub(super) fn create(
     });
     let (content_rect, content_size, positioned) = popup_frame(features);
     let web_frame = NSRect::new(NSPoint::new(0.0, 0.0), content_size);
-    let handler = KumikoPopupHandler::new(mtm, id, events.clone());
+    let handler = KumikoPopupHandler::new(mtm, id, events.clone(), &url, window_creations);
     let observer = KumikoPopupObserver::new(mtm, &handler);
 
     // SAFETY: WebKit's documented WKWebView initializer. The exact borrowed

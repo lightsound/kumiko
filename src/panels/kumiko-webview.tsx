@@ -45,7 +45,7 @@ export type KumikoWebViewPopupWindow = {
   width?: number;
   height?: number;
 };
-export type KumikoWebViewExternalNavigation = { url: string };
+export type KumikoWebViewExternalNavigation = { url: string; origin?: string };
 export type KumikoWebViewDownload = WebViewDownload;
 export type KumikoWebViewProgress = { progress: number };
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };

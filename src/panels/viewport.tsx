@@ -13,7 +13,7 @@ import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
-import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage, type WebNavHooks } from "../webnav";
+import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
 import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
@@ -319,8 +319,10 @@ function nativePopup(tabId: string) {
   };
 }
 
-function nativeExternalNavigation(e: { url: string }) {
-  openExternalNavUrl(e.url);
+function nativeExternalNavigation(tabId: string) {
+  return (e: { url: string; origin?: string }) => {
+    requestExternalOpen(e.url, { tabId, origin: e.origin ?? "" });
+  };
 }
 
 export function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
@@ -788,7 +790,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onProgress={(e) => loadProgress.set(e.progress)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
-          onExternalNavigation={nativeExternalNavigation}
+          onExternalNavigation={nativeExternalNavigation(tabId)}
           onMessage={onPageMessage}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />

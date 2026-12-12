@@ -3,9 +3,10 @@
 // same window.nsh.postMessage channel as the scroll,
 // title and favicon reports. its message types are "kumiko:*" namespaced so
 // they never collide with the bare names those reports use.
-import { Clipboard, openUrl } from "nsh";
+import { Clipboard, openUrl, signal } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
-import { openUrlInNewTab } from "./store";
+import { AlertDialog } from "nsh/base";
+import { openUrlInNewTab, tabs } from "./store";
 
 // runs before the page's own scripts on every document. the guard keeps a
 // second run in the same window (a document the engine revisits) from
@@ -133,7 +134,8 @@ export function classifyNavUrl(url: string): "tab" | "external" | "ignore" {
 
 // a url reported by the page becomes a safe absolute url or null. the page
 // resolves hrefs itself; anything without a scheme or on the blocked list
-// is refused here again — the bridge is the trust boundary
+// is refused here again. this is the scheme boundary, while confirmation is
+// the trust boundary for the external schemes it accepts
 export function sanitizeNavUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const url = raw.trim();
@@ -144,29 +146,176 @@ export function sanitizeNavUrl(raw: unknown): string | null {
 
 export type ExternalOpener = (url: string) => Promise<unknown>;
 
-function openExternal(url: string, opener: ExternalOpener = openUrl) {
-  void opener(url).catch(() => {});
+export type ExternalOpenSource = {
+  tabId?: string;
+  origin?: string;
+};
+
+export type ExternalOpenPrompt = {
+  id: number;
+  url: string;
+  scheme: string;
+  tabId: string;
+  origin: string;
+};
+
+export type ExternalOpenConfirmer = (prompt: ExternalOpenPrompt) => Promise<boolean>;
+export type ExternalOpenDeps = {
+  opener?: ExternalOpener;
+  confirm?: ExternalOpenConfirmer;
+  now?: () => number;
+};
+export type ExternalOpenOutcome = "prompt" | "invalid" | "busy" | "burst";
+
+// the browser-chrome pending state is deliberately inspectable: it lets the
+// real-machine harness prove that activation reaches confirmation rather than
+// reaching the OS open call directly. pages cannot read this module state.
+export const externalOpenPrompts = signal<ExternalOpenPrompt[]>([]);
+const pendingExternalOpens = new Map<string, ExternalOpenPrompt>();
+let recentExternalOpenRequests: number[] = [];
+let nextExternalOpenPromptId = 1;
+
+function publishExternalOpenPrompts() {
+  externalOpenPrompts.set([...pendingExternalOpens.values()]);
+}
+
+// pure sliding-window admission. the first `limit` requests are admitted;
+// further requests are dropped without extending the window, so the limiter
+// clears as the admitted requests age out.
+export function burstWindowAdmission(
+  recent: readonly number[],
+  now: number,
+  windowMs = 10_000,
+  limit = 3,
+): { admitted: boolean; recent: number[] } {
+  const kept = recent.filter((at) => now - at < windowMs);
+  if (kept.length >= limit) return { admitted: false, recent: kept };
+  return { admitted: true, recent: [...kept, now] };
+}
+
+// test isolation for the module-level burst/pending state. production callers
+// must not reset another tab's live prompt.
+export function resetExternalOpenStateForTests() {
+  recentExternalOpenRequests = [];
+  pendingExternalOpens.clear();
+  publishExternalOpenPrompts();
+}
+
+function truncateExternalOpenUrl(url: string, max = 480): string {
+  if (url.length <= max) return url;
+  const head = Math.ceil((max - 1) * 0.72);
+  const tail = max - 1 - head;
+  return `${url.slice(0, head)}…${url.slice(url.length - tail)}`;
+}
+
+export function externalOpenPromptText(prompt: Pick<ExternalOpenPrompt, "url" | "scheme" | "origin">) {
+  const requester = prompt.origin || "A page";
+  return {
+    title: "Open external application?",
+    description: `${requester} wants to open this link in another application:\n\nScheme: ${prompt.scheme}\n\n${truncateExternalOpenUrl(prompt.url)}`,
+  };
+}
+
+async function confirmExternalOpen(prompt: ExternalOpenPrompt): Promise<boolean> {
+  const text = externalOpenPromptText(prompt);
+  const result = await AlertDialog.show({
+    title: text.title,
+    description: text.description,
+    actions: [
+      { label: "Cancel", id: "cancel", role: "cancel" },
+      { label: "Open", id: "open", role: "default" },
+    ],
+    closeOnEscape: true,
+  });
+  return result.action === "open";
+}
+
+function finishExternalOpen(prompt: ExternalOpenPrompt, opener: ExternalOpener, open: boolean) {
+  const key = prompt.tabId;
+  if (pendingExternalOpens.get(key)?.id !== prompt.id) return;
+  pendingExternalOpens.delete(key);
+  publishExternalOpenPrompts();
+  if (!open) return;
+  try {
+    void opener(prompt.url).catch(() => {});
+  } catch {
+    // an opener failure must not reopen or corrupt the cleared prompt state
+  }
+}
+
+function originOfTabUrl(tabId: string): string {
+  try {
+    const origin = new URL(tabs()[tabId]?.url ?? "").origin;
+    return origin === "null" ? "" : origin;
+  } catch {
+    return "";
+  }
+}
+
+function externalSourceForTab(tabId: string): ExternalOpenSource {
+  return { tabId, origin: originOfTabUrl(tabId) };
+}
+
+// the single funnel for every external-application launch. webkit's
+// navigationType cannot distinguish a human click from a script-synthesized
+// element.click(), and kumiko:open-external is page-forgeable by design, so
+// this browser-chrome confirmation is the actual trust boundary. sanitize the
+// URL again here even when a producer already did.
+export function requestExternalOpen(
+  raw: unknown,
+  source: ExternalOpenSource = {},
+  deps: ExternalOpenDeps = {},
+): ExternalOpenOutcome {
+  const url = sanitizeNavUrl(raw);
+  if (!url || classifyNavUrl(url) !== "external") return "invalid";
+  const now = deps.now?.() ?? Date.now();
+  const admission = burstWindowAdmission(recentExternalOpenRequests, now);
+  recentExternalOpenRequests = admission.recent;
+  const scheme = NAV_SCHEME.exec(url)?.[1]?.toLowerCase() ?? "";
+  if (!admission.admitted) {
+    console.warn(`kumiko: dropped external-open burst request (scheme ${scheme})`);
+    return "burst";
+  }
+  const tabId = source.tabId ?? "";
+  if (pendingExternalOpens.has(tabId)) {
+    console.warn(`kumiko: dropped concurrent external-open request (scheme ${scheme})`);
+    return "busy";
+  }
+  const prompt: ExternalOpenPrompt = {
+    id: nextExternalOpenPromptId++,
+    url,
+    scheme,
+    tabId,
+    origin: source.origin ?? "",
+  };
+  pendingExternalOpens.set(tabId, prompt);
+  publishExternalOpenPrompts();
+  const confirm = deps.confirm ?? confirmExternalOpen;
+  const opener = deps.opener ?? openUrl;
+  let decision: Promise<boolean>;
+  try {
+    decision = Promise.resolve(confirm(prompt));
+  } catch {
+    decision = Promise.resolve(false);
+  }
+  void decision.then(
+    (open) => finishExternalOpen(prompt, opener, open === true),
+    () => finishExternalOpen(prompt, opener, false),
+  );
+  return "prompt";
 }
 
 // one untrusted url reported by page content or the native webview. web urls
-// become tabs of the source tab's group; external schemes go to the OS. the
-// classification is repeated here even when the native side already filtered
-// because both producers are ultimately page-triggered.
-export function openNavUrl(raw: unknown, sourceTabId: string, opts: { background?: boolean } = {}): string | null {
+// become tabs of the source tab's group; external schemes enter the shared
+// confirmation funnel. the classification is repeated here even when the
+// native side already filtered because both producers are ultimately
+// page-triggered.
+export function openNavUrl(raw: unknown, sourceTabId: string, opts: { background?: boolean } = {}, externalDeps: ExternalOpenDeps = {}): string | null {
   const url = sanitizeNavUrl(raw);
   if (!url) return null;
   if (classifyNavUrl(url) === "tab") return openUrlInNewTab(url, sourceTabId, opts);
-  openExternalNavUrl(url);
+  requestExternalOpen(url, externalSourceForTab(sourceTabId), externalDeps);
   return null;
-}
-
-// the native externalNavigation event's entry point. the opener is injectable
-// so real-machine harnesses can prove the flow without launching a mailer.
-export function openExternalNavUrl(raw: unknown, opener: ExternalOpener = openUrl): boolean {
-  const url = sanitizeNavUrl(raw);
-  if (!url || classifyNavUrl(url) !== "external") return false;
-  openExternal(url, opener);
-  return true;
 }
 
 export function markdownLink(text: string, url: string): string {
@@ -181,7 +330,7 @@ function linkMenuItems(sourceTabId: string, url: string, text: string, actions: 
   const external = classifyNavUrl(url) === "external";
   const items: MenuItem[] = [
     external
-      ? { label: "Open Link", onSelect: () => openExternal(url) }
+      ? { label: "Open Link", onSelect: () => { requestExternalOpen(url, externalSourceForTab(sourceTabId)); } }
       : { label: "Open Link in New Tab", onSelect: () => { openUrlInNewTab(url, sourceTabId); } },
   ];
   if (!external) {
@@ -236,6 +385,9 @@ export type WebNavHooks = {
   downloadFile?: (url: string) => void;
   // session-only status text of the owning viewport; null clears it
   hover?: (url: string | null) => void;
+  // test/harness seam for the shared external-open funnel; production
+  // viewports leave this unset so the real opener and AlertDialog are used
+  externalOpen?: ExternalOpenDeps;
 };
 
 // Error-page actions are commands to the owning viewport only. They are
@@ -265,9 +417,9 @@ function routeHoverMessage(m: any, hooks: WebNavHooks): boolean {
   return true;
 }
 
-function routeOpenMessage(sourceTabId: string, m: any): boolean {
+function routeOpenMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
   if (m?.type !== "kumiko:open-tab" && m?.type !== "kumiko:open-external") return false;
-  openNavUrl(m.url, sourceTabId, { background: m.background === true });
+  openNavUrl(m.url, sourceTabId, { background: m.background === true }, hooks.externalOpen);
   return true;
 }
 
@@ -290,6 +442,6 @@ function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks
 export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
   if (routeErrorPageMessage(m, hooks)) return;
   if (routeHoverMessage(m, hooks)) return;
-  if (routeOpenMessage(sourceTabId, m)) return;
+  if (routeOpenMessage(sourceTabId, m, hooks)) return;
   routeContextMenuMessage(sourceTabId, m, hooks);
 }

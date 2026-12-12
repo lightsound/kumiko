@@ -3,10 +3,11 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::{CStr, c_void},
     rc::Rc,
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 mod dialogs;
@@ -239,6 +240,16 @@ struct KumikoWebIvars {
     /// user-content controller; the weak owner lets the handler drop messages
     /// sent by those popups instead of attributing them to the tab.
     web: RefCell<Option<Weak<AnyObject>>>,
+    /// One-shot credit for a file: load explicitly commanded by browser
+    /// chrome. Page-initiated file: navigations never get this credit.
+    shell_file_load: RefCell<Option<String>>,
+    /// Canonical file: keys browser chrome has opened in this component. They
+    /// are the only files a later Back/Forward or Reload navigation type may
+    /// revisit; page links do not widen the set.
+    opened_file_loads: RefCell<HashSet<String>>,
+    /// Popup windows and openInNewTab emissions share one burst budget so a
+    /// page cannot route around either shape of new-window creation.
+    window_creations: Rc<RefCell<VecDeque<Instant>>>,
 }
 
 /// The context of kumiko's own KVO registrations. Using this observer class's
@@ -344,6 +355,15 @@ define_class!(
             }
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
             let data = body.map(|b| describe(&b)).unwrap_or_default();
+            // Page bridge messages are forgeable, so a kumiko:open-tab post is
+            // new-window creation just as much as window.open or target=_blank.
+            // Count it in the same per-component budget before TypeScript can
+            // turn it into browser UI. Explicit context-menu choices are chrome
+            // gestures and do not arrive as this message type.
+            if bridge_message_opens_tab(&data) && !admit_window_creation(&self.ivars().window_creations) {
+                log::warn!("kumiko/webview: refused open-tab bridge burst");
+                return;
+            }
             if self
                 .ivars()
                 .geolocation
@@ -363,9 +383,14 @@ define_class!(
             action: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
-            // SAFETY: WebKit's documented API (WKNavigationAction).
-            let (new_window, url, scheme, navigation_type, modifiers) = unsafe {
+            // SAFETY: WebKit's documented API (WKNavigationAction, WKFrameInfo,
+            // WKSecurityOrigin and NSURLRequest).
+            let (new_window, main_frame, url, scheme, navigation_type, modifiers, source_origin) = unsafe {
                 let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
+                let main_frame = frame.as_ref().is_some_and(|frame| {
+                    let main: Bool = msg_send![frame, isMainFrame];
+                    main.as_bool()
+                });
                 let request: Retained<AnyObject> = msg_send![action, request];
                 let url: Option<Retained<NSURL>> = msg_send![&request, URL];
                 let scheme = url
@@ -373,19 +398,32 @@ define_class!(
                     .and_then(|u| u.scheme())
                     .map(|s| s.to_string().to_lowercase())
                     .unwrap_or_default();
+                let source_frame: Option<Retained<AnyObject>> = msg_send![action, sourceFrame];
+                let source_origin = source_frame
+                    .and_then(|frame| {
+                        let origin: Option<Retained<AnyObject>> = msg_send![&frame, securityOrigin];
+                        origin.map(|origin| geolocation::security_origin_string(&origin))
+                    })
+                    .unwrap_or_default();
                 let flags: NSEventModifierFlags = msg_send![action, modifierFlags];
                 let navigation_type: isize = msg_send![action, navigationType];
                 (
                     frame.is_none(),
+                    main_frame,
                     url.and_then(|u| u.absoluteString())
                         .map(|s| s.to_string())
                         .unwrap_or_default(),
                     scheme,
                     navigation_type,
                     flags,
+                    source_origin,
                 )
             };
             let open_in_new_tab = |cx: &ComponentContext| {
+                if !admit_window_creation(&self.ivars().window_creations) {
+                    log::warn!("kumiko/webview: refused new-tab burst from web content");
+                    return;
+                }
                 cx.emit(
                     "openInNewTab",
                     json!({
@@ -399,23 +437,57 @@ define_class!(
                     }),
                 );
             };
+            // A shell-initiated file load is a one-shot capability consumed by
+            // the next matching main-frame action. Any other main-frame action
+            // clears it so a cancelled or superseded browser load cannot be
+            // replayed later by page content.
+            let shell_file = main_frame && scheme == "file" && self.consume_shell_file_load(&url);
+            // WKNavigationTypeBackForward = 2 and WKNavigationTypeReload = 3.
+            // Those types are only noise signals because script history and
+            // reload calls can produce them too; the opened-file set keeps the
+            // concession narrow by applying only to files browser chrome has
+            // already opened in this component. This is what preserves user
+            // Back/Forward gestures and Reload for local files without opening
+            // file: navigation to pages in general.
+            let user_file_step = main_frame
+                && scheme == "file"
+                && matches!(navigation_type, 2 | 3)
+                && self.opened_file_load(&url);
+            if main_frame && !shell_file {
+                self.clear_shell_file_load();
+            }
+            if main_frame && blocks_top_level_scheme(&scheme, &url) {
+                log::warn!("kumiko/webview blocked top-level {scheme} navigation");
+                decide.call((0isize,));
+                return;
+            }
             if !scheme.is_empty()
                 && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
             {
-                // WKNavigationTypeLinkActivated = 0 is the only navigation
-                // type that represents activation of a link with an href.
-                // Script-driven assignments such as location.href are not
-                // link activations. The macOS harness observes navigationType
-                // -1 for them even though current SDK headers name only
-                // WKNavigationTypeOther = 5: cancel either representation.
+                // WKNavigationTypeLinkActivated = 0 is only a noise filter,
+                // not a trust boundary: WebKit reports a script-synthesized
+                // element.click() with the same type as a human link click.
+                // The browser-chrome confirmation funnel in TypeScript is the
+                // security boundary. Direct assignments such as location.href
+                // are still filtered here; the macOS harness observes
+                // navigationType -1 for them even though current SDK headers
+                // name only WKNavigationTypeOther = 5.
                 if navigation_type == 0 {
-                    self.ivars().cx.emit("externalNavigation", json!({ "url": url }));
+                    self.ivars().cx.emit(
+                        "externalNavigation",
+                        json!({ "url": url, "origin": source_origin }),
+                    );
                 } else {
                     log::warn!(
                         "kumiko/webview cancelled script-initiated external navigation (scheme {scheme}, navigationType {navigation_type})"
                     );
                 }
                 // WKNavigationActionPolicyCancel = 0.
+                decide.call((0isize,));
+                return;
+            }
+            if main_frame && scheme == "file" && !shell_file && !user_file_step {
+                log::warn!("kumiko/webview blocked page-initiated file navigation");
                 decide.call((0isize,));
                 return;
             }
@@ -658,8 +730,17 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> *mut AnyObject {
-            if let Some(popup) = popup::create(config, action, features, self.ivars().cx.clone())
-            {
+            if !admit_window_creation(&self.ivars().window_creations) {
+                log::warn!("kumiko/webview: refused popup window creation burst");
+                return std::ptr::null_mut();
+            }
+            if let Some(popup) = popup::create(
+                config,
+                action,
+                features,
+                self.ivars().cx.clone(),
+                self.ivars().window_creations.clone(),
+            ) {
                 return Retained::autorelease_return(popup);
             }
             log::warn!("kumiko/webview: popup window creation failed");
@@ -678,7 +759,31 @@ define_class!(
             response: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
+            let response_target = main_frame_response_target(response);
+            if let Some((scheme, url)) = response_target.as_ref()
+                && blocks_top_level_scheme(scheme, url)
+            {
+                log::warn!("kumiko/webview blocked top-level {scheme} response");
+                decide.call((0isize,));
+                return;
+            }
             let download = nsh_platform_apple::web_download::is_download(response);
+            // Conservative blob policy: a tab's top-level blob URL may continue
+            // only when WebKit is converting it to a download. Blob previews do
+            // not render as top-level tab documents. Popup webviews have a
+            // narrow exception because blob documents are how their window
+            // content is represented. Same-document blob object use (images,
+            // media, workers and downloads) is unaffected by these main-frame
+            // navigation decisions.
+            if response_target
+                .as_ref()
+                .is_some_and(|(scheme, _)| scheme == "blob")
+                && !download
+            {
+                log::warn!("kumiko/webview blocked top-level blob response");
+                decide.call((0isize,));
+                return;
+            }
             if download && let Some(navigation) = self.ivars().navigation.get() {
                 self.ivars().downloading.borrow_mut().insert(navigation);
             }
@@ -776,6 +881,9 @@ impl KumikoWebHandler {
             insecure_exceptions: RefCell::new(HashSet::new()),
             geolocation: Geolocation::new(),
             web: RefCell::new(None),
+            shell_file_load: RefCell::new(None),
+            opened_file_loads: RefCell::new(HashSet::new()),
+            window_creations: Rc::new(RefCell::new(VecDeque::new())),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -835,6 +943,34 @@ impl KumikoWebHandler {
         {
             log::warn!("kumiko/webview: session-only insecure TLS exception added for {key}");
         }
+    }
+
+    /// Marks the next matching file: main-frame navigation as browser-chrome
+    /// initiated. The pending credit is deliberately one-shot; only its
+    /// consumption records an opened file for later Back/Forward or Reload.
+    fn mark_shell_file_load(&self, url: &str) {
+        if let Some(key) = file_credit_key(url) {
+            *self.ivars().shell_file_load.borrow_mut() = Some(key);
+        }
+    }
+
+    fn consume_shell_file_load(&self, url: &str) -> bool {
+        let expected = self.ivars().shell_file_load.borrow_mut().take();
+        let key = file_credit_key(url);
+        let opened = expected.is_some() && expected == key;
+        if opened && let Some(key) = key {
+            self.ivars().opened_file_loads.borrow_mut().insert(key);
+        }
+        opened
+    }
+
+    fn opened_file_load(&self, url: &str) -> bool {
+        file_credit_key(url)
+            .is_some_and(|key| self.ivars().opened_file_loads.borrow().contains(&key))
+    }
+
+    fn clear_shell_file_load(&self) {
+        *self.ivars().shell_file_load.borrow_mut() = None;
     }
 
     fn failed(
@@ -933,6 +1069,91 @@ fn insecure_exception_key(host: &str, port: Option<u16>) -> Option<String> {
 /// The identity of a native object (a navigation) in a map.
 fn download_key(object: &AnyObject) -> usize {
     object as *const AnyObject as usize
+}
+
+const WINDOW_CREATION_BURST_LIMIT: usize = 3;
+const WINDOW_CREATION_BURST_WINDOW: Duration = Duration::from_secs(10);
+
+fn admit_window_creation_at(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while recent
+        .front()
+        .is_some_and(|at| now.duration_since(*at) >= WINDOW_CREATION_BURST_WINDOW)
+    {
+        recent.pop_front();
+    }
+    if recent.len() >= WINDOW_CREATION_BURST_LIMIT {
+        return false;
+    }
+    recent.push_back(now);
+    true
+}
+
+/// Admits one popup/openInNewTab attempt into the shared per-component burst
+/// budget. Attempts, not only successful windows, count: otherwise failure
+/// fallback churn would keep the door open indefinitely.
+pub(super) fn admit_window_creation(recent: &Rc<RefCell<VecDeque<Instant>>>) -> bool {
+    admit_window_creation_at(&mut recent.borrow_mut(), Instant::now())
+}
+
+/// Whether a page-bridge message asks TypeScript to create a tab. Only the
+/// exact navigation message is counted; context-menu reports are not window
+/// creation until the user chooses an action in browser chrome.
+fn bridge_message_opens_tab(data: &str) -> bool {
+    serde_json::from_str::<JsonValue>(data)
+        .ok()
+        .and_then(|value| value.get("type")?.as_str().map(str::to_owned))
+        .as_deref()
+        == Some("kumiko:open-tab")
+}
+
+/// Schemes that must never render as a top-level document. `about:blank`
+/// remains allowed because harnesses and WebKit use it as the empty document.
+pub(super) fn blocks_top_level_scheme(scheme: &str, url: &str) -> bool {
+    matches!(scheme, "data" | "javascript" | "vbscript")
+        || (scheme == "about"
+            && !url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(url)
+                .eq_ignore_ascii_case("about:blank"))
+}
+
+/// The canonical comparison key of a local file URL. Query and fragment
+/// differences do not change which file a browser-chrome load credited.
+fn file_credit_key(url: &str) -> Option<String> {
+    let nsurl = NSURL::URLWithString(&NSString::from_str(url))?;
+    let absolute = nsurl.absoluteString()?.to_string();
+    if !absolute
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+    {
+        return None;
+    }
+    Some(
+        absolute
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(absolute.as_str())
+            .to_owned(),
+    )
+}
+
+/// `(scheme, url)` when this response belongs to the main frame.
+fn main_frame_response_target(response: &AnyObject) -> Option<(String, String)> {
+    // SAFETY: WKNavigationResponse.isForMainFrame/response and
+    // NSURLResponse/NSURL's documented properties.
+    unsafe {
+        let main: Bool = msg_send![response, isForMainFrame];
+        if !main.as_bool() {
+            return None;
+        }
+        let inner: Retained<AnyObject> = msg_send![response, response];
+        let url: Option<Retained<NSURL>> = msg_send![&inner, URL];
+        let url = url?;
+        let scheme = url.scheme()?.to_string().to_lowercase();
+        let absolute = url.absoluteString()?.to_string();
+        Some((scheme, absolute))
+    }
 }
 
 /// The props of `kumiko/webview`, as the latest value of each arrived.
@@ -1133,6 +1354,7 @@ impl WebState {
     fn load_src(&mut self, src: &str) {
         let Some(web) = &self.web else { return };
         self.evaluations.navigated();
+        self.handler.mark_shell_file_load(src);
         load_url(web, src);
     }
 
@@ -1222,6 +1444,7 @@ impl WebState {
             }
             "load" => {
                 if let Some(src) = args.get("src").and_then(|src| src.as_str()) {
+                    self.handler.mark_shell_file_load(src);
                     load_with_headers(&web, src, args.get("headers"));
                 }
             }
@@ -1724,7 +1947,84 @@ impl NativeComponent for KumikoWebView {
 
 #[cfg(test)]
 mod tests {
-    use super::insecure_exception_key;
+    use super::{
+        WINDOW_CREATION_BURST_WINDOW, admit_window_creation_at, blocks_top_level_scheme,
+        bridge_message_opens_tab, file_credit_key, insecure_exception_key,
+    };
+    use std::{collections::VecDeque, time::Duration, time::Instant};
+
+    #[test]
+    fn window_creation_burst_admits_three_then_refuses_until_the_window_ages() {
+        let start = Instant::now();
+        let mut recent = VecDeque::new();
+        for index in 0..3 {
+            assert!(admit_window_creation_at(
+                &mut recent,
+                start + Duration::from_millis(index)
+            ));
+        }
+        assert!(!admit_window_creation_at(
+            &mut recent,
+            start + Duration::from_secs(1)
+        ));
+        assert_eq!(recent.len(), 3);
+        assert!(!admit_window_creation_at(
+            &mut recent,
+            start + WINDOW_CREATION_BURST_WINDOW - Duration::from_millis(1)
+        ));
+        assert!(admit_window_creation_at(
+            &mut recent,
+            start + WINDOW_CREATION_BURST_WINDOW
+        ));
+        assert_eq!(recent.len(), 3);
+    }
+
+    #[test]
+    fn dangerous_top_level_schemes_are_blocked_except_about_blank() {
+        for (scheme, url) in [
+            ("data", "data:text/html,<h1>x</h1>"),
+            ("javascript", "javascript:alert(1)"),
+            ("vbscript", "vbscript:msgbox(1)"),
+            ("about", "about:srcdoc"),
+        ] {
+            assert!(blocks_top_level_scheme(scheme, url), "{scheme} {url}");
+        }
+        for (scheme, url) in [
+            ("about", "about:blank"),
+            ("about", "about:blank#fragment"),
+            ("about", "about:blank?query"),
+            ("http", "http://example.com/"),
+            ("https", "https://example.com/"),
+            ("file", "file:///tmp/index.html"),
+            ("blob", "blob:https://example.com/id"),
+        ] {
+            assert!(!blocks_top_level_scheme(scheme, url), "{scheme} {url}");
+        }
+    }
+
+    #[test]
+    fn file_load_credit_keys_ignore_fragments_and_reject_non_file_urls() {
+        assert_eq!(
+            file_credit_key("file:///tmp/kumiko-file.html#one"),
+            file_credit_key("file:///tmp/kumiko-file.html?x=1#two")
+        );
+        assert_eq!(file_credit_key("https://example.com/"), None);
+        assert_eq!(file_credit_key("not a url"), None);
+    }
+
+    #[test]
+    fn only_open_tab_bridge_messages_count_as_window_creation() {
+        assert!(bridge_message_opens_tab(
+            r#"{"type":"kumiko:open-tab","url":"https://example.com/"}"#
+        ));
+        assert!(!bridge_message_opens_tab(
+            r#"{"type":"kumiko:context-menu","link":{"url":"https://example.com/"}}"#
+        ));
+        assert!(!bridge_message_opens_tab(
+            r#"{"type":"kumiko:open-external","url":"mailto:a@b.c"}"#
+        ));
+        assert!(!bridge_message_opens_tab("not json"));
+    }
 
     #[test]
     fn insecure_exception_keys_match_host_and_non_default_port() {

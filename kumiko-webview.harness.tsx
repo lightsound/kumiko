@@ -3,9 +3,9 @@
 // result line for the test runner.
 import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
-import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
+import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 
@@ -18,6 +18,7 @@ const MIDDLE_URL = `${BASE}middle`;
 const MAILTO_URL = "mailto:integration@example.com";
 const FAIL_URL = "http://127.0.0.1:65534/";
 const TLS_URL = "https://127.0.0.1:18443/";
+const FILE_URL = "file:///tmp/kumiko-webview-file-test.html";
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 
@@ -36,19 +37,61 @@ const popupWindows: KumikoWebViewPopupWindow[] = [];
 const bridgeMessages: string[] = [];
 const newTabs: KumikoWebViewOpenInNewTab[] = [];
 const downloads: KumikoWebViewDownload[] = [];
-const externalNavigations: string[] = [];
+const externalNavigations: KumikoWebViewExternalNavigation[] = [];
 const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
 const navStates: WebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 const progressEvents: KumikoWebViewProgress[] = [];
 const insecureCommands: Array<{ host: string; port?: number }> = [];
+const externalConfirmed: string[] = [];
+const externalDecisionQueue: Array<boolean | "hold"> = [];
+const heldExternalConfirmations: Array<{ prompt: ExternalOpenPrompt; resolve: (open: boolean) => void }> = [];
 let retryHooks = 0;
 let proceedHooks = 0;
 let loadStarts = 0;
 let errorStateClears = 0;
 let errorOverrideClears = 0;
 let errorPageLoadPending = false;
+
+function confirmExternalForHarness(prompt: ExternalOpenPrompt): Promise<boolean> {
+  externalConfirmed.push(`${prompt.scheme}:${prompt.url}:${prompt.origin}`);
+  const decision = externalDecisionQueue.shift();
+  if (decision === "hold") {
+    return new Promise<boolean>((resolve) => {
+      heldExternalConfirmations.push({ prompt, resolve });
+    });
+  }
+  return Promise.resolve(decision !== false);
+}
+
+// The harness uses the production funnel and pending-state inspection API,
+// with only the final OS opener and dialog answer injected. That keeps the
+// real machine from launching a mailer while proving the funnel's ordering.
+const harnessExternalOpenDeps: ExternalOpenDeps = {
+  opener: async (url) => {
+    externalOpened.push(url);
+  },
+  confirm: confirmExternalForHarness,
+};
+
+function resetExternalOpenHarness() {
+  for (const held of heldExternalConfirmations.splice(0)) held.resolve(false);
+  resetExternalOpenStateForTests();
+  externalNavigations.length = 0;
+  externalOpened.length = 0;
+  externalConfirmed.length = 0;
+  externalDecisionQueue.length = 0;
+}
+
+function holdNextExternalConfirmation() {
+  resetExternalOpenHarness();
+  externalDecisionQueue.push("hold");
+}
+
+function heldExternalConfirmation(url: string) {
+  return heldExternalConfirmations.find((held) => held.prompt.url === url);
+}
 
 function inputHtml(): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -284,7 +327,7 @@ function handleLoadStart(event: WebViewNavigation) {
 // and hand kumiko:* messages to the production webnav handler.
 function handleBridgeMessage(data: string) {
   const m = parsePageMessage(data);
-  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage, proceedInsecure });
+  if (m) handleWebNavMessage(SOURCE_TAB_ID, m, { retryErrorPage, proceedInsecure, externalOpen: harnessExternalOpenDeps });
 }
 
 async function until(condition: () => boolean, label: string, timeout = 6000): Promise<void> {
@@ -407,6 +450,190 @@ async function geolocationProbe() {
   note(`geolocation shim ${geolocationOutcome(geoEvent, "geolocation shim")}`);
 }
 
+async function externalNavigationProbes() {
+  assert(web, "web view ref missing");
+  const externalBefore = await evaluate<string>("location.href");
+  holdNextExternalConfirmation();
+  const externalLink = await center("external");
+  web.sendInput({ type: "click", x: externalLink.x, y: externalLink.y });
+  await until(() => externalOpenPrompts().some((prompt) => prompt.url === MAILTO_URL), "external confirmation prompt pending");
+  assert(externalNavigations[0]?.url === MAILTO_URL, `externalNavigation url ${JSON.stringify(externalNavigations)}`);
+  assert((externalNavigations[0]?.origin ?? "").startsWith("https://example.com"), `externalNavigation origin ${JSON.stringify(externalNavigations)}`);
+  assert(externalOpenPrompts().length === 1, `external prompt count ${JSON.stringify(externalOpenPrompts())}`);
+  assert(externalConfirmed.length === 1, `external confirmation count ${JSON.stringify(externalConfirmed)}`);
+  assert(externalOpened.length === 0, `mailto opened before confirmation ${JSON.stringify(externalOpened)}`);
+  const confirmed = heldExternalConfirmation(MAILTO_URL);
+  assert(confirmed, "held mailto confirmation missing");
+  confirmed.resolve(true);
+  await until(() => externalOpened.length === 1, "confirmed external open");
+  assert(externalOpened[0] === MAILTO_URL, `external opener url ${externalOpened[0]}`);
+  assert(externalConfirmed[0]?.startsWith(`mailto:${MAILTO_URL}:`), `confirmation prompt payload ${JSON.stringify(externalConfirmed)}`);
+  assert(externalOpenPrompts().length === 0, "external prompt did not clear after confirmation");
+  const externalAfter = await evaluate<string>("location.href");
+  assert(externalAfter === externalBefore, `mailto navigated the source page: ${externalBefore} -> ${externalAfter}`);
+  note("mailto held for confirmation then opened once");
+
+  // element.click() is script-synthesized but WebKit reports it with the
+  // same navigationType as a real click. It must therefore reach exactly the
+  // same confirmation boundary; cancelling it must not reach the OS opener.
+  holdNextExternalConfirmation();
+  try {
+    await evaluate<string>("document.getElementById('external').click(); 'synthetic mailto click'", 1000);
+  } catch {
+    // A cancelled navigation can interrupt the evaluation reply; native and
+    // funnel state below are the assertions.
+  }
+  await until(() => externalOpenPrompts().some((prompt) => prompt.url === MAILTO_URL), "synthetic-click external confirmation prompt");
+  assert(externalNavigations.length === 1, `synthetic click did not reach externalNavigation exactly once ${JSON.stringify(externalNavigations)}`);
+  assert(externalConfirmed.length === 1, `synthetic click confirmation count ${JSON.stringify(externalConfirmed)}`);
+  assert(externalOpened.length === 0, `synthetic click opened before confirmation ${JSON.stringify(externalOpened)}`);
+  const cancelled = heldExternalConfirmation(MAILTO_URL);
+  assert(cancelled, "held synthetic-click confirmation missing");
+  cancelled.resolve(false);
+  await sleep(250);
+  assert(externalOpened.length === 0, `cancelled synthetic click opened externally ${JSON.stringify(externalOpened)}`);
+  assert(externalOpenPrompts().length === 0, "cancelled synthetic prompt did not clear");
+  note("synthetic mailto click engaged prompt; cancel opened nothing");
+
+  const scriptExternalEvents = externalNavigations.length;
+  try {
+    await evaluate<string>(`location.href = ${JSON.stringify(MAILTO_URL)}; 'scripted mailto requested'`, 1000);
+  } catch {
+    // A cancelled external navigation may interrupt the evaluation reply on
+    // some WebKit versions; the delegate-side assertions below are the test.
+  }
+  await sleep(700);
+  assert(externalNavigations.length === scriptExternalEvents, `script-initiated mailto reached externalNavigation ${JSON.stringify(externalNavigations)}`);
+  assert(externalOpened.length === 0, `script-initiated mailto opened an external application ${JSON.stringify(externalOpened)}`);
+  assert((await evaluate<string>("location.href")) === externalBefore, "script-initiated mailto navigated the source page");
+  note("script-assigned mailto cancelled by native noise filter");
+
+  // The page bridge is forgeable by design. Four rapid forged requests count
+  // against the global burst window and coalesce behind one prompt; no extra
+  // prompt or open may appear for the dropped requests.
+  holdNextExternalConfirmation();
+  await evaluate<string>(`for (let index = 0; index < 4; index += 1) {
+    window.nsh.postMessage(JSON.stringify({ type: 'kumiko:open-external', url: ${JSON.stringify(MAILTO_URL)} }));
+  }
+  'forged external burst sent'`);
+  await until(() => externalConfirmed.length === 1, "forged external burst first confirmation");
+  await until(() => bridgeMessages.filter((data) => data.includes("kumiko:open-external")).length >= 4, "forged external burst bridge delivery");
+  assert(externalConfirmed.length === 1, `burst produced multiple confirmations ${JSON.stringify(externalConfirmed)}`);
+  assert(externalOpenPrompts().length === 1, `burst prompt state ${JSON.stringify(externalOpenPrompts())}`);
+  assert(externalOpened.length === 0, `burst opened externally ${JSON.stringify(externalOpened)}`);
+  const burstHeld = heldExternalConfirmation(MAILTO_URL);
+  assert(burstHeld, "held burst confirmation missing");
+  burstHeld.resolve(false);
+  await sleep(200);
+  assert(externalOpened.length === 0, `cancelled burst opened externally ${JSON.stringify(externalOpened)}`);
+  note("four forged rapid external requests dropped behind one prompt");
+
+  const dataBefore = await evaluate<string>("location.href");
+  const dataUrl = `data:text/html,${encodeURIComponent("<!doctype html><html><body>data navigation committed</body></html>")}`;
+  try {
+    await evaluate<string>(`location.href = ${JSON.stringify(dataUrl)}; 'data navigation requested'`, 1000);
+  } catch {
+    // A cancelled navigation may interrupt the evaluation reply.
+  }
+  await sleep(700);
+  assert((await evaluate<string>("location.href")) === dataBefore, "top-level data: navigation changed the page location");
+  assert((await evaluate<boolean>("document.getElementById('external') !== null")) === true, "top-level data: navigation replaced the target document");
+  note("top-level data navigation blocked");
+
+  const blobBefore = await evaluate<string>("location.href");
+  try {
+    await evaluate<string>(`(() => {
+      const url = URL.createObjectURL(new Blob(['<!doctype html><html><body>blob preview committed</body></html>'], { type: 'text/html' }));
+      location.href = url;
+      return url;
+    })()`, 1000);
+  } catch {
+    // A cancelled navigation may interrupt the evaluation reply.
+  }
+  await sleep(700);
+  assert((await evaluate<string>("location.href")) === blobBefore, "top-level blob preview changed the page location");
+  assert((await evaluate<boolean>("document.getElementById('external') !== null")) === true, "top-level blob preview replaced the target document");
+  note("top-level blob preview blocked");
+
+}
+
+async function shellFileNavigationProbes() {
+  assert(web, "web view ref missing");
+  // Final navigation-policy probes run after every counted html fixture.
+  // Browser chrome itself must still be able to open about:blank and local
+  // files, while a page cannot turn itself into a file: document.
+  web.load({ src: "about:blank" });
+  const blankLocation = await evaluateUntil<string>("location.href", (url) => url === "about:blank", "about:blank shell load", 5000);
+  assert(blankLocation === "about:blank", `about:blank location ${blankLocation}`);
+  note("about blank shell load still works");
+  try {
+    await evaluate<string>("location.href = 'file:///tmp/kumiko-webview-file-test.html'; 'scripted file navigation requested'", 1000);
+  } catch {
+    // A cancelled navigation may interrupt the evaluation reply.
+  }
+  await sleep(700);
+  assert((await evaluate<string>("location.href")) === "about:blank", "page-initiated file: navigation escaped about:blank");
+  note("page-initiated file navigation blocked");
+  web.load({ src: FILE_URL });
+  const fileLocation = await evaluateUntil<string>("location.href", (url) => url === FILE_URL, "shell-initiated file load", 5000);
+  assert(fileLocation === FILE_URL, `shell file location ${fileLocation}`);
+  note("shell-initiated file load preserved");
+  await evaluate<string>("window.fileReloadMarker = true; 'reload marker set'");
+  web.reload();
+  const reloaded = await evaluateUntil<boolean>("window.fileReloadMarker !== true", (cleared) => cleared === true, "shell-initiated file reload", 5000);
+  assert(reloaded === true, "shell file reload did not replace the document");
+  note("shell file reload preserved");
+  web.load({ src: "about:blank" });
+  await evaluateUntil<string>("location.href", (url) => url === "about:blank", "about:blank before file history return", 5000);
+  web.goBack();
+  const historyFileLocation = await evaluateUntil<string>("location.href", (url) => url === FILE_URL, "file history return", 5000);
+  assert(historyFileLocation === FILE_URL, `file history location ${historyFileLocation}`);
+  note("file back navigation preserved");
+
+}
+
+async function targetBlankAndBridgeProbes() {
+  assert(web, "web view ref missing");
+  html.set(targetHtml());
+  await expectLoad(3);
+  const beforeBlank = await evaluate<string>("location.href");
+  const link = await center("blank");
+  const popupEventsBeforeBlank = popupWindows.length;
+  web.sendInput({ type: "click", x: link.x, y: link.y });
+  await until(() => newTabs.length > 0, "openInNewTab event");
+  assert(popupWindows.length === popupEventsBeforeBlank, "plain target=_blank reached createWebView instead of only decidePolicy/openInNewTab");
+  assert(newTabs[0]?.url === TARGET_URL, `openInNewTab url ${newTabs[0]?.url}`);
+  assert(newTabs[0]?.modifiers.command === false && newTabs[0]?.modifiers.shift === false && newTabs[0]?.modifiers.option === false && newTabs[0]?.modifiers.control === false, `unexpected modifiers ${JSON.stringify(newTabs[0]?.modifiers)}`);
+  const afterBlank = await evaluate<string>("location.href");
+  assert(afterBlank === beforeBlank, `target=_blank navigated the source page: ${beforeBlank} -> ${afterBlank}`);
+  const targetTab = tabIdWithUrl(TARGET_URL);
+  assert(targetTab, "target=_blank did not open a tab through production wiring");
+  assert(activePanel() === panelKey(targetTab), "plain target=_blank click did not open in the foreground");
+  note("target blank captured+opened, no createWebView popup");
+
+  const middleDispatch = await evaluate<boolean>(`document.getElementById('middle').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))`);
+  assert(middleDispatch === false, "middle-click auxclick was not preventDefaulted by the remaining bridge");
+  await until(() => tabIdWithUrl(MIDDLE_URL) != null, "middle-click background tab");
+  const middleTab = tabIdWithUrl(MIDDLE_URL);
+  assert(middleTab, "middle click did not open a tab through production wiring");
+  assert(activePanel() !== panelKey(middleTab), "middle click did not stay in the background");
+  note("middle click bridge opened background tab");
+
+  // nested-blank, the target=_blank tab and that middle click have exactly
+  // filled the shared native three-per-ten-second window-creation budget.
+  // Forge five more open-tab bridge messages: because they are page input,
+  // none may cross into TypeScript tab creation until the window ages.
+  await evaluate<string>(`for (let index = 0; index < 5; index += 1) {
+    window.nsh.postMessage(JSON.stringify({ type: 'kumiko:open-tab', url: 'https://example.com/forged-tab-' + index }));
+  }
+  'forged open-tab burst sent'`);
+  await sleep(700);
+  const forgedTabs = Object.values(tabs()).filter((tab) => tab.url.includes("forged-tab-"));
+  assert(forgedTabs.length === 0, `forged open-tab burst created ${forgedTabs.length} tabs`);
+  note("five forged open-tab bridge messages refused by shared window burst");
+
+}
+
 async function run() {
   try {
     seedIntegrationStore();
@@ -471,6 +698,7 @@ async function run() {
     assert(firstClose?.count === 0, `first popup close count ${firstClose?.count}`);
     note("window.close closed real popup");
 
+    const popupBudgetStarted = Date.now();
     const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
     const manualB = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-b', false)");
     assert(manualA.opened && manualB.opened, "simultaneous window.open calls returned null");
@@ -494,8 +722,22 @@ async function run() {
     assert(closeB?.count === 0, `manual-b close count ${closeB?.count}`);
     note("NSWindow close path torn down cleanly");
 
+    // auto-1, manual-a and manual-b fill the shared three-per-ten-second
+    // window-creation budget. The next window.open must fail in WebKit's
+    // ordinary way (null) rather than producing another native window.
+    const burstProbe = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('burst-4', false)");
+    assert(!burstProbe.opened, "fourth rapid popup unexpectedly returned a window object");
+    await sleep(250);
+    assert(!popupWindows.some((event) => event.phase === "open" && event.url === burstProbe.url), "fourth rapid popup emitted an open event");
+    assert(popups.length === 0, `legacy popup fallback emitted for the refused burst popup: ${JSON.stringify(popups)}`);
+    note("fourth rapid popup creation refused");
+    const popupBudgetWait = Math.max(0, 10_300 - (Date.now() - popupBudgetStarted));
+    await sleep(popupBudgetWait);
+
+    let lastCycleCreatedAt = 0;
     for (let index = 1; index <= 3; index += 1) {
       const cycle = await evaluate<{ opened: boolean; url: string }>(`window.openTestPopup('cycle-${index}', true)`);
+      lastCycleCreatedAt = Date.now();
       assert(cycle.opened, `cycle ${index} window.open returned null`);
       await until(() => popupWindows.some((event) => event.phase === "open" && event.url === cycle.url), `cycle ${index} open`);
       const cycleOpen = popupWindows.find((event) => event.phase === "open" && event.url === cycle.url);
@@ -505,6 +747,10 @@ async function run() {
     assert(!popupWindows.some((event) => event.phase === "close" && event.count !== 0 && event.id !== openA.id), `unexpected overlapping close counts ${JSON.stringify(popupWindows)}`);
     assert(popups.length === 0, `legacy popup fallback emitted during popup cycles: ${JSON.stringify(popups)}`);
     note("3 repeated open/close cycles clean");
+    // The three cycle popups refill the same burst budget. Let it expire
+    // before the nested-popup behavior probe, which is not itself a burst probe.
+    const cycleBudgetWait = Math.max(0, 10_300 - (Date.now() - lastCycleCreatedAt));
+    await sleep(cycleBudgetWait);
 
     const nested = await evaluate<{ opened: boolean; url: string; innerUrl: string }>("window.openTestPopup('nested-blank', false)");
     assert(nested.opened && nested.innerUrl, "nested popup probe did not initialize");
@@ -519,54 +765,9 @@ async function run() {
     await until(() => popupWindows.some((event) => event.phase === "close" && event.id === nestedOpen.id), "nested popup close");
     note("target blank inside popup stayed same-window");
 
-    html.set(targetHtml());
-    await expectLoad(3);
-    const beforeBlank = await evaluate<string>("location.href");
-    const link = await center("blank");
-    const popupEventsBeforeBlank = popupWindows.length;
-    web.sendInput({ type: "click", x: link.x, y: link.y });
-    await until(() => newTabs.length > 0, "openInNewTab event");
-    assert(popupWindows.length === popupEventsBeforeBlank, "plain target=_blank reached createWebView instead of only decidePolicy/openInNewTab");
-    assert(newTabs[0]?.url === TARGET_URL, `openInNewTab url ${newTabs[0]?.url}`);
-    assert(newTabs[0]?.modifiers.command === false && newTabs[0]?.modifiers.shift === false && newTabs[0]?.modifiers.option === false && newTabs[0]?.modifiers.control === false, `unexpected modifiers ${JSON.stringify(newTabs[0]?.modifiers)}`);
-    const afterBlank = await evaluate<string>("location.href");
-    assert(afterBlank === beforeBlank, `target=_blank navigated the source page: ${beforeBlank} -> ${afterBlank}`);
-    const targetTab = tabIdWithUrl(TARGET_URL);
-    assert(targetTab, "target=_blank did not open a tab through production wiring");
-    assert(activePanel() === panelKey(targetTab), "plain target=_blank click did not open in the foreground");
-    note("target blank captured+opened, no createWebView popup");
+    await targetBlankAndBridgeProbes();
 
-    const middleDispatch = await evaluate<boolean>(`document.getElementById('middle').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))`);
-    assert(middleDispatch === false, "middle-click auxclick was not preventDefaulted by the remaining bridge");
-    await until(() => tabIdWithUrl(MIDDLE_URL) != null, "middle-click background tab");
-    const middleTab = tabIdWithUrl(MIDDLE_URL);
-    assert(middleTab, "middle click did not open a tab through production wiring");
-    assert(activePanel() !== panelKey(middleTab), "middle click did not stay in the background");
-    note("middle click bridge opened background tab");
-
-    const externalBefore = await evaluate<string>("location.href");
-    const externalLink = await center("external");
-    web.sendInput({ type: "click", x: externalLink.x, y: externalLink.y });
-    await until(() => externalOpened.length > 0, "external navigation flow");
-    assert(externalNavigations[0] === MAILTO_URL, `externalNavigation url ${externalNavigations[0]}`);
-    assert(externalOpened[0] === MAILTO_URL, `external opener url ${externalOpened[0]}`);
-    const externalAfter = await evaluate<string>("location.href");
-    assert(externalAfter === externalBefore, `mailto navigated the source page: ${externalBefore} -> ${externalAfter}`);
-    note("mailto external navigation captured");
-
-    const scriptExternalEvents = externalNavigations.length;
-    const scriptExternalOpened = externalOpened.length;
-    try {
-      await evaluate<string>(`location.href = ${JSON.stringify(MAILTO_URL)}; 'scripted mailto requested'`, 1000);
-    } catch {
-      // A cancelled external navigation may interrupt the evaluation reply on
-      // some WebKit versions; the delegate-side assertions below are the test.
-    }
-    await sleep(700);
-    assert(externalNavigations.length === scriptExternalEvents, `script-initiated mailto reached externalNavigation ${JSON.stringify(externalNavigations)}`);
-    assert(externalOpened.length === scriptExternalOpened, `script-initiated mailto opened an external application ${JSON.stringify(externalOpened)}`);
-    assert((await evaluate<string>("location.href")) === externalBefore, "script-initiated mailto navigated the source page");
-    note("script-initiated mailto cancelled");
+    await externalNavigationProbes();
 
     const plainLink = await center("plain");
     web.sendInput({ type: "click", x: plainLink.x, y: plainLink.y });
@@ -783,6 +984,7 @@ async function run() {
     assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
     note("startDownload finished through download delegate");
 
+    await shellFileNavigationProbes();
 
     status.set("PHASE2 PASS");
   } catch (error) {
@@ -821,18 +1023,20 @@ function Harness() {
         onProgress={(event) => progressEvents.push({ ...event })}
         onPopup={(event) => {
           popups.push(event);
-          openNavUrl(event.url, SOURCE_TAB_ID);
+          openNavUrl(event.url, SOURCE_TAB_ID, {}, harnessExternalOpenDeps);
         }}
         onPopupWindow={(event) => popupWindows.push({ ...event })}
         onOpenInNewTab={(event) => {
           newTabs.push(event);
-          openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true });
+          openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true }, harnessExternalOpenDeps);
         }}
         onExternalNavigation={(event) => {
-          externalNavigations.push(event.url);
-          openExternalNavUrl(event.url, async (url) => {
-            externalOpened.push(url);
-          });
+          externalNavigations.push({ ...event });
+          requestExternalOpen(
+            event.url,
+            { tabId: SOURCE_TAB_ID, origin: event.origin ?? "" },
+            harnessExternalOpenDeps,
+          );
         }}
         onMessage={(event) => {
           bridgeMessages.push(event.data);

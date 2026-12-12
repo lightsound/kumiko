@@ -1,5 +1,5 @@
 import { test, expect } from "nsh/test";
-import { classifyNavUrl, sanitizeNavUrl, webMenuItems, handleWebNavMessage, installNavBridge, markdownLink, openExternalNavUrl, NAV_BRIDGE_SCRIPT } from "./src/webnav";
+import { burstWindowAdmission, classifyNavUrl, externalOpenPromptText, externalOpenPrompts, handleWebNavMessage, installNavBridge, markdownLink, NAV_BRIDGE_SCRIPT, requestExternalOpen, resetExternalOpenStateForTests, sanitizeNavUrl, webMenuItems } from "./src/webnav";
 import { installGeolocationBridge } from "./src/geolocation";
 import {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
@@ -33,15 +33,117 @@ test("sanitizeNavUrl refuses non-absolute and blocked urls", () => {
   expect(sanitizeNavUrl(null)).toBe(null);
 });
 
-test("openExternalNavUrl sanitizes and uses the injected opener", () => {
+async function flushMicrotasks(times = 4) {
+  for (let index = 0; index < times; index += 1) await Promise.resolve();
+}
+
+test("burstWindowAdmission admits three requests and drops until the window ages", () => {
+  let state: number[] = [];
+  for (const at of [1_000, 1_100, 1_200]) {
+    const admitted = burstWindowAdmission(state, at);
+    expect(admitted.admitted).toBe(true);
+    state = admitted.recent;
+  }
+  const fourth = burstWindowAdmission(state, 1_300);
+  expect(fourth.admitted).toBe(false);
+  expect(fourth.recent).toEqual([1_000, 1_100, 1_200]);
+  expect(burstWindowAdmission(fourth.recent, 10_999).admitted).toBe(false);
+  const cleared = burstWindowAdmission(fourth.recent, 11_000);
+  expect(cleared.admitted).toBe(true);
+  expect(cleared.recent).toEqual([1_100, 1_200, 11_000]);
+});
+
+test("requestExternalOpen confirms before exactly one external open", async () => {
+  resetExternalOpenStateForTests();
   const opened: string[] = [];
-  const opener = async (url: string) => { opened.push(url); };
-  expect(openExternalNavUrl("mailto:a@b.c", opener)).toBe(true);
-  expect(openExternalNavUrl("slack://channel", opener)).toBe(true);
-  expect(openExternalNavUrl("https://a.example", opener)).toBe(false);
-  expect(openExternalNavUrl("javascript:alert(1)", opener)).toBe(false);
-  expect(openExternalNavUrl("/relative", opener)).toBe(false);
-  expect(opened).toEqual(["mailto:a@b.c", "slack://channel"]);
+  const seen: string[] = [];
+  const outcome = requestExternalOpen("mailto:a@b.c", { tabId: "s1", origin: "https://a.example" }, {
+    opener: async (url) => { opened.push(url); },
+    confirm: async (prompt) => {
+      seen.push(`${prompt.scheme}:${prompt.url}:${prompt.origin}`);
+      return true;
+    },
+  });
+  expect(outcome).toBe("prompt");
+  expect(externalOpenPrompts().map((prompt) => prompt.url)).toEqual(["mailto:a@b.c"]);
+  expect(opened).toEqual([]);
+  await flushMicrotasks();
+  expect(seen).toEqual(["mailto:mailto:a@b.c:https://a.example"]);
+  expect(opened).toEqual(["mailto:a@b.c"]);
+  expect(externalOpenPrompts()).toEqual([]);
+  expect(requestExternalOpen("https://a.example", { tabId: "s1" }, { opener: async () => {} })).toBe("invalid");
+  expect(requestExternalOpen("javascript:alert(1)", { tabId: "s1" }, { opener: async () => {} })).toBe("invalid");
+  resetExternalOpenStateForTests();
+});
+
+test("requestExternalOpen cancel and rejected confirmation never open", async () => {
+  resetExternalOpenStateForTests();
+  const opened: string[] = [];
+  const deps = {
+    opener: async (url: string) => { opened.push(url); },
+    confirm: async () => false,
+  };
+  expect(requestExternalOpen("mailto:cancel@example.com", { tabId: "s1" }, deps)).toBe("prompt");
+  await flushMicrotasks();
+  expect(opened).toEqual([]);
+  expect(externalOpenPrompts()).toEqual([]);
+  const throwing = { ...deps, confirm: async () => { throw new Error("dialog failed"); } };
+  expect(requestExternalOpen("mailto:error@example.com", { tabId: "s1" }, throwing)).toBe("prompt");
+  await flushMicrotasks();
+  expect(opened).toEqual([]);
+  expect(externalOpenPrompts()).toEqual([]);
+  resetExternalOpenStateForTests();
+});
+
+test("requestExternalOpen drops a concurrent request for the same tab only", async () => {
+  resetExternalOpenStateForTests();
+  const opened: string[] = [];
+  const prompts: string[] = [];
+  let releaseFirst: (open: boolean) => void = () => {};
+  const confirm = (prompt: { url: string; tabId: string }) => {
+    prompts.push(`${prompt.tabId}:${prompt.url}`);
+    if (prompt.tabId === "s1") return new Promise<boolean>((resolve) => { releaseFirst = resolve; });
+    return Promise.resolve(true);
+  };
+  const deps = { opener: async (url: string) => { opened.push(url); }, confirm };
+  expect(requestExternalOpen("mailto:first@example.com", { tabId: "s1" }, deps)).toBe("prompt");
+  expect(requestExternalOpen("mailto:busy@example.com", { tabId: "s1" }, deps)).toBe("busy");
+  expect(requestExternalOpen("mailto:other@example.com", { tabId: "s2" }, deps)).toBe("prompt");
+  expect(prompts).toEqual(["s1:mailto:first@example.com", "s2:mailto:other@example.com"]);
+  releaseFirst(true);
+  await flushMicrotasks();
+  expect(opened).toEqual(["mailto:other@example.com", "mailto:first@example.com"]);
+  expect(externalOpenPrompts()).toEqual([]);
+  resetExternalOpenStateForTests();
+});
+
+test("requestExternalOpen burst drops the fourth rapid request globally", async () => {
+  resetExternalOpenStateForTests();
+  const opened: string[] = [];
+  const deps = {
+    now: () => 50_000,
+    opener: async (url: string) => { opened.push(url); },
+    confirm: async () => true,
+  };
+  const outcomes = ["s1", "s2", "s3", "s4"].map((tabId) => requestExternalOpen(`mailto:${tabId}@example.com`, { tabId }, deps));
+  expect(outcomes).toEqual(["prompt", "prompt", "prompt", "burst"]);
+  await flushMicrotasks();
+  expect(opened).toEqual(["mailto:s1@example.com", "mailto:s2@example.com", "mailto:s3@example.com"]);
+  expect(externalOpenPrompts()).toEqual([]);
+  resetExternalOpenStateForTests();
+});
+
+test("externalOpenPromptText names the requester, scheme and full sane url", () => {
+  const text = externalOpenPromptText({ url: "zoommtg://zoom.us/join?123", scheme: "zoommtg", origin: "https://a.example" });
+  expect(text.title).toBe("Open external application?");
+  expect(text.description.includes("https://a.example wants to open this link")).toBe(true);
+  expect(text.description.includes("Scheme: zoommtg")).toBe(true);
+  expect(text.description.includes("zoommtg://zoom.us/join?123")).toBe(true);
+  const long = "x".repeat(700);
+  const truncated = externalOpenPromptText({ url: `ext:${long}`, scheme: "ext", origin: "" }).description;
+  expect(truncated.includes("A page wants to open this link")).toBe(true);
+  expect(truncated.length < 620).toBe(true);
+  expect(truncated.includes("…")).toBe(true);
 });
 
 const ent = (id: string, order: number) => ({
@@ -96,18 +198,29 @@ test("openUrlInNewTab returns null for an unknown source tab", () => {
   expect(openUrlInNewTab("https://x.example", "missing")).toBe(null);
 });
 
-test("handleWebNavMessage opens reported urls as tabs", () => {
+test("handleWebNavMessage opens reported urls as tabs and routes external urls to the funnel", async () => {
   seed();
+  resetExternalOpenStateForTests();
   handleWebNavMessage("s1", { type: "kumiko:open-tab", url: "https://msg.example", background: true });
   const ids = Object.keys(tabs()).filter((k) => tabs()[k].url === "https://msg.example");
   expect(ids.length).toBe(1);
   const g = group(10)!;
   expect(g.panels).toContain(panelKey(ids[0]));
   expect(g.panels[g.activeIndex]).not.toBe(panelKey(ids[0]));
-  // blocked and external urls never become tabs
+  // blocked urls never become tabs; a forgeable external message reaches the
+  // same confirmation funnel rather than opening a tab or the OS directly
+  const opened: string[] = [];
   handleWebNavMessage("s1", { type: "kumiko:open-tab", url: "javascript:alert(1)" });
-  handleWebNavMessage("s1", { type: "kumiko:open-external", url: "mailto:a@b.c" });
+  handleWebNavMessage("s1", { type: "kumiko:open-external", url: "mailto:a@b.c" }, {
+    externalOpen: {
+      opener: async (url) => { opened.push(url); },
+      confirm: async () => true,
+    },
+  });
+  await flushMicrotasks();
+  expect(opened).toEqual(["mailto:a@b.c"]);
   expect(Object.values(tabs()).filter((t) => t.url.startsWith("javascript:") || t.url.startsWith("mailto:")).length).toBe(0);
+  resetExternalOpenStateForTests();
 });
 
 test("handleWebNavMessage dispatches error-page actions to their viewport hooks", () => {
