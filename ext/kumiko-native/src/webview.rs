@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod content_blocking;
 mod dialogs;
 mod downloads;
 mod geolocation;
@@ -213,8 +214,8 @@ fn data_store_persistent(web: &AnyObject) -> bool {
     }
 }
 
-/// `{ url, title, loading, canGoBack, canGoForward, dataStorePersistent }` of a WKWebView.
-fn navigation_state(web: &AnyObject, loading: bool) -> JsonValue {
+/// Navigation state of a WKWebView plus kumiko-only creation diagnostics.
+fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: bool) -> JsonValue {
     // SAFETY: WKWebView getters.
     let (title, back, forward) = unsafe {
         let title: Option<Retained<NSString>> = msg_send![web, title];
@@ -229,6 +230,7 @@ fn navigation_state(web: &AnyObject, loading: bool) -> JsonValue {
         "canGoBack": back,
         "canGoForward": forward,
         "dataStorePersistent": data_store_persistent(web),
+        "prewarmAdopted": prewarm_adopted,
     })
 }
 
@@ -267,6 +269,8 @@ struct KumikoWebIvars {
     /// Popup windows and openInNewTab emissions share one burst budget so a
     /// page cannot route around either shape of new-window creation.
     window_creations: Rc<RefCell<VecDeque<Instant>>>,
+    /// Whether this component reused the prewarmed persistent-store webview.
+    prewarm_adopted: Cell<bool>,
 }
 
 /// The context of kumiko's own KVO registrations. Using this observer class's
@@ -831,7 +835,7 @@ define_class!(
             self.ivars().geolocation.reset_for_navigation();
             self.ivars().last_progress.set(None);
             self.ivars().navigation.set(navigation.map(download_key));
-            self.ivars().cx.emit("loadStart", navigation_state(web, true));
+            self.ivars().cx.emit("loadStart", navigation_state(web, true, self.ivars().prewarm_adopted.get()));
             self.emit_navigation_state(web, true);
         }
 
@@ -853,7 +857,7 @@ define_class!(
             if let Some(navigation) = navigation {
                 self.ivars().downloading.borrow_mut().remove(&download_key(navigation));
             }
-            self.ivars().cx.emit("load", navigation_state(web, false));
+            self.ivars().cx.emit("load", navigation_state(web, false, self.ivars().prewarm_adopted.get()));
             self.emit_navigation_state(web, false);
         }
 
@@ -901,6 +905,7 @@ impl KumikoWebHandler {
             shell_file_load: RefCell::new(None),
             opened_file_loads: RefCell::new(HashSet::new()),
             window_creations: Rc::new(RefCell::new(VecDeque::new())),
+            prewarm_adopted: Cell::new(false),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -910,7 +915,7 @@ impl KumikoWebHandler {
     /// KVO can fire for `URL` and `title` around the same logical navigation,
     /// while the delegate callbacks report the same transitions as well.
     fn emit_navigation_state(&self, web: &AnyObject, loading: bool) {
-        let state = navigation_state(web, loading);
+        let state = navigation_state(web, loading, self.ivars().prewarm_adopted.get());
         let mut last = self.ivars().last_navigation_state.borrow_mut();
         if last.as_ref() == Some(&state) {
             return;
@@ -1186,6 +1191,7 @@ struct Props {
     base_url: Option<String>,
     download_directory: Option<String>,
     incognito: bool,
+    content_blocking: bool,
 }
 
 impl Default for Props {
@@ -1202,6 +1208,7 @@ impl Default for Props {
             base_url: None,
             download_directory: None,
             incognito: false,
+            content_blocking: true,
         }
     }
 }
@@ -1220,6 +1227,7 @@ struct WebState {
     init_started: bool,
     unavailable: bool,
     pending_commands: Vec<(String, JsonValue)>,
+    content_rule_list_attached: bool,
 }
 
 impl WebState {
@@ -1278,12 +1286,39 @@ impl WebState {
     }
 
     fn apply_all(&mut self) {
+        self.apply_content_blocking();
         self.install_user_scripts();
         self.apply_user_agent();
         self.apply_java_script_enabled();
         self.apply_back_forward_gestures();
         self.apply_page_zoom();
         self.load_prop_source();
+    }
+
+    /// Attaches or detaches the process-wide compiled rules on this view's
+    /// user-content controller. This runs before the initial load in
+    /// `apply_all`; later changes, like every content-controller mutation,
+    /// affect resource loads of future navigations rather than resources
+    /// already loaded in the current document.
+    fn apply_content_blocking(&mut self) {
+        let Some(config) = self.config.clone() else {
+            return;
+        };
+        let Some(list) = content_blocking::list() else {
+            self.content_rule_list_attached = false;
+            return;
+        };
+        // SAFETY: WebKit's documented WKUserContentController rule-list API.
+        unsafe {
+            let content: Retained<AnyObject> = msg_send![&config, userContentController];
+            if self.props.content_blocking && !self.content_rule_list_attached {
+                let _: () = msg_send![&content, addContentRuleList: &*list];
+                self.content_rule_list_attached = true;
+            } else if !self.props.content_blocking && self.content_rule_list_attached {
+                let _: () = msg_send![&content, removeContentRuleList: &*list];
+                self.content_rule_list_attached = false;
+            }
+        }
     }
 
     fn install_user_scripts(&mut self) {
@@ -1413,6 +1448,15 @@ impl WebState {
                 }
             } else {
                 log::warn!("kumiko/webview: ignored invalid closePopup command");
+            }
+            return;
+        }
+        if name == "setContentBlocking" {
+            if let Some(enabled) = args.get("enabled").and_then(|enabled| enabled.as_bool()) {
+                self.props.content_blocking = enabled;
+                self.apply_content_blocking();
+            } else {
+                log::warn!("kumiko/webview: ignored invalid setContentBlocking command");
             }
             return;
         }
@@ -1555,6 +1599,7 @@ fn make_web(
             } else {
                 prewarm::take_spare()
             };
+            let prewarm_adopted = spare.is_some();
             let (config, web) = if let Some(spare) = spare {
                 spare
             } else {
@@ -1586,6 +1631,7 @@ fn make_web(
                 ];
                 (config, web)
             };
+            handler.ivars().prewarm_adopted.set(prewarm_adopted);
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
             let _: () = msg_send![
                 &content,
@@ -1851,6 +1897,7 @@ impl KumikoWebView {
             init_started: false,
             unavailable: false,
             pending_commands: Vec::new(),
+            content_rule_list_attached: false,
         }));
         schedule_initialize(&state, mtm);
         Self { container, state }
@@ -1890,8 +1937,28 @@ fn schedule_initialize(state: &Rc<RefCell<WebState>>, mtm: MainThreadMarker) {
         let mtm = MainThreadMarker::new().expect("main queue");
         let weak = pending.into_inner(mtm);
         let Some(state) = weak.upgrade() else { return };
-        if let Ok(mut state) = state.try_borrow_mut() {
-            state.initialize();
+        if let Ok(mut borrowed) = state.try_borrow_mut() {
+            if content_blocking::resolved() {
+                borrowed.initialize();
+            } else {
+                // The first navigation must not race rule-list preparation.
+                // Preparation is local and tiny, but asynchronous because the
+                // documented store API is completion-block based; creation
+                // resumes whether compilation succeeds or degrades to None.
+                let waiting = weak.clone();
+                drop(borrowed);
+                content_blocking::with_ready(move || {
+                    let Some(state) = waiting.upgrade() else {
+                        return;
+                    };
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        // Preparation finishes on the main runloop. Requeue rather
+                        // than borrowing inline: a nested completion delivered while
+                        // this state is borrowed must not drop initialization.
+                        schedule_initialize(&state, mtm);
+                    }
+                });
+            }
         }
     });
 }
@@ -1963,6 +2030,10 @@ impl NativeComponent for KumikoWebView {
                 } else {
                     state.props.incognito = incognito;
                 }
+            }
+            "contentBlocking" => {
+                state.props.content_blocking = prop_bool(value, true);
+                state.apply_content_blocking();
             }
             "html" => {
                 state.props.html = prop_string(value);

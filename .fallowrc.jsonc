@@ -21,6 +21,7 @@
     "webnav.test.ts",
     "geolocation.test.ts",
     "searchengine.test.ts",
+    "contentblocking.test.ts",
     "zoom-media.test.ts",
     "space-favorites.test.tsx",
     "kumiko-webview.harness.tsx",

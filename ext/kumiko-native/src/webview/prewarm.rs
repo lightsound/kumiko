@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_foundation::{NSRect, NSString};
 
-use super::{class, set_draws_background_transparent, webkit};
+use super::{class, content_blocking, set_draws_background_transparent, webkit};
 
 thread_local! {
     /// The process pool warm-up reached. Holding it keeps WebKit's shared
@@ -33,6 +33,9 @@ pub(crate) fn prewarm_later() {
         DispatchQueue::main().exec_async(prewarm_later);
         return;
     }
+    // WebKit's store implementation asserts main-runloop use and answers
+    // completion blocks there; prepare only after the main-thread hop above.
+    content_blocking::prepare();
     if WEB_SPARE_SCHEDULED.replace(true) {
         return;
     }

@@ -13,6 +13,7 @@ import { clearTabMedia, mediaPlayingTabs } from "./media";
 import { autoSleepDueIds } from "./autosleep";
 import { history, recordVisit, updateVisitTitle } from "./history";
 import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searchengine";
+import { contentBlockingEnabled } from "./contentblocking";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -37,6 +38,16 @@ function setSearchEngine(next: SearchEngineId) {
 export function cycleSearchEngine(): SearchEngineId {
   const next = nextSearchEngine();
   setSearchEngine(next);
+  return next;
+}
+
+// the palette row is a boolean rather than a cycle; live webviews receive the
+// prop, and the caller reloads the focused tab because WebKit rule-list changes
+// affect future resource loads/navigations rather than already-loaded resources
+export function toggleContentBlocking(): boolean {
+  const next = !contentBlockingEnabled();
+  contentBlockingEnabled.set(next);
+  scheduleSave();
   return next;
 }
 

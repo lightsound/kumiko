@@ -10,6 +10,7 @@ import {
 import { walkNodes } from "./tree";
 import { loadHistory } from "./history";
 import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
+import { contentBlockingEnabled, contentBlockingEnabledFrom } from "./contentblocking";
 
 const SAVE_KEY = "kumiko-state-v4";
 const CLOSED_KEY = "kumiko-closed-v1";
@@ -21,6 +22,7 @@ export interface Persisted {
   activeSpaceId: string;
   layout: DockAreaLayout | null;
   searchEngine?: SearchEngineId;
+  contentBlocking?: boolean;
 }
 
 function privateTabIdsOf(allTabs: Record<string, TabEntity>): Set<string> {
@@ -87,6 +89,7 @@ export function sessionSnapshot(
   currentActiveSpaceId: string,
   currentLayout: DockAreaLayout | null,
   engine: SearchEngineId,
+  blockingEnabled = true,
 ): Persisted {
   const privateIds = privateTabIdsOf(allTabs);
   const persistentTabs: Record<string, TabEntity> = {};
@@ -97,6 +100,7 @@ export function sessionSnapshot(
     activeSpaceId: currentActiveSpaceId,
     layout: scrubLayoutPrivateTabs(currentLayout, privateIds),
     searchEngine: engine,
+    contentBlocking: blockingEnabled,
   };
 }
 
@@ -105,7 +109,7 @@ export function scheduleSave() {
   if (!booted()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const data = sessionSnapshot(tabs(), spaces(), activeSpaceId(), layout(), searchEngine());
+    const data = sessionSnapshot(tabs(), spaces(), activeSpaceId(), layout(), searchEngine(), contentBlockingEnabled());
     Storage.setItem(SAVE_KEY, JSON.stringify(data));
     Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
   }, 400);
@@ -142,11 +146,12 @@ export async function bootstrap() {
   closedStack.set(await loadClosedStack());
   await loadHistory();
   searchEngine.set(searchEngineIdFrom(saved));
+  contentBlockingEnabled.set(contentBlockingEnabledFrom(saved));
   if (saved && saved.spaces?.length) {
     // defensive restore-side filtering too: a hand-edited or development-build
     // blob marked incognito is never resurrected, even though current saves
     // already omit those tabs.
-    const clean = sessionSnapshot(saved.tabs ?? {}, saved.spaces, saved.activeSpaceId, saved.layout, searchEngineIdFrom(saved));
+    const clean = sessionSnapshot(saved.tabs ?? {}, saved.spaces, saved.activeSpaceId, saved.layout, searchEngineIdFrom(saved), contentBlockingEnabledFrom(saved));
     const loaded = clean.tabs;
     {
       const entries = Object.values(loaded).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.lastActiveAt - b.lastActiveAt);

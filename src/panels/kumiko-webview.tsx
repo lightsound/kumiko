@@ -26,6 +26,7 @@ type KumikoWebViewNativeProps = {
   pageZoom?: number;
   downloadDirectory?: string;
   incognito?: boolean;
+  contentBlocking?: boolean;
 };
 
 export type KumikoWebViewOpenInNewTab = {
@@ -64,9 +65,9 @@ export type KumikoWebViewPdfSaveFailed = {
   message: string;
 };
 export type KumikoWebViewProgress = { progress: number };
-// The native side adds the documented WKWebsiteDataStore.isPersistent value
-// as a diagnostic; false is the incognito proof used by the real-machine harness.
-export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean };
+// The native side adds data-store persistence and prewarm adoption diagnostics;
+// the real-machine harness uses them as incognito and first-webview proofs.
+export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean; prewarmAdopted?: boolean };
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
   // Session-only, per-native-component TLS exception; never persisted.
@@ -78,6 +79,8 @@ export type KumikoWebViewRef = WebViewRef & {
   startDownload: (url: string) => void;
   // Saves the currently displayed page as a PDF in the downloads directory.
   savePdf: () => void;
+  // Applies the global protection decision in command order before an immediate reload.
+  setContentBlocking: (enabled: boolean) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -123,6 +126,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "pageZoom",
       "downloadDirectory",
       "incognito",
+      "contentBlocking",
     ],
     events: [
       "load",
@@ -160,6 +164,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
   > & {
     ref?: KumikoWebViewRef | ((node: KumikoWebViewRef | null) => void);
     incognito?: boolean;
+    contentBlocking?: boolean;
     onNavigationStateChange?: (e: KumikoWebViewNavigation) => void;
     onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
@@ -243,6 +248,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     closePopup: (id) => command("closePopup", { id }),
     startDownload: (url) => command("startDownload", { url }),
     savePdf: () => command("savePdf"),
+    setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

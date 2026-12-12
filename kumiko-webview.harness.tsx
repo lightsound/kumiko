@@ -23,18 +23,28 @@ const TLS_URL = "https://127.0.0.1:18443/";
 const FILE_URL = "file:///tmp/kumiko-webview-file-test.html";
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
+const contentProbeUrl = (mode: string, host = "127.0.0.1") => `http://${host}:18080/probe?mode=${mode}`;
 
 const status = signal("boot");
 const details = signal("");
 const html = signal(inputHtml());
 const errorHtmlOverride = signal<string | undefined>(undefined);
 const zoom = signal(1);
+const webviewsVisible = signal(false);
+const blockingProbeVisible = signal(true);
 const privateProbeVisible = signal(true);
 const pdfProbePath = signal("");
 const pdfVerification = signal("");
 const pdfStage = signal("");
 
+// Let the asynchronous prewarm chain finish before mounting the first real
+// component. No tab exists before this point, so the first probe is still the
+// first tab while deterministically exercising spare adoption.
+setTimeout(() => webviewsVisible.set(true), 250);
+
 let web: KumikoWebViewRef | null = null;
+let firstBlockingWeb: KumikoWebViewRef | null = null;
+let privateWeb: KumikoWebViewRef | null = null;
 let started = false;
 let loads = 0;
 const notes: string[] = [];
@@ -50,6 +60,7 @@ const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
 const navStates: KumikoWebViewNavigation[] = [];
 const privateNavStates: KumikoWebViewNavigation[] = [];
+const firstBlockingNavStates: KumikoWebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 const progressEvents: KumikoWebViewProgress[] = [];
 const insecureCommands: Array<{ host: string; port?: number }> = [];
@@ -187,12 +198,6 @@ function downloadHtml(): string {
 
 function dialogHtml(): string {
   return `<!doctype html><html><body>dialogs</body></html>`;
-}
-
-function privateHtml(): string {
-  return `<!doctype html><html><body>private store probe<script>
-    try { window.localStorage.setItem('kumiko-private-probe', 'yes'); } catch (e) {}
-  </script></body></html>`;
 }
 
 function spaHtml(): string {
@@ -373,17 +378,21 @@ async function until(condition: () => boolean, label: string, timeout = 6000): P
   }
 }
 
-async function evaluate<T>(script: string, timeout?: number): Promise<T> {
-  assert(web, "web view ref missing");
-  const reply = await web.evaluate(script, timeout === undefined ? undefined : { timeout });
+async function evaluateIn<T>(view: KumikoWebViewRef, script: string, timeout?: number): Promise<T> {
+  const reply = await view.evaluate(script, timeout === undefined ? undefined : { timeout });
   return reply.value as T;
 }
 
-async function evaluateUntil<T>(script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
+async function evaluate<T>(script: string, timeout?: number): Promise<T> {
+  assert(web, "web view ref missing");
+  return evaluateIn(web, script, timeout);
+}
+
+async function evaluateUntilIn<T>(view: KumikoWebViewRef, script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
   const start = Date.now();
   for (;;) {
     try {
-      const value = await evaluate<T>(script, 1000);
+      const value = await evaluateIn<T>(view, script, 1000);
       if (predicate(value)) return value;
     } catch {
       // navigations abort in-flight evaluations; the next document can answer
@@ -391,6 +400,11 @@ async function evaluateUntil<T>(script: string, predicate: (value: T) => boolean
     if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${label}`);
     await sleep(50);
   }
+}
+
+async function evaluateUntil<T>(script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
+  assert(web, "web view ref missing");
+  return evaluateUntilIn(web, script, predicate, label, timeout);
 }
 
 async function center(id: string): Promise<{ x: number; y: number }> {
@@ -627,6 +641,71 @@ async function shellFileNavigationProbes() {
 
 }
 
+type BlockingProbeResult = {
+  mode: string;
+  done: boolean;
+  controlEvent: string;
+  blockedEvent: string;
+  controlSeen: boolean;
+  blockedSeen: boolean;
+  entries: string[];
+  probeError?: string;
+};
+
+async function blockingProbeResult(view: KumikoWebViewRef, mode: string): Promise<BlockingProbeResult> {
+  return evaluateUntilIn<BlockingProbeResult>(
+    view,
+    "window.blockingProbe",
+    (value) => value?.done === true && value.mode === mode,
+    `content-blocking probe ${mode}`,
+    10000,
+  );
+}
+
+function assertBlockingProbe(result: BlockingProbeResult, blocked: boolean, label: string) {
+  assert(!result.probeError, `${label} probe page error ${result.probeError}`);
+  assert(result.controlEvent === "load", `${label} control image event ${result.controlEvent}; entries ${JSON.stringify(result.entries)}`);
+  assert(result.controlSeen === true, `${label} control image did not reach the local server; entries ${JSON.stringify(result.entries)}`);
+  if (blocked) {
+    assert(result.blockedEvent === "error", `${label} canary image event ${result.blockedEvent}; entries ${JSON.stringify(result.entries)}`);
+    assert(result.blockedSeen === false, `${label} canary reached the local server despite blocking; entries ${JSON.stringify(result.entries)}`);
+  } else {
+    assert(result.blockedEvent === "load", `${label} unblocked canary image event ${result.blockedEvent}; entries ${JSON.stringify(result.entries)}`);
+    assert(result.blockedSeen === true, `${label} unblocked canary did not reach the local server; entries ${JSON.stringify(result.entries)}`);
+  }
+}
+
+async function contentBlockingProbes() {
+  assert(firstBlockingWeb, "first content-blocking probe web view ref missing");
+  assert(privateWeb, "incognito content-blocking probe web view ref missing");
+  const [first, incognito] = await Promise.all([
+    blockingProbeResult(firstBlockingWeb, "first"),
+    blockingProbeResult(privateWeb, "incognito"),
+  ]);
+  assertBlockingProbe(first, true, "first-tab");
+  assert(firstBlockingNavStates.some((state) => state.prewarmAdopted === true), `first content-blocking probe did not adopt the prewarmed webview: ${JSON.stringify(firstBlockingNavStates)}`);
+  note("first tab content-blocking canary never reached local tracker from prewarmed webview");
+  assertBlockingProbe(incognito, true, "incognito");
+  note("incognito content-blocking canary never reached local tracker");
+
+  firstBlockingWeb.setContentBlocking(false);
+  firstBlockingWeb.load({ src: contentProbeUrl("first-off") });
+  const disabled = await blockingProbeResult(firstBlockingWeb, "first-off");
+  assertBlockingProbe(disabled, false, "disabled");
+  note("content-blocking removal allowed canary after ordered reload");
+
+  firstBlockingWeb.setContentBlocking(true);
+  firstBlockingWeb.load({ src: contentProbeUrl("first-on") });
+  const reenabled = await blockingProbeResult(firstBlockingWeb, "first-on");
+  assertBlockingProbe(reenabled, true, "re-enabled");
+  note("content-blocking reattach blocked canary after ordered reload");
+
+  firstBlockingWeb.load({ src: contentProbeUrl("firstparty", "localhost") });
+  const firstParty = await blockingProbeResult(firstBlockingWeb, "firstparty");
+  assertBlockingProbe(firstParty, false, "first-party");
+  note("third-party-only rules left first-party canary loadable");
+}
+
 async function targetBlankAndBridgeProbes() {
   assert(web, "web view ref missing");
   html.set(targetHtml());
@@ -703,6 +782,7 @@ async function run() {
     assert(web, "web view ref missing");
     status.set("running");
     await expectLoad(1);
+    await contentBlockingProbes();
 
     await until(() => privateNavStates.length > 0, "incognito navigation diagnostic");
     assert(privateNavStates.every((state) => state.dataStorePersistent === false), `incognito data store diagnostics ${JSON.stringify(privateNavStates)}`);
@@ -711,6 +791,7 @@ async function run() {
     // The diagnostic is proven at birth; remove that second web view before the
     // rest of the harness so unrelated permission/process probes have only the
     // control component live.
+    blockingProbeVisible.set(false);
     privateProbeVisible.set(false);
     await sleep(300);
 
@@ -1089,6 +1170,18 @@ function Harness() {
         <Text testID="status">{status()}</Text>
         <Text testID="details" style={{ fontSize: 10 }}>{details()}</Text>
       </View>
+      {webviewsVisible() && blockingProbeVisible() && (
+        <KumikoWebView
+          testID="content-blocking-first-web"
+          src={contentProbeUrl("first")}
+          style={{ width: 1, height: 1 }}
+          ref={(node) => {
+            firstBlockingWeb = node;
+          }}
+          onNavigationStateChange={(event) => firstBlockingNavStates.push({ ...event })}
+        />
+      )}
+      {webviewsVisible() && (
       <KumikoWebView
         testID="phase2-web"
         style={{ flex: 1 }}
@@ -1136,12 +1229,16 @@ function Harness() {
         onPdfSaved={(event) => pdfSavedEvents.push({ ...event })}
         onPdfSaveFailed={(event) => pdfFailedEvents.push({ ...event })}
       />
-      {privateProbeVisible() && (
+      )}
+      {webviewsVisible() && privateProbeVisible() && (
         <KumikoWebView
           testID="private-web"
           incognito
-          html={privateHtml()}
+          src={contentProbeUrl("incognito")}
           style={{ width: 1, height: 1 }}
+          ref={(node) => {
+            privateWeb = node;
+          }}
           onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
         />
       )}

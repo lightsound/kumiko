@@ -20,6 +20,7 @@ import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from ".
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
+import { contentBlockingEnabled } from "../contentblocking";
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
@@ -776,6 +777,7 @@ export function ViewportPanel(props: { tabId: string }) {
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
           incognito={isIncognitoTab(t0)}
+          contentBlocking={contentBlockingEnabled()}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);

@@ -1,13 +1,14 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { signal, View, Text } from "nsh";
 import { Command } from "nsh/base";
-import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId } from "./store";
+import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking } from "./store";
 import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
+import { contentBlockingEnabled } from "./contentblocking";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
-import { IconBtn, savePdfForTab } from "./panels/viewport";
+import { IconBtn, savePdfForTab, webRefs } from "./panels/viewport";
 export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
@@ -61,6 +62,12 @@ function paletteItems() {
     keywords: ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)],
     group: "Actions",
   };
+  const blockingAction = {
+    id: "content-blocking",
+    label: "Content Blocking: " + (contentBlockingEnabled() ? "On" : "Off"),
+    keywords: ["content", "blocking", "ads", "trackers", "privacy", "settings"],
+    group: "Actions",
+  };
   const pdfAction = {
     id: "save-pdf",
     label: "Save Page as PDF",
@@ -86,7 +93,7 @@ function paletteItems() {
       keywords: [e.url],
       group: "History",
     }));
-  const actions = paletteActionOrder(commandPrivate(), action, privateAction, [engineAction, pdfAction]);
+  const actions = paletteActionOrder(commandPrivate(), action, privateAction, [engineAction, blockingAction, pdfAction]);
   return [...actions, ...tabItems, ...histItems];
 }
 
@@ -110,12 +117,23 @@ function saveFocusedPageAsPdf() {
   if (tabId) savePdfForTab(tabId);
 }
 
+function toggleContentBlockingAndReload() {
+  const next = toggleContentBlocking();
+  const tabId = focusedActiveTabId();
+  const web = tabId ? webRefs.get(tabId) : null;
+  if (web) {
+    web.setContentBlocking(next);
+    web.reload();
+  }
+}
+
 function selectPaletteItem(id: string) {
   commandBarOpen.set(false);
   const actions: Record<string, () => void> = {
     open: () => openPaletteQuery(false),
     "open-private": () => openPaletteQuery(true),
     "search-engine": cycleSearchEngine,
+    "content-blocking": toggleContentBlockingAndReload,
     "save-pdf": saveFocusedPageAsPdf,
   };
   const action = actions[id];
