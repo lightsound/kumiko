@@ -4,7 +4,7 @@
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
-  panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
+  isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
 import { scheduleSave, bootstrap } from "./persist";
@@ -75,7 +75,8 @@ export function clearTabLoadError(id: string) {
   tabLoadErrors.set(next);
 }
 
-export function updateTab(id: string, patch: Partial<TabEntity>) {
+// incognito and id are birth identity, not mutable tab state.
+export function updateTab(id: string, patch: Partial<Omit<TabEntity, "id" | "incognito">>) {
   const t = tabs()[id];
   if (!t) return;
   const nextUrl = typeof patch.url === "string" ? patch.url : null;
@@ -153,7 +154,7 @@ function openTabInGroup(tabId: string, groupId: number | null) {
   scheduleSave();
 }
 
-export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string; activate?: boolean } = {}) {
+export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string; activate?: boolean; incognito?: boolean } = {}) {
   const id = newId();
   const spaceId = opts.spaceId ?? activeSpaceId();
   const ent: TabEntity = {
@@ -167,6 +168,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     lastActiveAt: Date.now(),
     order: newOrder(),
     favicon: "",
+    incognito: opts.incognito === true,
   };
   tabs.set({ ...tabs(), [id]: ent });
   recordVisit(id, url, "", spaceId);
@@ -185,7 +187,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
 export function openUrlInNewTab(url: string, sourceTabId: string, opts: { background?: boolean } = {}): string | null {
   const source = tabs()[sourceTabId];
   if (!source) return null;
-  const id = createTab(url, { activate: false, spaceId: source.spaceId });
+  const id = createTab(url, { activate: false, spaceId: source.spaceId, incognito: isIncognitoTab(source) });
   const l = layout();
   const grp = l ? findGroupOfPanel(centerOf(l), panelKey(sourceTabId)) : null;
   const groupId = grp ? (grp.id as number) : targetGroupId();
@@ -211,6 +213,11 @@ function focusMruAfterClose(closedId: string, wasActive: boolean) {
   if (next) activateTab(next);
 }
 
+function rememberClosedTab(t: TabEntity) {
+  if (t.incognito) return;
+  closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
+}
+
 // entity teardown once a closing normal tab's panel is already out of the
 // layout: closeTab removes the panel itself, the dock UI's remove path has
 // DockArea do it — both end here so the closed stack and the runtime
@@ -224,7 +231,7 @@ export function finalizeClosedTab(id: string) {
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
-  closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
+  rememberClosedTab(t);
   scheduleSave();
 }
 
@@ -468,7 +475,7 @@ export function splitViewportWithNewTab(tabId: string, axis: "horizontal" | "ver
   if (!l) return null;
   const grp = findGroupOfPanel(centerOf(l), panelKey(tabId));
   if (!grp) return null;
-  const id = createTab("", { activate: false });
+  const id = createTab("", { activate: false, incognito: isIncognitoTab(tabs()[tabId]) });
   const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
   if (!next) return null;
   layout.set(next);
@@ -548,6 +555,7 @@ export function createTabsBelow(urls: string[], afterId: string | null): string 
       sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
       order: at ? order + step * (i + 1) : order + 1 + i,
       favicon: "",
+      incognito: isIncognitoTab(at),
     };
     tabs.set({ ...tabs(), [id]: ent });
     recordVisit(id, u, "", ent.spaceId);
@@ -572,6 +580,7 @@ export function duplicateTab(id: string): string | null {
     sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
     order: successor ? (t.order + successor.order) / 2 : t.order + 0.001,
     favicon: t.favicon,
+    incognito: isIncognitoTab(t),
   };
   tabs.set({ ...tabs(), [nid]: ent });
   recordVisit(nid, t.url, t.title, t.spaceId);

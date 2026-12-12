@@ -5,7 +5,7 @@ import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
 import fs from "fs/promises";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
@@ -29,6 +29,7 @@ const details = signal("");
 const html = signal(inputHtml());
 const errorHtmlOverride = signal<string | undefined>(undefined);
 const zoom = signal(1);
+const privateProbeVisible = signal(true);
 const pdfProbePath = signal("");
 const pdfVerification = signal("");
 const pdfStage = signal("");
@@ -47,7 +48,8 @@ const pdfFailedEvents: KumikoWebViewPdfSaveFailed[] = [];
 const externalNavigations: KumikoWebViewExternalNavigation[] = [];
 const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
-const navStates: WebViewNavigation[] = [];
+const navStates: KumikoWebViewNavigation[] = [];
+const privateNavStates: KumikoWebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 const progressEvents: KumikoWebViewProgress[] = [];
 const insecureCommands: Array<{ host: string; port?: number }> = [];
@@ -185,6 +187,12 @@ function downloadHtml(): string {
 
 function dialogHtml(): string {
   return `<!doctype html><html><body>dialogs</body></html>`;
+}
+
+function privateHtml(): string {
+  return `<!doctype html><html><body>private store probe<script>
+    try { window.localStorage.setItem('kumiko-private-probe', 'yes'); } catch (e) {}
+  </script></body></html>`;
 }
 
 function spaHtml(): string {
@@ -696,6 +704,16 @@ async function run() {
     status.set("running");
     await expectLoad(1);
 
+    await until(() => privateNavStates.length > 0, "incognito navigation diagnostic");
+    assert(privateNavStates.every((state) => state.dataStorePersistent === false), `incognito data store diagnostics ${JSON.stringify(privateNavStates)}`);
+    assert(navStates.some((state) => state.dataStorePersistent === true), `default data store diagnostics ${JSON.stringify(navStates)}`);
+    note("incognito data store non-persistent");
+    // The diagnostic is proven at birth; remove that second web view before the
+    // rest of the harness so unrelated permission/process probes have only the
+    // control component live.
+    privateProbeVisible.set(false);
+    await sleep(300);
+
     const widthBefore = await evaluate<number>("window.innerWidth");
     zoom.set(1.5);
     await sleep(500);
@@ -1118,6 +1136,15 @@ function Harness() {
         onPdfSaved={(event) => pdfSavedEvents.push({ ...event })}
         onPdfSaveFailed={(event) => pdfFailedEvents.push({ ...event })}
       />
+      {privateProbeVisible() && (
+        <KumikoWebView
+          testID="private-web"
+          incognito
+          html={privateHtml()}
+          style={{ width: 1, height: 1 }}
+          onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
+        />
+      )}
     </View>
   );
 }

@@ -5,21 +5,99 @@ import { Storage } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   TabEntity, Space, ClosedTab, tabs, spaces, activeSpaceId, layout, booted, closedStack,
-  newId, newOrder, seedOrderSeq, ensureNodeIds,
+  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf,
 } from "./state";
+import { walkNodes } from "./tree";
 import { loadHistory } from "./history";
-import { searchEngine, searchEngineIdFrom } from "./searchengine";
+import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
 
 const SAVE_KEY = "kumiko-state-v4";
 const CLOSED_KEY = "kumiko-closed-v1";
 const CLOSED_CAP = 25;
 
-interface Persisted {
+export interface Persisted {
   tabs: Record<string, TabEntity>;
   spaces: Space[];
   activeSpaceId: string;
   layout: DockAreaLayout | null;
-  searchEngine?: string;
+  searchEngine?: SearchEngineId;
+}
+
+function privateTabIdsOf(allTabs: Record<string, TabEntity>): Set<string> {
+  const ids = new Set<string>();
+  for (const [key, t] of Object.entries(allTabs)) {
+    if (t.incognito) {
+      ids.add(t.id);
+      ids.add(key);
+    }
+  }
+  return ids;
+}
+
+function panelKeyIsPrivate(key: string, privateIds: ReadonlySet<string>): boolean {
+  const id = tabIdOf(key);
+  return !!id && privateIds.has(id);
+}
+
+function tabPanelsOf(node: any): string[] | null {
+  if (node.type !== "tabs") return null;
+  if (!Array.isArray(node.panels)) return null;
+  return node.panels;
+}
+
+function scrubTabPanels(node: any, privateIds: ReadonlySet<string>) {
+  const panels = tabPanelsOf(node);
+  if (!panels) return;
+  node.panels = panels.filter((key) => !panelKeyIsPrivate(key, privateIds));
+  node.activeIndex = Math.max(0, Math.min(node.panels.length - 1, node.activeIndex ?? 0));
+}
+
+function edgeLayout(current: DockAreaLayout, edge: "left" | "right" | "bottom") {
+  return (current as any)[edge]?.layout;
+}
+
+// a persisted layout must not even carry a private tab's id. only those exact
+// panel keys are stripped; unknown stale keys and tool panels keep the existing
+// restore behavior. the copy leaves the live layout object untouched.
+function scrubLayoutPrivateTabs(current: DockAreaLayout | null, privateIds: ReadonlySet<string>): DockAreaLayout | null {
+  if (!current) return current;
+  if (!privateIds.size) return current;
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(current));
+  const scrub = (node: any) => scrubTabPanels(node, privateIds);
+  walkNodes((copy as any).center, scrub);
+  (["left", "right", "bottom"] as const).forEach((edge) => walkNodes(edgeLayout(copy, edge), scrub));
+  return copy;
+}
+
+function scrubArrangementPrivateTabs(arrangement: string[][] | null, privateIds: ReadonlySet<string>): string[][] | null {
+  if (!arrangement) return null;
+  if (!privateIds.size) return arrangement;
+  // an empty template is equivalent to none when the center is rebuilt.
+  return arrangement
+    .map((keys) => keys.filter((key) => !panelKeyIsPrivate(key, privateIds)))
+    .filter((keys) => keys.length > 0);
+}
+
+// the serializable session, with private tabs absent in every representation:
+// entity map, dock panels and per-space arrangement templates. restoring such a
+// tab would both leak its identity and violate its non-persistent-store semantics.
+export function sessionSnapshot(
+  allTabs: Record<string, TabEntity>,
+  allSpaces: Space[],
+  currentActiveSpaceId: string,
+  currentLayout: DockAreaLayout | null,
+  engine: SearchEngineId,
+): Persisted {
+  const privateIds = privateTabIdsOf(allTabs);
+  const persistentTabs: Record<string, TabEntity> = {};
+  for (const [id, t] of Object.entries(allTabs)) if (!t.incognito) persistentTabs[id] = t;
+  return {
+    tabs: persistentTabs,
+    spaces: allSpaces.map((space) => ({ ...space, arrangement: scrubArrangementPrivateTabs(space.arrangement, privateIds) })),
+    activeSpaceId: currentActiveSpaceId,
+    layout: scrubLayoutPrivateTabs(currentLayout, privateIds),
+    searchEngine: engine,
+  };
 }
 
 let saveTimer: any = null;
@@ -27,13 +105,7 @@ export function scheduleSave() {
   if (!booted()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const data: Persisted = {
-      tabs: tabs(),
-      spaces: spaces(),
-      activeSpaceId: activeSpaceId(),
-      layout: layout(),
-      searchEngine: searchEngine(),
-    };
+    const data = sessionSnapshot(tabs(), spaces(), activeSpaceId(), layout(), searchEngine());
     Storage.setItem(SAVE_KEY, JSON.stringify(data));
     Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
   }, 400);
@@ -71,7 +143,11 @@ export async function bootstrap() {
   await loadHistory();
   searchEngine.set(searchEngineIdFrom(saved));
   if (saved && saved.spaces?.length) {
-    const loaded = saved.tabs ?? {};
+    // defensive restore-side filtering too: a hand-edited or development-build
+    // blob marked incognito is never resurrected, even though current saves
+    // already omit those tabs.
+    const clean = sessionSnapshot(saved.tabs ?? {}, saved.spaces, saved.activeSpaceId, saved.layout, searchEngineIdFrom(saved));
+    const loaded = clean.tabs;
     {
       const entries = Object.values(loaded).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.lastActiveAt - b.lastActiveAt);
       let needs = false;
@@ -83,10 +159,10 @@ export async function bootstrap() {
     }
     tabs.set(loaded);
     seedOrderSeq();
-    spaces.set(saved.spaces);
-    activeSpaceId.set(saved.activeSpaceId || saved.spaces[0].id);
-    if (saved.layout) ensureNodeIds(saved.layout);
-    layout.set(saved.layout ?? null);
+    spaces.set(clean.spaces);
+    activeSpaceId.set(clean.activeSpaceId || clean.spaces[0].id);
+    if (clean.layout) ensureNodeIds(clean.layout);
+    layout.set(clean.layout ?? null);
   } else {
     const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
     spaces.set([sp]);

@@ -7,6 +7,10 @@ import type { DockAreaLayout } from "nsh/base";
 
 export type TabKind = "normal" | "pinned" | "favorite";
 
+export function isIncognitoTab(tab: Pick<TabEntity, "incognito"> | null | undefined): boolean {
+  return tab?.incognito === true;
+}
+
 export interface TabEntity {
   id: string;
   url: string; // "" = fresh, never navigated
@@ -22,6 +26,8 @@ export interface TabEntity {
   favicon: string;
   // page-local css zoom, absent on pre-zoom saves; 1 is the default
   zoom?: number;
+  // private browsing is birth-only and never changes for a tab; absent on pre-incognito saves
+  incognito?: boolean;
 }
 
 export interface Space {

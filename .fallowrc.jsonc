@@ -17,6 +17,7 @@
     "recovery.test.ts",
     "errorpage.test.ts",
     "history.test.tsx",
+    "incognito.test.ts",
     "webnav.test.ts",
     "geolocation.test.ts",
     "searchengine.test.ts",

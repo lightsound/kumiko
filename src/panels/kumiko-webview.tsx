@@ -25,6 +25,7 @@ type KumikoWebViewNativeProps = {
   allowsBackForwardNavigationGestures?: boolean;
   pageZoom?: number;
   downloadDirectory?: string;
+  incognito?: boolean;
 };
 
 export type KumikoWebViewOpenInNewTab = {
@@ -63,6 +64,9 @@ export type KumikoWebViewPdfSaveFailed = {
   message: string;
 };
 export type KumikoWebViewProgress = { progress: number };
+// The native side adds the documented WKWebsiteDataStore.isPersistent value
+// as a diagnostic; false is the incognito proof used by the real-machine harness.
+export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean };
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
   // Session-only, per-native-component TLS exception; never persisted.
@@ -92,7 +96,7 @@ type KumikoWebViewNativeEvents = {
   loadStart: WebViewNavigation;
   error: KumikoWebViewError;
   message: { data: string };
-  navigationStateChange: WebViewNavigation;
+  navigationStateChange: KumikoWebViewNavigation;
   progress: KumikoWebViewProgress;
   evaluate: { id: number; data: string };
   download: KumikoWebViewDownload;
@@ -118,6 +122,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "allowsBackForwardNavigationGestures",
       "pageZoom",
       "downloadDirectory",
+      "incognito",
     ],
     events: [
       "load",
@@ -151,10 +156,11 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     | "onLoadStart"
     | "onLoad"
     | "onMessage"
-    | "onNavigationStateChange"
     | "onDownload"
   > & {
     ref?: KumikoWebViewRef | ((node: KumikoWebViewRef | null) => void);
+    incognito?: boolean;
+    onNavigationStateChange?: (e: KumikoWebViewNavigation) => void;
     onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
     pageZoom?: number;

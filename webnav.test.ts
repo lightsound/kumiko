@@ -298,6 +298,40 @@ test("webMenuItems adds download actions only for web file URLs", () => {
   expect(blocked).toEqual([]);
 });
 
+test("webMenuItems orders page navigation before Save Page as PDF", () => {
+  const calls: string[] = [];
+  const actions = {
+    back: () => calls.push("back"),
+    forward: () => calls.push("forward"),
+    reload: () => calls.push("reload"),
+    savePdf: () => calls.push("pdf"),
+  };
+  const plain = webMenuItems("s1", null, "", null, actions);
+  expect(plain.map((i: any) => i.label ?? "separator")).toEqual([
+    "Back",
+    "Forward",
+    "Reload",
+    "separator",
+    "Save Page as PDF",
+  ]);
+  for (const item of plain) if (!("type" in item)) (item as any).onSelect();
+  expect(calls).toEqual(["back", "forward", "reload", "pdf"]);
+
+  const link = webMenuItems("s1", "https://a.example/x", "", null, actions);
+  expect(link.map((i: any) => i.label ?? "separator")).toEqual([
+    "Open Link in New Tab",
+    "Open Link in Background Tab",
+    "Copy Link",
+    "Copy Link as Markdown",
+    "separator",
+    "Back",
+    "Forward",
+    "Reload",
+    "separator",
+    "Save Page as PDF",
+  ]);
+});
+
 test("webMenuItems puts Save Page as PDF in the general section", () => {
   let saves = 0;
   const actions = { savePdf: () => { saves += 1; } };

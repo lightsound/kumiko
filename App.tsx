@@ -195,6 +195,7 @@ function App() {
         label: "File",
         submenu: [
           { label: "New Tab", shortcut: "mod+t", onSelect: () => openCommandBar() },
+          { label: "New Private Tab", shortcut: "mod+shift+n", onSelect: () => openCommandBar({ incognito: true }) },
           { type: "separator" },
           {
             label: "Reopen Closed Tab",

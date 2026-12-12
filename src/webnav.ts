@@ -331,6 +331,9 @@ export function markdownLink(text: string, url: string): string {
 export type WebMenuActions = {
   downloadFile?: (url: string) => void;
   savePdf?: () => void;
+  back?: () => void;
+  forward?: () => void;
+  reload?: () => void;
 };
 
 function linkMenuItems(sourceTabId: string, url: string, text: string, actions: WebMenuActions): MenuItem[] {
@@ -362,9 +365,27 @@ function imageMenuItems(sourceTabId: string, image: string, actions: WebMenuActi
   return items;
 }
 
+const PAGE_NAV_ITEMS: Array<["back" | "forward" | "reload", string]> = [
+  ["back", "Back"],
+  ["forward", "Forward"],
+  ["reload", "Reload"],
+];
+
+function navigationMenuItems(actions: WebMenuActions): MenuItem[] {
+  return PAGE_NAV_ITEMS.flatMap(([key, label]) => {
+    const onSelect = actions[key];
+    if (!onSelect) return [];
+    return [{ label, onSelect }];
+  });
+}
+
 function pageMenuItems(actions: WebMenuActions): MenuItem[] {
+  const items = navigationMenuItems(actions);
   const savePdf = actions.savePdf;
-  return savePdf ? [{ label: "Save Page as PDF", onSelect: savePdf }] : [];
+  if (!savePdf) return items;
+  if (items.length) items.push({ type: "separator" });
+  items.push({ label: "Save Page as PDF", onSelect: savePdf });
+  return items;
 }
 
 function appendMenuSection(items: MenuItem[], section: MenuItem[]) {
@@ -402,6 +423,10 @@ export type WebNavHooks = {
   downloadFile?: (url: string) => void;
   // saves the owning viewport's current page as a PDF
   savePdf?: () => void;
+  // navigation commands of the owning viewport's live webview
+  back?: () => void;
+  forward?: () => void;
+  reload?: () => void;
   // session-only status text of the owning viewport; null clears it
   hover?: (url: string | null) => void;
   // test/harness seam for the shared external-open funnel; production
@@ -442,6 +467,16 @@ function routeOpenMessage(sourceTabId: string, m: any, hooks: WebNavHooks): bool
   return true;
 }
 
+function contextMenuActions(hooks: WebNavHooks): WebMenuActions {
+  return {
+    downloadFile: hooks.downloadFile,
+    savePdf: hooks.savePdf,
+    back: hooks.back,
+    forward: hooks.forward,
+    reload: hooks.reload,
+  };
+}
+
 function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
   if (m?.type !== "kumiko:context-menu") return false;
   const items = webMenuItems(
@@ -449,7 +484,7 @@ function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks
     typeof m?.link?.url === "string" ? m.link.url : null,
     typeof m?.link?.text === "string" ? m.link.text : "",
     typeof m?.image?.url === "string" ? m.image.url : null,
-    { downloadFile: hooks.downloadFile, savePdf: hooks.savePdf },
+    contextMenuActions(hooks),
   );
   // no position: the menu opens at the pointer, where the right click was
   if (items.length) void Menu.popup(items);

@@ -9,6 +9,7 @@ import {
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
 } from "../store";
+import { isIncognitoTab } from "../state";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
 import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
@@ -493,6 +494,9 @@ function makePageNavHooks(
     proceedInsecure: (nonce) => proceedInsecure(web(), nonce),
     downloadFile: (url) => web()?.startDownload(url),
     savePdf: () => savePdfForTab(tabId),
+    back: () => web()?.goBack(),
+    forward: () => web()?.goForward(),
+    reload: () => web()?.reload(),
     hover,
   };
 }
@@ -771,6 +775,7 @@ export function ViewportPanel(props: { tabId: string }) {
           injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
+          incognito={isIncognitoTab(t0)}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);

@@ -2,7 +2,7 @@
 // storage key so the v4 session blob stays untouched. entries are newest
 // first, capped, and never leave the device.
 import { Storage, signal } from "nsh";
-import { booted, newId } from "./state";
+import { booted, isIncognitoTab, newId, tabs } from "./state";
 
 export interface HistoryEntry {
   id: string;
@@ -33,11 +33,19 @@ function recordable(url: string): boolean {
   return !!url && !url.startsWith("about:");
 }
 
+function recordableForTab(tabId: string, url: string): boolean {
+  return recordable(url) && !isIncognitoTab(tabs()[tabId]);
+}
+
+function titleRecordableForTab(tabId: string, title: string): boolean {
+  return !!title && !isIncognitoTab(tabs()[tabId]);
+}
+
 // a committed navigation (or a tab created straight onto a url). the same tab
 // reporting its current url again — title settle, reload, a redirect back —
 // refreshes the entry's title instead of stacking duplicates
 export function recordVisit(tabId: string, url: string, title: string, spaceId: string, visitedAt: number = Date.now()) {
-  if (!recordable(url)) return;
+  if (!recordableForTab(tabId, url)) return;
   const cur = history();
   const last = cur.find((e) => e.tabId === tabId);
   if (last && last.url === url) {
@@ -53,7 +61,7 @@ export function recordVisit(tabId: string, url: string, title: string, spaceId: 
 
 // a late title report for the tab's current page fills in the matching entry
 export function updateVisitTitle(tabId: string, url: string, title: string) {
-  if (!title) return;
+  if (!titleRecordableForTab(tabId, title)) return;
   const cur = history();
   const e = cur.find((x) => x.tabId === tabId);
   if (!e || e.url !== url || e.title === title) return;

@@ -198,7 +198,22 @@ fn web_loading(web: &AnyObject) -> bool {
     loading.as_bool()
 }
 
-/// `{ url, title, loading, canGoBack, canGoForward }` of a WKWebView.
+/// Whether the webview's website data store writes data to disk. A missing
+/// store is reported as persistent: diagnostics must fail closed, never give
+/// a false incognito positive.
+fn data_store_persistent(web: &AnyObject) -> bool {
+    // SAFETY: WKWebView.configuration, WKWebViewConfiguration.websiteDataStore
+    // and WKWebsiteDataStore.isPersistent are documented public API.
+    unsafe {
+        let config: Retained<AnyObject> = msg_send![web, configuration];
+        let store: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
+        let Some(store) = store else { return true };
+        let persistent: Bool = msg_send![&store, isPersistent];
+        persistent.as_bool()
+    }
+}
+
+/// `{ url, title, loading, canGoBack, canGoForward, dataStorePersistent }` of a WKWebView.
 fn navigation_state(web: &AnyObject, loading: bool) -> JsonValue {
     // SAFETY: WKWebView getters.
     let (title, back, forward) = unsafe {
@@ -213,6 +228,7 @@ fn navigation_state(web: &AnyObject, loading: bool) -> JsonValue {
         "loading": loading,
         "canGoBack": back,
         "canGoForward": forward,
+        "dataStorePersistent": data_store_persistent(web),
     })
 }
 
@@ -1169,6 +1185,7 @@ struct Props {
     html: Option<String>,
     base_url: Option<String>,
     download_directory: Option<String>,
+    incognito: bool,
 }
 
 impl Default for Props {
@@ -1184,6 +1201,7 @@ impl Default for Props {
             html: None,
             base_url: None,
             download_directory: None,
+            incognito: false,
         }
     }
 }
@@ -1217,7 +1235,8 @@ impl WebState {
             self.initialization_failed("WebKit could not be loaded");
             return;
         }
-        let Some((config, web)) = make_web(&self.handler, &self.observer) else {
+        let Some((config, web)) = make_web(&self.handler, &self.observer, self.props.incognito)
+        else {
             self.initialization_failed("WKWebView could not be created");
             return;
         };
@@ -1523,19 +1542,41 @@ impl Drop for WebState {
 fn make_web(
     handler: &KumikoWebHandler,
     observer: &KumikoWebObserver,
+    incognito: bool,
 ) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
     // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
     unsafe {
         (|| {
-            let (config, web) = if let Some(spare) = prewarm::take_spare() {
+            // The process-wide spare is tied to the default persistent data
+            // store. Incognito components fail closed into a fresh configuration
+            // instead of reusing it; the data store is fixed at WKWebView creation.
+            let spare = if incognito {
+                None
+            } else {
+                prewarm::take_spare()
+            };
+            let (config, web) = if let Some(spare) = spare {
                 spare
             } else {
                 let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
                 prewarm::share_process_pool(&config);
                 let preferences: Retained<AnyObject> = msg_send![&config, preferences];
                 let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
-                // Made on first use; the WKWebView would otherwise.
-                let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
+                if incognito {
+                    // WKWebsiteDataStore.h documents +nonPersistentDataStore:
+                    // "no data will be written to the file system" and it is
+                    // the documented store for implementing private browsing.
+                    // If it is unavailable, creation must fail rather than
+                    // silently become persistent.
+                    let store: Option<Retained<AnyObject>> =
+                        msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
+                    let store = store?;
+                    let _: () = msg_send![&config, setWebsiteDataStore: &*store];
+                } else {
+                    // Made on first use; the WKWebView would otherwise. This is
+                    // the default persistent store, left implicit as before.
+                    let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
+                }
                 let _: Option<Retained<AnyObject>> = msg_send![&config, processPool];
                 let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
                 let web: Retained<AnyObject> = msg_send![
@@ -1910,6 +1951,18 @@ impl NativeComponent for KumikoWebView {
             "pageZoom" => {
                 state.props.page_zoom = prop_f64(value, 1.0).clamp(0.5, 2.0);
                 state.apply_page_zoom();
+            }
+            "incognito" => {
+                let incognito = prop_bool(value, false);
+                if state.init_started {
+                    if incognito != state.props.incognito {
+                        log::warn!(
+                            "kumiko/webview: ignored incognito change after webview creation"
+                        );
+                    }
+                } else {
+                    state.props.incognito = incognito;
+                }
             }
             "html" => {
                 state.props.html = prop_string(value);

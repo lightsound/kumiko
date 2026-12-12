@@ -18,9 +18,11 @@ export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandler
 // convention, else a letter tile once even that fails to load
 const commandBarOpen = signal(false);
 const commandQuery = signal("");
+const commandPrivate = signal(false);
 
-export function openCommandBar() {
+export function openCommandBar(opts: { incognito?: boolean } = {}) {
   commandQuery.set("");
+  commandPrivate.set(opts.incognito === true);
   commandBarOpen.set(true);
 }
 
@@ -28,12 +30,29 @@ export function openCommandBar() {
 // action row embeds the query verbatim, so the native filter never hides it
 const PALETTE_HISTORY_LIMIT = 50;
 
+type PaletteAction = {
+  id: string;
+  label: string;
+  keywords: string[];
+  group: string;
+};
+
+function paletteActionOrder(privateFirst: boolean, normal: PaletteAction, privateAction: PaletteAction, rest: PaletteAction[]): PaletteAction[] {
+  return privateFirst ? [privateAction, normal, ...rest] : [normal, privateAction, ...rest];
+}
+
 function paletteItems() {
   const q = commandQuery();
   const action = {
     id: "open",
     label: q.trim() ? 'Open "' + q.trim() + '"' : "New Tab",
     keywords: [] as string[],
+    group: "Actions",
+  };
+  const privateAction = {
+    id: "open-private",
+    label: q.trim() ? 'Open "' + q.trim() + '" in Private Tab' : "New Private Tab",
+    keywords: ["private", "incognito", "tab"],
     group: "Actions",
   };
   const engineAction = {
@@ -67,7 +86,8 @@ function paletteItems() {
       keywords: [e.url],
       group: "History",
     }));
-  return [action, engineAction, pdfAction, ...tabItems, ...histItems];
+  const actions = paletteActionOrder(commandPrivate(), action, privateAction, [engineAction, pdfAction]);
+  return [...actions, ...tabItems, ...histItems];
 }
 
 // a history pick prefers a live tab on the same url, else opens a new one in
@@ -80,9 +100,9 @@ function openHistoryEntry(entryId: string) {
   else createTab(e.url);
 }
 
-function openPaletteQuery() {
+function openPaletteQuery(incognito: boolean) {
   const q = commandQuery().trim();
-  createTab(q ? normalizeUrl(q) : "");
+  createTab(q ? normalizeUrl(q) : "", { incognito });
 }
 
 function saveFocusedPageAsPdf() {
@@ -93,7 +113,8 @@ function saveFocusedPageAsPdf() {
 function selectPaletteItem(id: string) {
   commandBarOpen.set(false);
   const actions: Record<string, () => void> = {
-    open: openPaletteQuery,
+    open: () => openPaletteQuery(false),
+    "open-private": () => openPaletteQuery(true),
     "search-engine": cycleSearchEngine,
     "save-pdf": saveFocusedPageAsPdf,
   };

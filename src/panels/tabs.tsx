@@ -140,6 +140,10 @@ function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean): M
   }];
 }
 
+function incognitoPrefix(tt: { incognito?: boolean }): string {
+  return tt.incognito ? "🕵️ " : "";
+}
+
 function TabRow(props: { tabId: string }) {
   const t = () => tabs()[props.tabId];
   const tt = t();
@@ -225,6 +229,7 @@ function TabRow(props: { tabId: string }) {
         }
       }}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+          {incognitoPrefix(tt)}
           {tt.sleeping ? "💤 " : ""}
           {mediaPlayingTabs().has(props.tabId) ? "▶ " : ""}
           {mutedTabs().has(props.tabId) ? "🔇 " : ""}

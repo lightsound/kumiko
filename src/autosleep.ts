@@ -5,6 +5,7 @@ export interface AutoSleepRow {
   kind: string;
   sleeping: boolean;
   lastActiveAt: number;
+  incognito?: boolean;
 }
 
 export function autoSleepExempt(
@@ -14,6 +15,10 @@ export function autoSleepExempt(
   mediaPlayingIds: ReadonlySet<string>,
 ): boolean {
   return activeIds.has(id) || downloadingIds.has(id) || mediaPlayingIds.has(id);
+}
+
+function sleepableRow(t: AutoSleepRow): boolean {
+  return !t.sleeping && t.kind === "normal" && !t.incognito;
 }
 
 export function autoSleepDueIds(
@@ -26,7 +31,7 @@ export function autoSleepDueIds(
 ): string[] {
   const due: string[] = [];
   for (const t of rows) {
-    if (t.sleeping || t.kind !== "normal") continue;
+    if (!sleepableRow(t)) continue;
     if (!t.lastActiveAt) continue;
     if (autoSleepExempt(t.id, activeIds, downloadingIds, mediaPlayingIds)) continue;
     if (now - t.lastActiveAt > thresholdMs) due.push(t.id);
