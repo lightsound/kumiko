@@ -18,6 +18,7 @@ import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from ".
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
+import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
@@ -440,6 +441,32 @@ function LinkHoverOverlay(props: { tabId: string; url: () => string | null }) {
   );
 }
 
+function LoadProgressBar(props: { navigation: WebViewNavigation | null; progress: number }) {
+  const loading = props.navigation?.loading === true;
+  const percent = () => loadProgressPercent(loading, props.progress);
+  return (
+    <If when={loadProgressVisible(loading, props.progress)}>
+      <View class="absolute left-0 top-0" style={{ width: "100%", height: 2, pointerEvents: "none" }}>
+        <View class="bg-primary/80" style={{ width: `${percent()}%`, height: 2, pointerEvents: "none" }} />
+      </View>
+    </If>
+  );
+}
+
+function makePageNavHooks(
+  web: () => KumikoWebViewRef | null,
+  retryErrorPage: (view: KumikoWebViewRef | null) => void,
+  proceedInsecure: (view: KumikoWebViewRef | null) => void,
+  hover: (url: string | null) => void,
+): WebNavHooks {
+  return {
+    retryErrorPage: () => retryErrorPage(web()),
+    proceedInsecure: () => proceedInsecure(web()),
+    downloadFile: (url) => web()?.startDownload(url),
+    hover,
+  };
+}
+
 export function ViewportPanel(props: { tabId: string }) {
   const tabId = props.tabId;
   let web!: KumikoWebViewRef;
@@ -448,6 +475,7 @@ export function ViewportPanel(props: { tabId: string }) {
   const editing = signal<string | null>(null);
   // session-only status-overlay target reported by this tab's page
   const hoverUrl = signal<string | null>(null);
+  const loadProgress = signal(0);
 
   const tab = () => tabs()[tabId];
   const loadError = () => tabLoadErrors()[tabId];
@@ -500,11 +528,7 @@ export function ViewportPanel(props: { tabId: string }) {
     setTabLoadError(tabId, error);
   };
 
-  const pageNavHooks: WebNavHooks = {
-    retryErrorPage: () => retryErrorPage(web),
-    proceedInsecure: () => proceedInsecure(web),
-    hover: (url) => hoverUrl.set(url),
-  };
+  const pageNavHooks = makePageNavHooks(() => web, retryErrorPage, proceedInsecure, (url) => hoverUrl.set(url));
 
   const onPageMessage = (e: { data: string }) => {
     handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, pageNavHooks);
@@ -721,6 +745,7 @@ export function ViewportPanel(props: { tabId: string }) {
           pageZoom={zoom()}
           onLoadStart={() => {
             hoverUrl.set(null);
+            loadProgress.set(0);
             if (errorPageLoadPending) {
               errorPageLoadPending = false;
               return;
@@ -741,11 +766,13 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
           onError={onWebError}
           onDownload={(e) => handleTabDownload(tabId, e)}
+          onProgress={(e) => loadProgress.set(e.progress)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
           onExternalNavigation={nativeExternalNavigation}
           onMessage={onPageMessage}
         />
+        <LoadProgressBar navigation={nav()} progress={loadProgress()} />
         <LinkHoverOverlay tabId={tabId} url={hoverUrl} />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}

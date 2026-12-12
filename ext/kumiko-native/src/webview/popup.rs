@@ -259,6 +259,19 @@ define_class!(
             );
         }
 
+        /// Popup navigations and page-initiated closes use the same public
+        /// beforeunload confirmation API as tab webviews.
+        #[unsafe(method(webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn before_unload_confirm(
+            &self,
+            web: &AnyObject,
+            message: &NSString,
+            _frame: &AnyObject,
+            complete: &block2::Block<dyn Fn(isize)>,
+        ) {
+            super::dialogs::before_unload_confirm(web, &message.to_string(), complete);
+        }
+
         /// The red close button arrives here through NSWindow's delegate.
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &AnyObject) {

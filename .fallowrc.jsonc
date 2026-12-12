@@ -12,6 +12,7 @@
     "spaces-reorder.test.tsx",
     "tab-ops.test.tsx",
     "downloads.test.ts",
+    "loadprogress.test.ts",
     "auto-sleep.test.ts",
     "recovery.test.ts",
     "errorpage.test.ts",

@@ -155,6 +155,31 @@ test("webMenuItems builds link and image sections", () => {
   expect(webMenuItems("s1", "javascript:alert(1)", "", "data:image/png,x")).toEqual([]);
 });
 
+test("webMenuItems adds download actions only for web file URLs", () => {
+  const downloaded: string[] = [];
+  const actions = { downloadFile: (url: string) => downloaded.push(url) };
+  const both = webMenuItems("s1", "https://a.example/file.zip", "", "https://img.example/i.png", actions);
+  expect(both.map((i: any) => i.label ?? "separator")).toEqual([
+    "Open Link in New Tab",
+    "Open Link in Background Tab",
+    "Download Linked File",
+    "Copy Link",
+    "Copy Link as Markdown",
+    "separator",
+    "Open Image in New Tab",
+    "Save Image",
+    "Copy Image URL",
+  ]);
+  (both.find((i: any) => i.label === "Download Linked File") as any).onSelect();
+  (both.find((i: any) => i.label === "Save Image") as any).onSelect();
+  expect(downloaded).toEqual(["https://a.example/file.zip", "https://img.example/i.png"]);
+
+  const external = webMenuItems("s1", "mailto:a@b.c", "", null, actions);
+  expect(external.map((i: any) => i.label)).not.toContain("Download Linked File");
+  const blocked = webMenuItems("s1", "javascript:alert(1)", "", "data:image/png,x", actions);
+  expect(blocked).toEqual([]);
+});
+
 // the bridge against a stubbed window: listeners are captured, postMessage
 // payloads collected, clicks dispatched by hand
 function installBridge() {

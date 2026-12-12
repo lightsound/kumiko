@@ -13,8 +13,10 @@ mod dialogs;
 mod downloads;
 mod input;
 mod popup;
+mod prewarm;
 
 use downloads::Downloads;
+pub(crate) use prewarm::prewarm_later;
 
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
 use nsh_platform_apple::web_evaluation::Evaluations;
@@ -184,6 +186,8 @@ struct KumikoWebIvars {
     /// The last navigation state this webview emitted; KVO reports every
     /// property transition, so identical payloads are noise rather than state.
     last_navigation_state: RefCell<Option<JsonValue>>,
+    /// The last estimated-progress value this webview emitted.
+    last_progress: Cell<Option<f64>>,
     /// Session-only TLS exceptions of this one component instance, keyed as
     /// `host` for the default HTTPS port and `host:port` otherwise.
     insecure_exceptions: RefCell<HashSet<String>>,
@@ -208,8 +212,8 @@ struct KumikoWebObserverIvars {
 }
 
 define_class!(
-    /// Old-style KVO observer for the documented `URL` and `title` properties
-    /// of the component's WKWebView.
+    /// Old-style KVO observer for the documented `URL`, `title` and
+    /// `estimatedProgress` properties of the component's WKWebView.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = KumikoWebObserverIvars]
@@ -245,7 +249,11 @@ define_class!(
             let Some(handler) = self.ivars().handler.load() else {
                 return;
             };
-            handler.emit_navigation_state(web, web_loading(web));
+            if key_path.map(|path| path.to_string()).as_deref() == Some("estimatedProgress") {
+                handler.emit_progress(web);
+            } else {
+                handler.emit_navigation_state(web, web_loading(web));
+            }
         }
     }
 );
@@ -546,6 +554,23 @@ define_class!(
             );
         }
 
+        /// A page with a beforeunload handler asks whether an interacted
+        /// navigation or close may unload it. The public completion enum is
+        /// NSInteger-based (Leave = 0, Stay = 1), unlike the older boolean SPI;
+        /// dialogs.rs performs that mapping. The selector itself is the public,
+        /// non-underscore API spelling; the legacy underscore callback is SPI
+        /// and deliberately remains unimplemented.
+        #[unsafe(method(webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn before_unload_confirm(
+            &self,
+            web: &AnyObject,
+            message: &NSString,
+            _frame: &AnyObject,
+            complete: &block2::Block<dyn Fn(isize)>,
+        ) {
+            dialogs::before_unload_confirm(web, &message.to_string(), complete);
+        }
+
         /// `window.open` receives a real native popup. The legacy `popup`
         /// event is now only a fallback for creation failure; emitting it for
         /// a successful popup would make the browser shell open a duplicate
@@ -606,6 +631,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             self.ivars().evaluations.navigated();
+            self.ivars().last_progress.set(None);
             self.ivars().navigation.set(navigation.map(download_key));
             self.ivars().cx.emit("loadStart", navigation_state(web, true));
             self.emit_navigation_state(web, true);
@@ -669,6 +695,7 @@ impl KumikoWebHandler {
             navigation: Cell::new(None),
             downloading: RefCell::new(HashSet::new()),
             last_navigation_state: RefCell::new(None),
+            last_progress: Cell::new(None),
             insecure_exceptions: RefCell::new(HashSet::new()),
             web: RefCell::new(None),
         });
@@ -688,6 +715,25 @@ impl KumikoWebHandler {
         *last = Some(state.clone());
         drop(last);
         self.ivars().cx.emit("navigationStateChange", state);
+    }
+
+    /// Emits WebKit's documented estimated-progress KVO value as a lightweight
+    /// event, clamped to its documented 0...1 range and de-duplicated because
+    /// unrelated navigation callbacks can make KVO report the same value again.
+    fn emit_progress(&self, web: &AnyObject) {
+        // SAFETY: WKWebView's documented estimatedProgress getter.
+        let progress: f64 = unsafe { msg_send![web, estimatedProgress] };
+        if !progress.is_finite() {
+            return;
+        }
+        let progress = progress.clamp(0.0, 1.0);
+        if self.ivars().last_progress.get() == Some(progress) {
+            return;
+        }
+        self.ivars().last_progress.set(Some(progress));
+        self.ivars()
+            .cx
+            .emit("progress", json!({ "progress": progress }));
     }
 
     /// Adds a session-only server-trust exception. It belongs to this handler,
@@ -1095,6 +1141,7 @@ impl WebState {
                     load_with_headers(&web, src, args.get("headers"));
                 }
             }
+            "startDownload" => start_download(&web, &self.downloads, args),
             "injectJavaScript" => {
                 if let Some(script) = args.get("script").and_then(|script| script.as_str()) {
                     evaluate_javascript(&web, script);
@@ -1158,7 +1205,11 @@ impl Drop for WebState {
 }
 
 /// Makes the configuration and web view of one component; `None` when a
-/// WebKit class or object is missing.
+/// WebKit class or object is missing. A prewarmed spare is reused when one is
+/// available: user scripts and the script-message handler are per-component
+/// state added through the shared user-content controller after creation,
+/// while the spare's fixed configuration choices are the component's typical
+/// ones.
 fn make_web(
     handler: &KumikoWebHandler,
     observer: &KumikoWebObserver,
@@ -1166,23 +1217,29 @@ fn make_web(
     // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
     unsafe {
         (|| {
-            let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
-            let preferences: Retained<AnyObject> = msg_send![&config, preferences];
-            let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
-            // Made on first use; the WKWebView would otherwise.
-            let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
-            let _: Option<Retained<AnyObject>> = msg_send![&config, processPool];
+            let (config, web) = if let Some(spare) = prewarm::take_spare() {
+                spare
+            } else {
+                let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
+                prewarm::share_process_pool(&config);
+                let preferences: Retained<AnyObject> = msg_send![&config, preferences];
+                let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
+                // Made on first use; the WKWebView would otherwise.
+                let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
+                let _: Option<Retained<AnyObject>> = msg_send![&config, processPool];
+                let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
+                let web: Retained<AnyObject> = msg_send![
+                    alloc,
+                    initWithFrame: NSRect::ZERO,
+                    configuration: &*config
+                ];
+                (config, web)
+            };
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
             let _: () = msg_send![
                 &content,
                 addScriptMessageHandler: &**handler,
                 name: &*NSString::from_str("nsh")
-            ];
-            let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
-            let web: Retained<AnyObject> = msg_send![
-                alloc,
-                initWithFrame: NSRect::ZERO,
-                configuration: &*config
             ];
             *handler.ivars().web.borrow_mut() = Some(Weak::from(&web));
             let _: () = msg_send![&web, setNavigationDelegate: &**handler];
@@ -1202,9 +1259,10 @@ fn make_web(
 }
 
 /// Registers or removes old-style KVO for the WKWebView properties WebKit
-/// documents as KVO-compliant and relevant here: `URL` and `title`.
+/// documents as KVO-compliant and relevant here: `URL`, `title` and
+/// `estimatedProgress`.
 fn set_web_observation(web: &AnyObject, observer: &KumikoWebObserver, add: bool) {
-    for key_path in ["URL", "title"] {
+    for key_path in ["URL", "title", "estimatedProgress"] {
         let key_path = NSString::from_str(key_path);
         // SAFETY: documented NSObject KVO registration. Removal uses the same
         // observer, key path and context as registration, before the webview
@@ -1227,6 +1285,46 @@ fn set_web_observation(web: &AnyObject, observer: &KumikoWebObserver, add: bool)
                 ];
             }
         }
+    }
+}
+
+/// Starts an explicit download for a context-menu URL. Only http(s) requests
+/// are accepted here too; the TS menu is page-triggered input, not a trust
+/// boundary. WebKit delivers the transfer through the same download delegate
+/// as navigation downloads.
+fn start_download(web: &AnyObject, downloads: &Rc<Downloads>, args: &JsonValue) {
+    let Some(raw) = args.get("url").and_then(|url| url.as_str()) else {
+        log::warn!("kumiko/webview: ignored invalid startDownload command");
+        return;
+    };
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(raw)) else {
+        log::warn!("kumiko/webview: ignored unparseable startDownload URL");
+        return;
+    };
+    let scheme = url.scheme().map(|scheme| scheme.to_string().to_lowercase());
+    if !matches!(scheme.as_deref(), Some("http") | Some("https")) {
+        log::warn!("kumiko/webview: ignored startDownload for a non-web URL");
+        return;
+    }
+    let Some(cls) = class(c"NSMutableURLRequest") else {
+        return;
+    };
+    // SAFETY: Foundation's documented NSMutableURLRequest and WebKit's
+    // documented startDownloadUsingRequest:completionHandler: (macOS 11.3+).
+    unsafe {
+        let request: Retained<AnyObject> = msg_send![cls, requestWithURL: &*url];
+        let downloads = downloads.clone();
+        let done = block2::RcBlock::new(move |download: *mut AnyObject| {
+            if !download.is_null() {
+                // SAFETY: WebKit's completion supplies a live WKDownload.
+                downloads.adopt(&*download);
+            }
+        });
+        let _: () = msg_send![
+            web,
+            startDownloadUsingRequest: &*request,
+            completionHandler: &*done
+        ];
     }
 }
 

@@ -173,7 +173,11 @@ export function markdownLink(text: string, url: string): string {
   return `- [${text || url}](${url})`;
 }
 
-function linkMenuItems(sourceTabId: string, url: string, text: string): MenuItem[] {
+export type WebMenuActions = {
+  downloadFile?: (url: string) => void;
+};
+
+function linkMenuItems(sourceTabId: string, url: string, text: string, actions: WebMenuActions): MenuItem[] {
   const external = classifyNavUrl(url) === "external";
   const items: MenuItem[] = [
     external
@@ -182,6 +186,8 @@ function linkMenuItems(sourceTabId: string, url: string, text: string): MenuItem
   ];
   if (!external) {
     items.push({ label: "Open Link in Background Tab", onSelect: () => { openUrlInNewTab(url, sourceTabId, { background: true }); } });
+    const download = actions.downloadFile;
+    if (download) items.push({ label: "Download Linked File", onSelect: () => download(url) });
   }
   items.push(
     { label: "Copy Link", onSelect: () => { void Clipboard.writeText(url); } },
@@ -190,21 +196,28 @@ function linkMenuItems(sourceTabId: string, url: string, text: string): MenuItem
   return items;
 }
 
+function imageMenuItems(sourceTabId: string, image: string, actions: WebMenuActions): MenuItem[] {
+  const items: MenuItem[] = [
+    { label: "Open Image in New Tab", onSelect: () => { openUrlInNewTab(image, sourceTabId); } },
+  ];
+  const download = actions.downloadFile;
+  if (download) items.push({ label: "Save Image", onSelect: () => download(image) });
+  items.push({ label: "Copy Image URL", onSelect: () => { void Clipboard.writeText(image); } });
+  return items;
+}
+
 // the context menu's items for what the page reported; empty when neither a
 // usable link nor a usable image came through
-export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkText: string, imageUrl: string | null): MenuItem[] {
+export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkText: string, imageUrl: string | null, actions: WebMenuActions = {}): MenuItem[] {
   const items: MenuItem[] = [];
   const link = linkUrl ? sanitizeNavUrl(linkUrl) : null;
   const image = imageUrl ? sanitizeNavUrl(imageUrl) : null;
-  if (link) items.push(...linkMenuItems(sourceTabId, link, linkText));
+  if (link) items.push(...linkMenuItems(sourceTabId, link, linkText, actions));
   // only web images get the section: an external-scheme picture URL is not
   // something a tab or the OS opens meaningfully
   if (image && classifyNavUrl(image) === "tab") {
     if (items.length) items.push({ type: "separator" });
-    items.push(
-      { label: "Open Image in New Tab", onSelect: () => { openUrlInNewTab(image, sourceTabId); } },
-      { label: "Copy Image URL", onSelect: () => { void Clipboard.writeText(image); } },
-    );
+    items.push(...imageMenuItems(sourceTabId, image, actions));
   }
   return items;
 }
@@ -219,6 +232,8 @@ export type WebNavHooks = {
   // implemented by the viewport because only it owns the live WebViewRef
   retryErrorPage?: () => void;
   proceedInsecure?: () => void;
+  // starts a download through the owning viewport's live webview
+  downloadFile?: (url: string) => void;
   // session-only status text of the owning viewport; null clears it
   hover?: (url: string | null) => void;
 };
@@ -254,13 +269,14 @@ function routeOpenMessage(sourceTabId: string, m: any): boolean {
   return true;
 }
 
-function routeContextMenuMessage(sourceTabId: string, m: any): boolean {
+function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
   if (m?.type !== "kumiko:context-menu") return false;
   const items = webMenuItems(
     sourceTabId,
     typeof m?.link?.url === "string" ? m.link.url : null,
     typeof m?.link?.text === "string" ? m.link.text : "",
     typeof m?.image?.url === "string" ? m.image.url : null,
+    { downloadFile: hooks.downloadFile },
   );
   // no position: the menu opens at the pointer, where the right click was
   if (items.length) void Menu.popup(items);
@@ -273,5 +289,5 @@ export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHo
   if (routeErrorPageMessage(m, hooks)) return;
   if (routeHoverMessage(m, hooks)) return;
   if (routeOpenMessage(sourceTabId, m)) return;
-  routeContextMenuMessage(sourceTabId, m);
+  routeContextMenuMessage(sourceTabId, m, hooks);
 }

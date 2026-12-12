@@ -47,6 +47,7 @@ export type KumikoWebViewPopupWindow = {
 };
 export type KumikoWebViewExternalNavigation = { url: string };
 export type KumikoWebViewDownload = WebViewDownload;
+export type KumikoWebViewProgress = { progress: number };
 export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
   // Session-only, per-native-component TLS exception; never persisted.
@@ -54,6 +55,8 @@ export type KumikoWebViewRef = WebViewRef & {
   // Exercises NSWindow's ordinary close path for a popup. The browser shell
   // does not manage popups in v1; this exists for native lifecycle verification.
   closePopup: (id: number) => void;
+  // Starts a WebKit download for an explicit http(s) context-menu URL.
+  startDownload: (url: string) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -73,6 +76,7 @@ type KumikoWebViewNativeEvents = {
   error: KumikoWebViewError;
   message: { data: string };
   navigationStateChange: WebViewNavigation;
+  progress: KumikoWebViewProgress;
   evaluate: { id: number; data: string };
   download: KumikoWebViewDownload;
   openInNewTab: KumikoWebViewOpenInNewTab;
@@ -102,6 +106,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "error",
       "message",
       "navigationStateChange",
+      "progress",
       "evaluate",
       "download",
       "openInNewTab",
@@ -136,6 +141,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onPopup?: (e: KumikoWebViewPopup) => void;
     onPopupWindow?: (e: KumikoWebViewPopupWindow) => void;
     onExternalNavigation?: (e: KumikoWebViewExternalNavigation) => void;
+    onProgress?: (e: KumikoWebViewProgress) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -206,6 +212,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     stopLoading: () => command("stopLoading"),
     allowInsecure: (target) => command("allowInsecure", target),
     closePopup: (id) => command("closePopup", { id }),
+    startDownload: (url) => command("startDownload", { url }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

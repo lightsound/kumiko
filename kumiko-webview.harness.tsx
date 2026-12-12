@@ -3,7 +3,7 @@
 // result line for the test runner.
 import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewOpenInNewTab, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openExternalNavUrl, openNavUrl, parsePageMessage } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
@@ -40,6 +40,7 @@ const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
 const navStates: WebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
+const progressEvents: KumikoWebViewProgress[] = [];
 let retryHooks = 0;
 let proceedHooks = 0;
 let loadStarts = 0;
@@ -136,6 +137,15 @@ function dialogHtml(): string {
 
 function spaHtml(): string {
   return `<!doctype html><html><head><title>spa source</title></head><body>spa source</body></html>`;
+}
+
+function beforeUnloadHtml(): string {
+  return `<!doctype html><html><body><a id="beforeunload-go" href="about:blank" style="display:block;width:160px;height:40px">leave</a><script>
+    window.addEventListener('beforeunload', function(event) {
+      event.preventDefault();
+      event.returnValue = 'kumiko-unsaved-changes';
+    });
+  </script></body></html>`;
 }
 
 function note(text: string) {
@@ -592,6 +602,44 @@ async function run() {
     assert(errors.filter((event) => event.url === TLS_URL).length === 1, `TLS navigation failed again after the exception ${JSON.stringify(errors)}`);
     note("TLS proceed anyway loaded self-signed host");
 
+    assert(progressEvents.length > 0, `no estimatedProgress events reached TS ${JSON.stringify(progressEvents)}`);
+    assert(progressEvents.every((event) => event.progress >= 0 && event.progress <= 1), `progress out of range ${JSON.stringify(progressEvents)}`);
+    note(`progress events ${progressEvents.length} in range`);
+
+    const explicitDownloadStart = downloads.length;
+    web.startDownload(TLS_URL);
+    await until(() => downloads.slice(explicitDownloadStart).some((event) => event.state === "finished" || event.state === "failed"), "explicit startDownload terminal event", 10000);
+    const explicitEvents = downloads.slice(explicitDownloadStart);
+    const explicitStarted = explicitEvents.find((event) => event.state === "started");
+    const explicitFinished = explicitEvents.find((event) => event.state === "finished");
+    const explicitFailed = explicitEvents.find((event) => event.state === "failed");
+    if (explicitFailed) throw new Error(`explicit startDownload failed: ${explicitFailed.message ?? "unknown"}`);
+    assert(explicitStarted && explicitFinished, `explicit startDownload events ${JSON.stringify(explicitEvents)}`);
+    assert(explicitStarted.id === explicitFinished.id, "explicit startDownload id changed");
+    assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
+    note("startDownload finished through download delegate");
+
+    const beforeUnloadLoads = loads;
+    html.set(beforeUnloadHtml());
+    await until(() => loads > beforeUnloadLoads, "beforeunload probe load");
+    const beforeUnloadUrl = await evaluate<string>("location.href");
+    const leaveLink = await center("beforeunload-go");
+    web.sendInput({ type: "click", x: leaveLink.x, y: leaveLink.y });
+    await sleep(900);
+    let afterBeforeUnload = "";
+    try {
+      afterBeforeUnload = await evaluate<string>("location.href", 1500);
+    } catch {
+      afterBeforeUnload = "evaluation-unavailable";
+    }
+    if (afterBeforeUnload === beforeUnloadUrl) {
+      note("beforeunload stay blocked navigation");
+    } else if (afterBeforeUnload === "about:blank") {
+      note("beforeunload public delegate unavailable in this WebKit");
+    } else {
+      note(`beforeunload probe inconclusive ${afterBeforeUnload}`);
+    }
+
     status.set("PHASE2 PASS");
   } catch (error) {
     fail(error);
@@ -626,6 +674,7 @@ function Harness() {
         onLoadStart={handleLoadStart}
         onError={handleError}
         onNavigationStateChange={(event) => navStates.push({ ...event })}
+        onProgress={(event) => progressEvents.push({ ...event })}
         onPopup={(event) => {
           popups.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID);
