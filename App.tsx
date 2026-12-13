@@ -11,10 +11,9 @@ import {
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, HistoryPanel, DownloadsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers, commandBarOpen, commandQuery, commandPrivate } from "./src/ui";
 import type { PageZoomCommand } from "./src/zoom";
 import { handleQuitRequest, requestCloseTab, requestWindowClose } from "./src/closeflow";
-import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
 import { selectedTabIds, selectionAnchor } from "./src/uistate";
-import { ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
+import { claimTabInWindow, ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -91,7 +90,7 @@ function centerGroupsAndFocus() {
 }
 
 function closeActiveOrSleep() {
-  const id = focusedActiveTabId();
+  const id = focusedActiveTabId("main");
   if (!id) return;
   const t = tabs()[id];
   if (!t) return;
@@ -100,7 +99,7 @@ function closeActiveOrSleep() {
 }
 
 function focusAddressBarActive() {
-  const id = focusedActiveTabId();
+  const id = focusedActiveTabId("main");
   if (id) focusAddressBar(id);
 }
 
@@ -162,12 +161,12 @@ function cycleTab(dir: 1 | -1) {
 function nthSpace(n: number) {
   const sps = spaces();
   const s = sps[n - 1] ?? (n === 9 ? sps[sps.length - 1] : undefined);
-  if (s) switchSpace(s.id);
+  if (s) switchSpace("main", s.id);
 }
 
 // the webview of the focused viewport's active tab, for ⌘[/⌘]/⌘R
 function focusedWeb() {
-  const id = focusedActiveTabId();
+  const id = focusedActiveTabId("main");
   return id ? webRefs.get(id) ?? null : null;
 }
 
@@ -180,7 +179,7 @@ function webCommand(cmd: "back" | "forward" | "reload") {
 }
 
 function zoomFocusedTab(command: PageZoomCommand) {
-  const id = focusedActiveTabId();
+  const id = focusedActiveTabId("main");
   if (id) zoomTab(id, command);
 }
 
@@ -220,7 +219,7 @@ function App() {
             label: "Reopen Closed Tab",
             shortcut: "mod+shift+t",
             disabled: closedStack().length === 0,
-            onSelect: () => reopenClosedTab(),
+            onSelect: () => reopenClosedTab("main"),
           },
           { type: "separator" },
           {
@@ -266,7 +265,7 @@ function App() {
           { label: "Zoom Out", shortcut: "mod+minus", disabled: !focusedTabKey(), onSelect: () => zoomFocusedTab("out") },
           { label: "Reset Zoom", shortcut: "mod+0", disabled: !focusedTabKey(), onSelect: () => zoomFocusedTab("reset") },
           { type: "separator" },
-          { label: "Focus Address Bar", shortcut: "mod+l", disabled: !focusedActiveTabId(), onSelect: focusAddressBarActive },
+          { label: "Focus Address Bar", shortcut: "mod+l", disabled: !focusedActiveTabId("main"), onSelect: focusAddressBarActive },
         ],
       },
       {
@@ -321,8 +320,10 @@ function App() {
       // first run: build the layout with a fresh tab already inside (favorites don't count — they start asleep)
       const hasNormal = Object.values(tabs()).some((t) => t.kind !== "favorite");
       if (!hasNormal) {
-        const id = createTab("", { activate: false });
-        layout.set(defaultLayout(panelKey(id)));
+        const id = createTab("", { activate: false }, "main");
+        const firstLayout = defaultLayout(panelKey(id));
+        claimTabInWindow(id, "main");
+        layout.set(firstLayout);
         updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
       } else {
         layout.set(defaultLayout(null));
@@ -571,8 +572,7 @@ function DragIcon(props: { tabId: string }) {
             finalizeClosedTab(tid);
           } else {
             // pinned/favorite removed by user gesture: treat as sleep
-            clearTabMedia(tid);
-            updateTab(tid, { sleeping: true });
+            sleepTab(tid);
           }
         }
       }}

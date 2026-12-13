@@ -2,7 +2,7 @@ import { signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import { Window } from "nsh/desktop";
 import {
-  activeSpaceId, focusedGroupId, forgetTabMru, isIncognitoTab, layout, tabIdOf, tabLoadErrors, tabs, tabOwners,
+  activeSpaceId, arrangementsBySpaceFromSpaces, focusedGroupId, forgetTabMru, isIncognitoTab, layout, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
 } from "./state";
 import { walkNodes } from "./tree";
 
@@ -60,6 +60,10 @@ export function registerBrowserWindow(model: BrowserWindowModel): BrowserWindowM
   return model;
 }
 
+function legacyArrangementsBySpace(): Record<string, string[][]> {
+  return arrangementsBySpaceFromSpaces(spaces());
+}
+
 export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {}): BrowserWindowModel {
   const existing = windowModels().main;
   if (existing) return existing;
@@ -67,6 +71,7 @@ export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {})
     ...signals,
     layout,
     activeSpaceId,
+    arrangementsBySpace: signals.arrangementsBySpace ?? signal(legacyArrangementsBySpace()),
     focusedGroupId,
   }));
 }
@@ -313,7 +318,7 @@ export function normalizeOwnershipState(input: OwnershipNormalizationInput): Own
   };
 }
 
-function orderedWindowModels(): BrowserWindowModel[] {
+export function orderedWindowModels(): BrowserWindowModel[] {
   const models = windowModels();
   const ordered = windowOrder().filter((id) => models[id]);
   const unordered = Object.keys(models).filter((id) => !ordered.includes(id)).sort();

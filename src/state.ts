@@ -34,8 +34,17 @@ export interface Space {
   id: string;
   name: string;
   icon: string;
-  // arrangement template: ordered viewport groups, each an ordered list of tab panel keys
+  // legacy runtime mirror of the arrangement template: ordered viewport groups, each an
+  // ordered list of tab panel keys; canonical runtime arrangements are per-browser-window
   arrangement: string[][] | null;
+}
+
+export function arrangementsBySpaceFromSpaces(allSpaces: readonly Space[]): Record<string, string[][]> {
+  const arrangements: Record<string, string[][]> = {};
+  for (const space of allSpaces) {
+    if (space.arrangement?.length) arrangements[space.id] = space.arrangement;
+  }
+  return arrangements;
 }
 
 // session-only main-frame load failure replacing a tab's content with the
@@ -110,15 +119,20 @@ export function ensureNodeIds(l: DockAreaLayout) {
 
 export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions", "history", "downloads"]);
 
-// a browser tab is visible if it belongs to the active space or is a favorite (and awake)
-export function panelVisible(key: string): boolean {
+// a browser tab is visible in a space if it belongs to that space or is a favorite (and awake)
+export function panelVisibleInSpace(key: string, spaceId: string): boolean {
   const tid = tabIdOf(key);
   if (!tid) return true; // tool panels always visible
   const t = tabs()[tid];
   if (!t) return false;
   if (t.sleeping) return false;
   if (t.kind === "favorite") return true;
-  return t.spaceId === activeSpaceId();
+  return t.spaceId === spaceId;
+}
+
+// a browser tab is visible if it belongs to the active space or is a favorite (and awake)
+export function panelVisible(key: string): boolean {
+  return panelVisibleInSpace(key, activeSpaceId());
 }
 
 export const panelsOptions = computed(() => {
@@ -176,12 +190,13 @@ export function forgetTabMru(tabId: string) {
 // the most recently activated tab that can take focus in `spaceId`: it must
 // still exist and belong to the space — favorites are global, everything else
 // is per-space. sleeping tabs qualify; activateTab wakes them.
-export function mruFocusCandidate(spaceId: string, excludeId?: string): string | null {
+export function mruFocusCandidate(spaceId: string, excludeId?: string, eligible?: (id: string) => boolean): string | null {
   for (const id of tabMru()) {
     if (id === excludeId) continue;
     const t = tabs()[id];
     if (!t) continue;
     if (t.kind !== "favorite" && t.spaceId !== spaceId) continue;
+    if (eligible && !eligible(id)) continue;
     return id;
   }
   return null;

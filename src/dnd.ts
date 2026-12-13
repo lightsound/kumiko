@@ -375,8 +375,8 @@ function finishTabDrag(tabId: string) {
     const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
     if (target) {
       if (target.kind === "favorite") { for (const id of dragMovers({ tabId })) convertToFavorite(id); }
-      else if (target.kind === "join") moveTabToGroup(tabId, target.groupId);
-      else moveTabToSplit(tabId, target.groupId, target.kind);
+      else if (target.kind === "join") moveTabToGroup(tabId, "main", target.groupId);
+      else moveTabToSplit(tabId, "main", target.groupId, target.kind);
     } else {
       const reorder = favReorder ?? hitTestReorder(x, y, tabId);
       if (reorder) {
@@ -386,12 +386,13 @@ function finishTabDrag(tabId: string) {
           for (const id of normies) convertToFavorite(id);
           reorderFavorites(ids, reorder.index);
         } else if (tabs()[tabId]?.kind === "favorite") {
-          convertToNormal(tabId, reorder.index);
+          convertToNormal(tabId, reorder.index, "main");
         } else {
           const movers = dragMovers({ tabId });
           reorderRowsWithinSection(
             Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
-            reorder.index
+            reorder.index,
+            "main",
           );
         }
       }

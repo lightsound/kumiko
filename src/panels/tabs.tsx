@@ -183,7 +183,7 @@ function TabRow(props: { tabId: string }) {
       const text = await Clipboard.readText();
       if (!text) return;
       const urls = urlsOfClipboardText(text);
-      if (urls.length) createTabsBelow(urls, props.tabId);
+      if (urls.length) createTabsBelow(urls, props.tabId, "main");
     };
     Menu.popup([
       ...clipboardMenuItems(n, ids, pasteCount, pasteBelow),
@@ -198,7 +198,7 @@ function TabRow(props: { tabId: string }) {
   };
 
   const hovered = signal(false);
-  const onScreen = () => tabOnScreen(props.tabId);
+  const onScreen = () => tabOnScreen(props.tabId, "main");
   return (
     <View
       class={
@@ -221,12 +221,12 @@ function TabRow(props: { tabId: string }) {
           toggleSelect();
           selectionAnchor.set(props.tabId);
         } else if (e?.modifiers?.alt) {
-          const g = targetGroupId();
-          if (g != null) moveTabToGroup(props.tabId, g);
+          const g = targetGroupId("main");
+          if (g != null) moveTabToGroup(props.tabId, "main", g);
         } else {
           selectedTabIds.set(new Set());
           selectionAnchor.set(props.tabId);
-          activateTab(props.tabId);
+          activateTab(props.tabId, "main");
         }
       }}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
@@ -325,7 +325,7 @@ function SpaceTile(props: { spaceId: string }) {
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button
-        onPress={() => switchSpace(props.spaceId)}
+        onPress={() => switchSpace("main", props.spaceId)}
         class={
           "flex-col items-center justify-center rounded-xl " +
           (props.spaceId === activeSpaceId() ? "bg-primary/20" : "bg-muted hover:bg-primary/10")
@@ -402,7 +402,7 @@ export function TabsPanel() {
               disabled: pasteCount === 0,
               onSelect: async () => {
                 const urls = urlsOfClipboardText(clip);
-                if (urls.length) createTabsBelow(urls, null);
+                if (urls.length) createTabsBelow(urls, null, "main");
               },
             },
           ], e?.pagePosition);

@@ -31,6 +31,7 @@
     "windows.test.ts",
     "persist.test.ts",
     "space-favorites.test.tsx",
+    "store-windows.test.ts",
     "closeflow.test.ts",
     "kumiko-webview.harness.tsx",
     "kumiko-webview.test.tsx",

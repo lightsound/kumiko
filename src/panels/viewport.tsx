@@ -444,7 +444,7 @@ function navigationClearsHover(n: WebViewNavigation, currentUrl: string | undefi
 }
 
 function hoverOverlayVisible(tabId: string, url: string | null): boolean {
-  return url !== null && tabOnScreen(tabId);
+  return url !== null && tabOnScreen(tabId, "main");
 }
 
 function LinkHoverOverlay(props: { tabId: string; url: () => string | null }) {
@@ -690,7 +690,7 @@ export function ViewportPanel(props: { tabId: string }) {
             const l = layout();
             if (!l) return;
             const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
-            if (g) unsplitGroup(g.id as number);
+            if (g) unsplitGroup("main", g.id as number);
           }} />
         )}
         <IconBtn label="◫" onPress={() => {

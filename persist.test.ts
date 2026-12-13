@@ -323,6 +323,43 @@ test("a saved valid one-window v5 session round-trips exactly apart from the act
   expect(roundTripped).toEqual(JSON.parse(serialized));
 }, 30000);
 
+
+test("space switching saves arrangements into the live main window model", async () => {
+  const entries = [
+    ent("t1", { title: "Arr Alpha", order: 1 }),
+    ent("t2", { title: "Arr Beta", order: 2, spaceId: "s2" }),
+  ];
+  const parkedLayout = {
+    center: {
+      type: "split", id: 1, axis: "horizontal",
+      children: [group(2, ["tab:t1"]), group(3, ["tab:t2"])],
+      sizes: [null, null],
+    },
+  } as any;
+  const v5 = {
+    tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
+    spaces: [persistedSpace("s1"), persistedSpace("s2")],
+    windows: [{ id: "main", activeSpaceId: "s1", layout: parkedLayout, arrangementsBySpace: {} }],
+    tabOwners: { t1: "main", t2: "main" },
+  };
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, platform: "macos",
+    storage: { [SAVE_KEY_V5]: JSON.stringify(v5) },
+  });
+  await app.wait(1200);
+
+  await app.keyboard.press("ctrl+2");
+  await app.wait(800);
+  await app.keyboard.press("ctrl+1");
+  await app.wait(800);
+
+  const saved = JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
+  expect(saved.windows[0].arrangementsBySpace).toEqual({
+    s1: [["tab:t1"]],
+    s2: [["tab:t2"]],
+  });
+}, 30000);
+
 test("an invalid v5 shape is rejected so storage loading can fall back", () => {
   expect(normalizePersistedV5("not an object")).toBeNull();
   expect(normalizePersistedV5({ tabs: {}, spaces: [], windows: [], tabOwners: {} })).toBeNull();

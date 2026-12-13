@@ -113,14 +113,14 @@ test("permission decisions validate host payloads, persist allow and deny, and f
 
 test("tab zoom writes site memory and future tabs plus cross-site visits inherit it", () => {
   resetBrowser();
-  const first = createTab("https://example.com/a", { activate: false });
+  const first = createTab("https://example.com/a", { activate: false }, "main");
   zoomTab(first, "in");
   expect(tabs()[first].zoom).toBe(1.1);
   expect(siteZoomForUrl("https://example.com")).toBe(1.1);
 
-  const second = createTab("https://example.com/b", { activate: false });
+  const second = createTab("https://example.com/b", { activate: false }, "main");
   expect(tabs()[second].zoom).toBe(1.1);
-  const subdomain = createTab("https://sub.example.com/b", { activate: false });
+  const subdomain = createTab("https://sub.example.com/b", { activate: false }, "main");
   expect(tabs()[subdomain].zoom).toBeUndefined();
 
   updateTab(first, { url: "https://other.example/a" });
@@ -139,7 +139,7 @@ test("tab zoom writes site memory and future tabs plus cross-site visits inherit
 
 test("non-persistable urls never count as one shared site across navigation", () => {
   resetBrowser();
-  const id = createTab("file:///tmp/a.html", { activate: false });
+  const id = createTab("file:///tmp/a.html", { activate: false }, "main");
   zoomTab(id, "in");
   expect(tabs()[id].zoom).toBe(1.1);
   expect(siteZoomForUrl("file:///tmp/a.html")).toBeUndefined();
@@ -151,11 +151,11 @@ test("non-persistable urls never count as one shared site across navigation", ()
 
 test("incognito zoom remains tab-local and never touches persistent memory", () => {
   resetBrowser();
-  const normal = createTab("https://example.com/a", { activate: false });
+  const normal = createTab("https://example.com/a", { activate: false }, "main");
   zoomTab(normal, "in");
   expect(siteZoomForUrl("https://example.com")).toBe(1.1);
 
-  const privateTab = createTab("https://example.com/a", { activate: false, incognito: true });
+  const privateTab = createTab("https://example.com/a", { activate: false, incognito: true }, "main");
   expect(tabs()[privateTab].zoom).toBeUndefined();
   zoomTab(privateTab, "in");
   expect(tabs()[privateTab].zoom).toBe(1.1);
@@ -168,7 +168,7 @@ test("incognito zoom remains tab-local and never touches persistent memory", () 
 
 test("forget focused site settings clears stored memory and live native session memory", () => {
   resetBrowser();
-  const id = createTab("https://example.com/a", { activate: false });
+  const id = createTab("https://example.com/a", { activate: false }, "main");
   layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
   focusedGroupId.set(2);
   expect(rememberSiteZoom("https://example.com", 1.4)).toBe(true);
@@ -183,7 +183,7 @@ test("forget focused site settings clears stored memory and live native session 
 
 test("forget focused site settings is unavailable for private or non-persistable tabs", () => {
   resetBrowser();
-  const id = createTab("file:///tmp/page.html", { activate: false, incognito: true });
+  const id = createTab("file:///tmp/page.html", { activate: false, incognito: true }, "main");
   layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
   focusedGroupId.set(2);
   expect(forgetFocusedSiteSettings()).toBe(null);

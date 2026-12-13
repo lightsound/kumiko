@@ -76,7 +76,7 @@ test("closeTab records the closed tab and reopenClosedTab restores it into the a
   closeTab("b"); // background tab: focus stays put
   expect(closedStack().length).toBe(1);
   expect(closedStack()[0].url).toBe("https://b.example");
-  const nid = reopenClosedTab();
+  const nid = reopenClosedTab("main");
   expect(nid).not.toBeNull();
   expect(closedStack().length).toBe(0);
   expect(tabs()[nid!].spaceId).toBe("s1");
@@ -101,8 +101,8 @@ test("closing the active tab focuses the most recently used tab, not the neighbo
     c: tab("c", "https://c.example", "Gamma", { order: 3 }),
   });
   layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:c"], 0)]) as any);
-  activateTab("a");
-  activateTab("c"); // MRU: c, a — c is on screen
+  activateTab("a", "main");
+  activateTab("c", "main"); // MRU: c, a — c is on screen
   closeTab("c");
   const g = (layout() as any).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:a");
@@ -136,7 +136,7 @@ test("the MRU candidate skips tabs of other spaces", () => {
   });
   tabMru.set(["x", "a"]);
   layout.set(layoutWith([group(2, ["tab:a", "tab:c"], 0), group(3, ["tab:x"], 0)]) as any);
-  activateTab("c"); // MRU: c, x, a
+  activateTab("c", "main"); // MRU: c, x, a
   closeTab("c"); // x belongs to s2 -> a takes focus
   const g = (layout() as any).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:a");

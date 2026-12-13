@@ -8,6 +8,6 @@ export function openHistoryEntryById(entryId: string) {
   const entry = history().find((x) => x.id === entryId);
   if (!entry) return;
   const existing = Object.values(tabs()).find((t) => t.url === entry.url && !t.sleeping);
-  if (existing) activateTab(existing.id);
-  else createTab(entry.url);
+  if (existing) activateTab(existing.id, "main");
+  else createTab(entry.url, {}, "main");
 }

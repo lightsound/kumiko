@@ -73,11 +73,11 @@ test("private navigations never enter history, including late title updates", ()
   updateVisitTitle("p1", "https://private.example", "Later Private Title");
   expect(history()).toEqual([]);
 
-  const id = createTab("https://born-private.example", { incognito: true, activate: false });
+  const id = createTab("https://born-private.example", { incognito: true, activate: false }, "main");
   expect(tabs()[id]?.incognito).toBe(true);
   expect(history()).toEqual([]);
 
-  const normal = createTab("https://normal.example", { activate: false });
+  const normal = createTab("https://normal.example", { activate: false }, "main");
   expect(tabs()[normal]?.incognito).toBe(false);
   expect(history().map((entry) => entry.url)).toEqual(["https://normal.example"]);
 });
@@ -94,7 +94,7 @@ test("closing a private tab removes it without a reopenable closed-stack entry",
 
   expect(tabs().p1).toBeUndefined();
   expect(closedStack()).toEqual([]);
-  expect(reopenClosedTab()).toBe(null);
+  expect(reopenClosedTab("main")).toBe(null);
   expect(tabs().n1).toBeDefined();
 });
 
@@ -106,7 +106,7 @@ test("private browsing propagates at birth to child, duplicate, split and pasted
   const child = openUrlInNewTab("https://child.example", "p1");
   const duplicate = duplicateTab("p1");
   const split = splitViewportWithNewTab("p1", "horizontal");
-  const pasted = createTabsBelow(["https://pasted.example"], "p1");
+  const pasted = createTabsBelow(["https://pasted.example"], "p1", "main");
 
   expect(child).not.toBeNull();
   expect(duplicate).not.toBeNull();

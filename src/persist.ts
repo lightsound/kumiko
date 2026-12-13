@@ -5,10 +5,10 @@ import { Storage } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   TabEntity, Space, ClosedTab, tabs, spaces, activeSpaceId, layout, booted, closedStack,
-  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners,
+  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners, arrangementsBySpaceFromSpaces,
 } from "./state";
 import { walkNodes } from "./tree";
-import { browserPanelKeysInLayout, normalizeOwnershipState } from "./windows";
+import { browserPanelKeysInLayout, ensureMainBrowserWindow, normalizeOwnershipState, orderedWindowModels } from "./windows";
 import { loadHistory } from "./history";
 import { loadDownloadRecords } from "./downloads";
 import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
@@ -171,25 +171,18 @@ export function sessionSnapshot(
   };
 }
 
-function arrangementsBySpaceFromSpaces(allSpaces: Space[]): Record<string, string[][]> {
-  const arrangements: Record<string, string[][]> = {};
-  for (const space of allSpaces) {
-    if (space.arrangement?.length) arrangements[space.id] = space.arrangement;
-  }
-  return arrangements;
-}
-
 function currentSessionSnapshot(): PersistedV5 {
-  const allSpaces = spaces();
+  const models = orderedWindowModels();
+  const windows = (models.length ? models : [ensureMainBrowserWindow()]).map((model) => ({
+    id: model.id,
+    activeSpaceId: model.activeSpaceId(),
+    layout: model.layout(),
+    arrangementsBySpace: model.arrangementsBySpace(),
+  }));
   return sessionSnapshot(
     tabs(),
-    allSpaces,
-    [{
-      id: "main",
-      activeSpaceId: activeSpaceId(),
-      layout: layout(),
-      arrangementsBySpace: arrangementsBySpaceFromSpaces(allSpaces),
-    }],
+    spaces(),
+    windows,
     tabOwners(),
     searchEngine(),
     contentBlockingEnabled(),
@@ -486,6 +479,7 @@ function restoreRuntimeSession(clean: PersistedV5) {
   if (restoreWindow.layout) ensureNodeIds(restoreWindow.layout);
   layout.set(restoreWindow.layout ?? null);
   tabOwners.set(clean.tabOwners);
+  ensureMainBrowserWindow().arrangementsBySpace.set(restoreWindow.arrangementsBySpace);
 }
 
 export async function bootstrap() {
@@ -511,6 +505,7 @@ export async function bootstrap() {
     seedFavorites(sp.id);
     layout.set(null); // App builds the default layout
     tabOwners.set({});
+    ensureMainBrowserWindow().arrangementsBySpace.set({});
   }
   booted.set(true);
   console.log("bootstrap: booted");

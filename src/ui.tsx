@@ -53,7 +53,7 @@ function paletteActionOrder(privateFirst: boolean, normal: PaletteAction, privat
 }
 
 function focusedPersistableSiteKey(): string | null {
-  const id = focusedActiveTabId();
+  const id = focusedActiveTabId("main");
   const tab = id ? tabs()[id] : null;
   if (!tab || tab.incognito) return null;
   return canonicalSiteKey(tab.url);
@@ -132,17 +132,17 @@ function paletteItems() {
 
 function openPaletteQuery(incognito: boolean) {
   const q = commandQuery().trim();
-  createTab(q ? normalizeUrl(q) : "", { incognito });
+  createTab(q ? normalizeUrl(q) : "", { incognito }, "main");
 }
 
 function saveFocusedPageAsPdf() {
-  const tabId = focusedActiveTabId();
+  const tabId = focusedActiveTabId("main");
   if (tabId) savePdfForTab(tabId);
 }
 
 function toggleContentBlockingAndReload() {
   const next = toggleContentBlocking();
-  const tabId = focusedActiveTabId();
+  const tabId = focusedActiveTabId("main");
   const web = tabId ? webRefs.get(tabId) : null;
   if (web) {
     web.setContentBlocking(next);
@@ -211,14 +211,14 @@ function selectPaletteItem(id: string) {
     "content-blocking-update": updateBlockingRulesNow,
     "save-pdf": saveFocusedPageAsPdf,
     "forget-site-settings": () => { forgetFocusedSiteSettings(); },
-    "show-history": () => showToolPanel("history"),
-    "show-downloads": () => showToolPanel("downloads"),
+    "show-history": () => showToolPanel("main", "history"),
+    "show-downloads": () => showToolPanel("main", "downloads"),
   };
   const action = actions[id];
   if (action) {
     action();
   } else if (id.startsWith("tab:")) {
-    activateTab(id.slice(4));
+    activateTab(id.slice(4), "main");
   } else if (id.startsWith("hist:")) {
     openHistoryEntryById(id.slice(5));
   }

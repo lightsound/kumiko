@@ -34,7 +34,7 @@ function FavIcon(props: { tab: any }) {
 }
 
 function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string }) {
-  const onScreen = () => props.tabId != null && tabOnScreen(props.tabId);
+  const onScreen = () => props.tabId != null && tabOnScreen(props.tabId, "main");
   // one bg class per state: muted is the tile at rest, primary/10 the hover
   // step over it, primary/20 the page-on-screen state — one monotonic scale,
   // no hover feedback on an on-screen tile, same as the rows
@@ -72,7 +72,7 @@ function FavItem(props: { tabId: string }) {
       onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <TileShell tabId={props.tabId} onPress={() => activateTab(props.tabId)} accessibilityLabel={tt()?.title || tt()?.url || ""}>
+      <TileShell tabId={props.tabId} onPress={() => activateTab(props.tabId, "main")} accessibilityLabel={tt()?.title || tt()?.url || ""}>
         <FavIcon tab={tt()} />
       </TileShell>
     </View>

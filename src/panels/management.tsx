@@ -82,7 +82,7 @@ export function EmptyManagementList(props: {
   return (
     <View class="items-center gap-2 px-4 py-8">
       <Text class="text-sm text-muted-foreground">{props.emptyMessage}</Text>
-      <Button class="px-2 py-1 rounded bg-muted hover:bg-accent" onPress={() => createTab("")} accessibilityLabel="Open a new tab">
+      <Button class="px-2 py-1 rounded bg-muted hover:bg-accent" onPress={() => createTab("", {}, "main")} accessibilityLabel="Open a new tab">
         <Text class="text-xs text-foreground">New Tab</Text>
       </Button>
     </View>
