@@ -104,7 +104,9 @@ test("mod+digit activates a tab and mod+w closes it", async () => {
   await app.wait(1200);
   await app.keyboard.press("mod+2");
   await app.keyboard.press("mod+w");
-  await app.wait(500);
+  // close protection is asynchronous: the native probe round trip must settle
+  // (or time out worst-case) before the commit lands
+  await app.wait(1400);
   expect(app.shows("text:Beta")).toBe(false);
   expect(app.shows("text:Alpha")).toBe(true);
 }, 25000);
@@ -122,7 +124,8 @@ test("ctrl+tab cycles tabs in the focused group", async () => {
   await app.keyboard.press("ctrl+tab");
   await app.keyboard.press("ctrl+shift+tab");
   await app.keyboard.press("mod+w");
-  await app.wait(500);
+  // close protection is asynchronous: the probe settles or times out first
+  await app.wait(1400);
   expect(app.shows("text:Alpha")).toBe(true);
   expect(app.shows("text:Beta")).toBe(false);
   expect(app.shows("text:Gamma")).toBe(true);

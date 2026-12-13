@@ -88,7 +88,3 @@ export function extractArrangement(l: DockAreaLayout | null, keys: Set<string>):
   }
   return out;
 }
-
-export function isBrowserPanel(key: string) {
-  return key.startsWith("tab:");
-}

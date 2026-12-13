@@ -126,7 +126,10 @@ export const panelsOptions = computed(() => {
     const key = panelKey(t.id);
     out.push({
       id: key,
-      closable: t.kind === "normal",
+      // browser panels are never user-closable at the raw dock level: every
+      // close must flow through the closeflow arbitration in closeflow.ts.
+      // the dock's onPanelRemove path stays as a programmatic-removal safety net.
+      closable: false,
       zoomable: true,
       visible: panelVisible(key),
     });

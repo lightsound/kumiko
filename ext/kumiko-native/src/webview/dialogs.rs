@@ -39,7 +39,10 @@ fn take_alert(key: usize) -> Option<Retained<NSAlert>> {
 /// Schedules the first button's press in debug test runs that ask for it.
 /// Real apps never set the variable; it exists so automated runs do not leave
 /// a modal JavaScript dialog hanging forever.
-fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: usize) {
+fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: Option<usize>) {
+    let Some(button_index) = button_index else {
+        return;
+    };
     if !cfg!(debug_assertions) || std::env::var_os("KUMIKO_WEBVIEW_TEST_DIALOGS").is_none() {
         return;
     }
@@ -67,14 +70,29 @@ fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: usize) {
 
 /// Runs `alert` as a sheet where the web view has a window, else application
 /// modal. `finish` runs exactly once with the alert's modal response.
-fn present(alert: &Retained<NSAlert>, web: &AnyObject, finish: impl Fn(NSModalResponse) + 'static) {
-    present_with_test_button(alert, web, 0, finish);
+pub(super) fn present(
+    alert: &Retained<NSAlert>,
+    web: &AnyObject,
+    finish: impl Fn(NSModalResponse) + 'static,
+) {
+    present_with_test_button(alert, web, Some(0), finish);
+}
+
+/// `present` without the harness auto-dismissal: browser-owned confirmations
+/// are answered through their real buttons by explicit harness commands, so
+/// an automatic first-button press would race the answer.
+pub(super) fn present_without_test_dismissal(
+    alert: &Retained<NSAlert>,
+    web: &AnyObject,
+    finish: impl Fn(NSModalResponse) + 'static,
+) {
+    present_with_test_button(alert, web, None, finish);
 }
 
 fn present_with_test_button(
     alert: &Retained<NSAlert>,
     web: &AnyObject,
-    test_button: usize,
+    test_button: Option<usize>,
     finish: impl Fn(NSModalResponse) + 'static,
 ) {
     auto_dismiss_in_tests(alert, test_button);
@@ -256,7 +274,7 @@ fn origin_permission(
     } else {
         0
     };
-    present_with_test_button(&view, web, test_button, move |response| {
+    present_with_test_button(&view, web, Some(test_button), move |response| {
         finish(response == NSAlertFirstButtonReturn);
     });
 }

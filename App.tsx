@@ -1,15 +1,16 @@
 // kumiko — a malleable browser. Root composition: window, dock layout, shortcuts.
 import { mount, signal, effect, View, Text, Image, keymap, windowSize } from "nsh";
 import { DockArea, TitleBar, type DockAreaLayout, type DockNode, type DockTab, type DockDropIndicator, type DockInfo } from "nsh/base";
-import { Window, Menu } from "nsh/desktop";
+import { Window, Menu, Application, type WindowRef } from "nsh/desktop";
 import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
-  bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
+  bootstrap, createTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId, zoomTab,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, HistoryPanel, DownloadsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
 import type { PageZoomCommand } from "./src/zoom";
+import { handleQuitRequest, requestCloseTab, requestWindowClose } from "./src/closeflow";
 import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
 
@@ -64,6 +65,10 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
   } as any;
 }
 
+// the main window's ref, captured when it opens: close arbitration vetoes
+// the close button (closeOnPress false) and closes imperatively on approval
+let mainWindowRef: WindowRef | null = null;
+
 const TOOL_PANEL_COMPONENTS: Record<string, () => any> = {
   tabs: TabsPanel,
   favorites: FavoritesPanel,
@@ -88,7 +93,7 @@ function closeActiveOrSleep() {
   if (!id) return;
   const t = tabs()[id];
   if (!t) return;
-  if (t.kind === "normal") closeTab(id);
+  if (t.kind === "normal") requestCloseTab(id, "keyboard");
   else sleepTab(id); // pinned/favorites: sleep instead of close
 }
 
@@ -272,6 +277,17 @@ function App() {
         ],
       },
     ]);
+  });
+
+  // application quit interception: batch-probe every awake live document
+  // before the quit proceeds. repeated quit requests coalesce inside closeflow.
+  effect(() => {
+    return Application.on("quitRequest", () => {
+      handleQuitRequest(
+        () => Application.quit(),
+        () => Application.cancelQuitRequest(),
+      );
+    });
   });
 
   // app-wide shortcuts, bound once for the component's lifetime
@@ -640,7 +656,17 @@ bootstrap().then(() => {
 });
 
 mount(() => (
-  <Window id="main" title="kumiko" defaultSize={{ width: 1680, height: 1050 }} titleBar={{ style: "hidden" }}>
+  <Window
+    id="main"
+    title="kumiko"
+    defaultSize={{ width: 1680, height: 1050 }}
+    titleBar={{ style: "hidden" }}
+    closeOnPress={false}
+    onClosePress={() => requestWindowClose(() => mainWindowRef?.close())}
+    ref={(ref) => {
+      mainWindowRef = ref;
+    }}
+  >
     <App />
   </Window>
 ));

@@ -248,8 +248,14 @@ test("closing the active tab focuses the previously used tab", async () => {
   await app.keyboard.press("mod+1");
   await app.keyboard.press("mod+3");
   await app.keyboard.press("mod+w");
+  // close protection is asynchronous: while the first close probes, a repeated
+  // mod+w coalesces into it instead of closing the next tab. wait for the
+  // commit before pressing again, as a real user's second keystroke would
+  // land after the tab visibly closed.
+  await app.wait(1300);
+  expect(app.shows("text:Gamma")).toBe(false);
   await app.keyboard.press("mod+w");
-  await app.wait(600);
+  await app.wait(1300);
   expect(app.shows("text:Alpha")).toBe(false);
   expect(app.shows("text:Beta")).toBe(true);
   expect(app.shows("text:Gamma")).toBe(false);

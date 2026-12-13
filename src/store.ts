@@ -1,7 +1,7 @@
 // kumiko operations: every mutation of tabs, spaces and the dock layout.
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
-import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isBrowserPanel, Tree } from "./tree";
+import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, Tree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
   isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisible, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
@@ -19,8 +19,7 @@ import { nextPageZoom, pageZoomOf, type PageZoomCommand } from "./zoom";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
-export { centerOf, findGroupOfPanel, allGroupsInCenter, isBrowserPanel };
-export type { Tree };
+export { centerOf, findGroupOfPanel, allGroupsInCenter };
 export {
   tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
   newNodeId, panelsOptions, scheduleSave, bootstrap, closedStack, touchTabMru, history,
@@ -323,14 +322,6 @@ export function togglePin(id: string) {
 }
 
 // close every normal tab of the active space except the kept ids;
-// pinned and favorite tabs are never touched
-export function closeOtherTabs(keepIds: Set<string>) {
-  const sid = activeSpaceId();
-  for (const t of Object.values(tabs())) {
-    if (t.kind === "normal" && t.spaceId === sid && !keepIds.has(t.id)) closeTab(t.id);
-  }
-}
-
 export function sleepTab(id: string) {
   const t = tabs()[id];
   if (!t || t.sleeping) return;

@@ -4,10 +4,11 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog, Button } from "nsh/base";
 import type { TabKind } from "../store";
 import {
-  tabs, spaces, activeSpaceId, activateTab, closeTab, sleepTab, tabOnScreen,
+  tabs, spaces, activeSpaceId, activateTab, sleepTab, tabOnScreen,
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
-  togglePin, closeOtherTabs, duplicateTab, addFavorite, renameSpace, setSpaceIcon, deleteSpace,
+  togglePin, duplicateTab, addFavorite, renameSpace, setSpaceIcon, deleteSpace,
 } from "../store";
+import { closeOthers, requestCloseTab } from "../closeflow";
 import {
   rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs, registerRef,
   spaceDrag, spaceRefs, spacesGridRootRef, spacesGridProbeRef, spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
@@ -127,7 +128,7 @@ function sleepCloseItems(n: number, ids: string[], tabId: string, kind: TabKind 
     ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of ids) sleepTab(id); selectedTabIds.set(new Set()); } }
     : { label: "Sleep", onSelect: () => sleepTab(tabId) };
   if (kind !== "normal") return [sleep];
-  return [sleep, { label: "Close", destructive: true, onSelect: () => closeTab(tabId) }];
+  return [sleep, { label: "Close", destructive: true, onSelect: () => requestCloseTab(tabId, "context-menu") }];
 }
 
 // closes the active space's normal tabs outside the kept set, when any exist
@@ -136,7 +137,7 @@ function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean): M
   return [{
     label: n > 1 ? "Close Unselected Tabs" : "Close Other Tabs",
     destructive: true,
-    onSelect: () => { closeOtherTabs(new Set(ids)); selectedTabIds.set(new Set()); },
+    onSelect: () => { closeOthers(new Set(ids), "close-others"); selectedTabIds.set(new Set()); },
   }];
 }
 
@@ -247,7 +248,7 @@ function TabRow(props: { tabId: string }) {
       )}
       {tt.kind === "normal" && hovered() && (
         <Button
-          onPress={() => closeTab(props.tabId)}
+          onPress={() => requestCloseTab(props.tabId, "tab-button")}
           class="px-1 rounded hover:bg-background"
           accessibilityLabel="Close tab"
         >

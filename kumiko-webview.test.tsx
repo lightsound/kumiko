@@ -14,7 +14,7 @@ test("custom webview native and browser-integration behaviors", async () => {
   // context menu, then paste the PDF's file URL back into the harness while it
   // is still mid-run. That paste is NSH's documented exact-path file grant for
   // the byte verification.
-  for (let step = 0; step < 1200 && !line; step += 1) {
+  for (let step = 0; step < 2100 && !line; step += 1) {
     const texts = app.texts();
     if (!chosePdfMenuItem && texts.some((text) => text === "PDFSTAGE menu-ready")) {
       await app.rightClick("id:phase2-web");
@@ -48,4 +48,4 @@ test("custom webview native and browser-integration behaviors", async () => {
   }
   expect(line).toBe("PHASE2 PASS");
   console.log("PHASE2 DETAILS:", JSON.stringify(app.texts()));
-}, 150_000);
+}, 270_000);

@@ -13,6 +13,8 @@ import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadSiteSettings, rememberSitePermission, rememberSiteZoom, sitePermissionSnapshot, siteSettings } from "./src/sitesettings";
+import { webRefs } from "./src/webrefs";
+import { handleCloseProbeResult, handleQuitRequest, invalidateCloseProbe, requestWindowClose, resetCloseFlowStateForTests, setCloseFlowHooksForTests } from "./src/closeflow";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -224,6 +226,49 @@ function popupHtml(): string {
       try { window.localStorage.setItem('kumiko-popup-storage', 'yes'); } catch (e) {}
       const child = window.open(url, '_blank', 'width=420,height=360,left=80,top=90');
       const result = { opened: !!child, url, innerUrl, label: labelText, autoClose: !!autoClose };
+      window.popupProbe.calls.push(result);
+      return result;
+    };
+    // Close-protection popups. A heartbeat in document.title is the only
+    // output channel popups have (no evaluate bridge), so every fixture
+    // reports aliveness and handler execution through it: the native KVO
+    // copies titles into popupWindow events.
+    window.openClosePopup = function(label, kind) {
+      const labelText = String(label);
+      const kindText = String(kind);
+      let handler = '';
+      if (kindText === 'preventdefault') {
+        handler = 'window.addEventListener("beforeunload",function(e){e.preventDefault();flag("pd");});';
+      } else if (kindText === 'returnvalue') {
+        handler = 'window.addEventListener("beforeunload",function(e){e.returnValue="x";flag("rv");});';
+      } else if (kindText === 'attrstring') {
+        handler = 'window.onbeforeunload=function(e){flag("attr");return "x";};';
+      } else if (kindText === 'frame') {
+        // the srcdoc html is base64 because nested quote escaping through three
+        // document generations is unverifiable; atob decodes it inside the popup
+        handler = 'var f=document.createElement("iframe");' +
+          'f.srcdoc=atob("PHNjcmlwdD53aW5kb3cuYWRkRXZlbnRMaXN0ZW5lcignYmVmb3JldW5sb2FkJyxmdW5jdGlvbihlKXtlLnByZXZlbnREZWZhdWx0KCk7aWYocGFyZW50LmZsYWcpcGFyZW50LmZsYWcoJ2ZyYW1lY2FuY2VsJyk7fSk7aWYocGFyZW50LmZsYWcpcGFyZW50LmZsYWcoJ2ZyYW1lcmVhZHknKTs8L3NjcmlwdD5m");' +
+          'document.body.appendChild(f);';
+      } else if (kindText === 'navigate') {
+        handler = 'window.addEventListener("beforeunload",function(e){e.preventDefault();flag("navtry");location.href="about:blank";});';
+      } else if (kindText === 'dialogs') {
+        handler = 'window.addEventListener("beforeunload",function(e){e.preventDefault();' +
+          'alert("x");flag("alertdone");' +
+          'var c=confirm("x");flag("confirm"+c);' +
+          'var p=prompt("x","d");flag("prompt"+p);' +
+          '});';
+      } else if (kindText === 'hang') {
+        handler = 'window.addEventListener("beforeunload",function(e){e.preventDefault();var end=Date.now()+2000;while(Date.now()<end){}flag("hangdone");});';
+      }
+      const popupSource = '<!doctype html><html><head><meta charset="utf-8"><title>cp boot</title></head><body>cp<scr' + 'ipt>' +
+        'var flags=[];var n=0;' +
+        'function flag(x){if(flags.indexOf(x)===-1)flags.push(x);}' +
+        'setInterval(function(){n++;document.title="KUMIKO cp-' + labelText.replace(/[^a-z0-9-]/g, '') + ' hb="+n+" "+flags.join(",");},150);' +
+        handler +
+        '</scr' + 'ipt></body></html>';
+      const url = URL.createObjectURL(new Blob([popupSource], { type: 'text/html' }));
+      const child = window.open(url, '_blank', 'width=420,height=360,left=80,top=90');
+      const result = { opened: !!child, url, label: labelText, kind: kindText };
       window.popupProbe.calls.push(result);
       return result;
     };
@@ -1056,6 +1101,271 @@ async function incognitoPermissionMemoryProbe() {
   note("incognito notification permission neither read nor wrote persistent memory");
 }
 
+// ——— best-effort close protection probes ———
+//
+// Popups have no evaluate channel, so every popup fixture reports through
+// document.title heartbeats ("KUMIKO cp-<label> hb=<n> <flags>"). The flags
+// prove handler execution; a continuing heartbeat proves the document lives.
+
+function cpLatestTitle(id: number): string {
+  const titles = popupWindows.filter((event) => event.id === id && event.phase === "title").map((event) => event.title ?? "");
+  return titles[titles.length - 1] ?? "";
+}
+
+function cpHeartbeat(id: number): number {
+  const match = / hb=(\d+)/.exec(cpLatestTitle(id));
+  return match ? Number(match[1]) : 0;
+}
+
+const cpCreations: number[] = [];
+
+async function cpBudgetGate() {
+  // The shared window-creation budget admits three popups per ten seconds;
+  // close-protection probes pace themselves instead of tripping it.
+  for (;;) {
+    const now = Date.now();
+    const recent = cpCreations.filter((at) => now - at < 10_000);
+    if (recent.length < 3) break;
+    await sleep(10_300 - (now - recent[0]));
+  }
+  cpCreations.push(Date.now());
+}
+
+async function cpOpen(label: string, kind: string): Promise<{ id: number; url: string }> {
+  await cpBudgetGate();
+  const opened = await evaluate<{ opened: boolean; url: string }>(`window.openClosePopup(${JSON.stringify(label)}, ${JSON.stringify(kind)})`);
+  assert(opened.opened, `close-probe popup ${label} did not open`);
+  await until(() => popupWindows.some((event) => event.phase === "open" && event.url === opened.url), `cp ${label} open event`);
+  const openEvent = popupWindows.find((event) => event.phase === "open" && event.url === opened.url);
+  assert(openEvent, `cp ${label} open record missing`);
+  await until(() => cpHeartbeat(openEvent.id) >= 1, `cp ${label} first heartbeat`);
+  return { id: openEvent.id, url: opened.url };
+}
+
+function cpProbeEvents(id: number, phase: string): number {
+  return popupWindows.filter((event) => event.id === id && event.phase === phase).length;
+}
+
+async function cpAssertAlive(id: number, label: string) {
+  const before = cpHeartbeat(id);
+  assert(before >= 1, `cp ${label} had no heartbeat to compare`);
+  await until(() => cpHeartbeat(id) > before, `cp ${label} heartbeat advance after Stay`, 3000);
+}
+
+// one full protected-popup cycle: close press, confirmation, Stay, proof of
+// life, second close press, Leave, teardown. flag, when given, is the
+// heartbeat marker proving the page-side handler actually executed.
+async function cpProtectedCycle(label: string, kind: string, flag?: string) {
+  assert(web, "web view ref missing");
+  const { id } = await cpOpen(label, kind);
+  web.closePopup(id);
+  await until(() => cpProbeEvents(id, "closeconfirm") === 1, `cp ${label} close confirmation`);
+  assert(cpProbeEvents(id, "close") === 0, `cp ${label} closed before its confirmation was answered`);
+  if (flag) await until(() => cpLatestTitle(id).includes(flag), `cp ${label} handler execution flag`);
+  web.answerPopupClose(id, false);
+  await sleep(400);
+  assert(cpProbeEvents(id, "close") === 0, `cp ${label} closed despite Stay`);
+  await cpAssertAlive(id, label);
+  web.closePopup(id);
+  await until(() => cpProbeEvents(id, "closeconfirm") === 2, `cp ${label} second close confirmation`);
+  web.answerPopupClose(id, true);
+  await until(() => cpProbeEvents(id, "close") === 1, `cp ${label} close after Leave`);
+}
+
+async function closeProtectionProbes() {
+  assert(web, "web view ref missing");
+  // the popup opener page was replaced long ago; load it again for the probes
+  const loadsBeforeOpener = loads;
+  html.set(popupHtml());
+  await until(() => loads > loadsBeforeOpener, "close-probe opener reload");
+  await sleep(200);
+  assert((await evaluate<boolean>("typeof window.openClosePopup === 'function'")) === true, "close-probe opener did not initialize");
+
+  // 1. no handler: the probe answers fast and the popup closes without any confirmation
+  {
+    const { id } = await cpOpen("fast", "none");
+    const started = Date.now();
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp fast close");
+    const elapsed = Date.now() - started;
+    assert(cpProbeEvents(id, "closeconfirm") === 0, "unprotected popup still showed a confirmation");
+    assert(elapsed < 2500, `unprotected popup close took ${elapsed}ms`);
+    note(`unprotected popup closed in ${elapsed}ms without confirmation`);
+  }
+
+  // 2. preventDefault detection + repeated close presses coalesce into one confirmation
+  {
+    const { id } = await cpOpen("pd", "preventdefault");
+    web.closePopup(id);
+    web.closePopup(id);
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "closeconfirm") === 1, "cp pd close confirmation");
+    await sleep(300);
+    assert(cpProbeEvents(id, "closeconfirm") === 1, `repeated close presses showed ${cpProbeEvents(id, "closeconfirm")} confirmations`);
+    assert(cpProbeEvents(id, "closeprobe") === 1, `repeated close presses started ${cpProbeEvents(id, "closeprobe")} probes`);
+    await until(() => cpLatestTitle(id).includes("pd"), "cp pd handler execution flag");
+    note("preventDefault detected; repeated close presses coalesced");
+    web.answerPopupClose(id, false);
+    await sleep(400);
+    assert(cpProbeEvents(id, "close") === 0, "cp pd closed despite Stay");
+    await cpAssertAlive(id, "pd");
+    note("Stay left the protected popup alive");
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "closeconfirm") === 2, "cp pd second confirmation");
+    web.answerPopupClose(id, true);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp pd close after Leave");
+    note("Leave closed the protected popup");
+  }
+
+  // 3. returnValue assignment detection
+  await cpProtectedCycle("rv", "returnvalue", "rv");
+  note("returnValue assignment detected; full Stay/Leave cycle clean");
+
+  // 4. attribute handler returning a string detection
+  await cpProtectedCycle("attr", "attrstring", "attr");
+  note("attribute return string detected; full Stay/Leave cycle clean");
+
+  // 5. same-origin iframe cancellation aggregates into the popup's verdict
+  {
+    const { id } = await cpOpen("frame", "frame");
+    await until(() => cpLatestTitle(id).includes("frameready"), "cp frame iframe script execution");
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "closeconfirm") === 1, "cp frame close confirmation");
+    // the frame's own handler ran inside the probe recursion and reported back
+    await until(() => cpLatestTitle(id).includes("framecancel"), "cp frame framecancel flag");
+    note("same-origin iframe beforeunload aggregated");
+    web.answerPopupClose(id, true);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp frame close after Leave");
+  }
+
+  // 6. navigation started inside beforeunload is cancelled by the close guard:
+  // the document survives the whole exchange with its heartbeats intact
+  {
+    const { id } = await cpOpen("nav", "navigate");
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "closeconfirm") === 1, "cp nav close confirmation");
+    await until(() => cpLatestTitle(id).includes("navtry"), "cp nav handler execution flag");
+    web.answerPopupClose(id, false);
+    await cpAssertAlive(id, "nav");
+    assert((await Promise.resolve(cpLatestTitle(id))).includes("hb="), "cp nav title malformed");
+    // about:blank would have committed instantly had the guard missed it;
+    // the continuing original heartbeat is the proof of cancellation
+    note("navigation during beforeunload cancelled by the guard");
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "closeconfirm") === 2, "cp nav second confirmation");
+    web.answerPopupClose(id, true);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp nav close after Leave");
+  }
+
+  // 7. alert/confirm/prompt inside beforeunload never appear; they auto-complete
+  {
+    const { id } = await cpOpen("dlg", "dialogs");
+    web.closePopup(id);
+    // if any dialog sheeted instead of auto-completing, the handler would
+    // block and neither the flags nor the confirmation would ever arrive
+    await until(() => cpProbeEvents(id, "closeconfirm") === 1, "cp dlg close confirmation", 4000);
+    await until(() => cpLatestTitle(id).includes("alertdone"), "cp dlg alert autocompleted");
+    assert(cpLatestTitle(id).includes("confirmfalse"), `cp dlg confirm answer ${cpLatestTitle(id)}`);
+    assert(cpLatestTitle(id).includes("promptnull"), `cp dlg prompt answer ${cpLatestTitle(id)}`);
+    note("alert/confirm/prompt inside beforeunload auto-completed without UI");
+    web.answerPopupClose(id, true);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp dlg close after Leave");
+  }
+
+  // 8. a hung handler cannot wedge the close: the native timeout fails open.
+  // the fixture busy-loops two seconds; the close must land well before that.
+  {
+    const { id } = await cpOpen("hang", "hang");
+    const started = Date.now();
+    web.closePopup(id);
+    await until(() => cpProbeEvents(id, "close") === 1, "cp hang close through timeout", 4000);
+    const elapsed = Date.now() - started;
+    assert(elapsed < 1800, `hung handler close took ${elapsed}ms (timeout did not fire)`);
+    assert(cpProbeEvents(id, "closeconfirm") === 0, "hung handler still showed a confirmation");
+    note(`hung handler closed in ${elapsed}ms through the native timeout`);
+    // the busy loop keeps the content process occupied briefly after teardown;
+    // give it back before the tab-level probes need evaluation again
+    await sleep(2200);
+  }
+
+  note("popup close protection probes complete");
+}
+
+async function closeFlowIntegrationProbes() {
+  // The TS close-flow state machine against the real native probe: the harness
+  // webview is registered as a live ref of the seeded integration tab, and the
+  // confirmation seam is harness-controlled instead of the AlertDialog.
+  assert(web, "web view ref missing");
+  webRefs.set(SOURCE_TAB_ID, web);
+  try {
+    // unprotected page: window close resolves without any confirmation
+    await evaluate<string>("window.__cpHandler && window.removeEventListener('beforeunload', window.__cpHandler); window.__cpHandler = null; 'disarmed'");
+    let closes = 0;
+    let confirms = 0;
+    setCloseFlowHooksForTests({ confirm: async () => { confirms += 1; return true; } });
+    requestWindowClose(() => { closes += 1; });
+    await until(() => closes === 1, "unprotected window close final action", 4000);
+    assert(confirms === 0, `unprotected window close still confirmed ${confirms}x`);
+    note("closeflow unprotected window close resolved without confirmation");
+
+    // protected page + Leave: one aggregate confirmation, then the final action
+    await evaluate<string>(`if (!window.__cpHandler) { window.__cpHandler = function(e){ e.preventDefault(); }; window.addEventListener('beforeunload', window.__cpHandler); } 'armed'`);
+    closes = 0;
+    let confirmCounts: number[] = [];
+    setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return true; } });
+    requestWindowClose(() => { closes += 1; });
+    await until(() => closes === 1, "protected window close final action after Leave", 4000);
+    assert(confirmCounts.length === 1 && confirmCounts[0] === 1, `window close confirmations ${JSON.stringify(confirmCounts)}`);
+    note("closeflow protected window close confirmed once and closed after Leave");
+
+    // protected page + Stay: no final action, the document survives, and a
+    // later close request starts a fresh probe rather than wedging
+    closes = 0;
+    confirmCounts = [];
+    setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return false; } });
+    requestWindowClose(() => { closes += 1; });
+    await until(() => confirmCounts.length === 1, "window close confirmation shown", 4000);
+    await sleep(400);
+    assert(closes === 0, "window close final action fired despite Stay");
+    const alive = await evaluate<string>("typeof window.addEventListener");
+    assert(alive === "function", "document did not survive Stay");
+    // repeated mass-close requests coalesce while a decision is pending
+    confirmCounts = [];
+    let altCloses = 0;
+    setCloseFlowHooksForTests({ confirm: async () => true });
+    requestWindowClose(() => { closes += 1; });
+    requestWindowClose(() => { altCloses += 1; });
+    handleQuitRequest(() => { altCloses += 1; }, () => {});
+    await until(() => closes === 1, "coalesced window close final action", 4000);
+    assert(altCloses === 0, `coalesced requests ran extra final actions ${altCloses}`);
+    note("closeflow Stay survived; repeated window/quit requests coalesced");
+
+    // navigation invalidation: a navigation landing mid-probe fails the close
+    // open rather than asking about a document already leaving. the handler
+    // busy-waits so the probe is still in flight when invalidation arrives;
+    // its late protected answer must then be discarded with the dead entry.
+    await evaluate<string>(`window.__cpHandler = function(e){ var end = Date.now() + 400; while (Date.now() < end) {} e.preventDefault(); }; window.addEventListener('beforeunload', window.__cpHandler); 'slow-armed'`);
+    closes = 0;
+    confirmCounts = [];
+    setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return false; } });
+    requestWindowClose(() => { closes += 1; });
+    await sleep(150); // mid-probe: the busy handler still owns the evaluation
+    invalidateCloseProbe(SOURCE_TAB_ID, "navigation");
+    await until(() => closes === 1, "invalidated window close final action", 4000);
+    assert(confirmCounts.length === 0, `invalidated probe still confirmed ${JSON.stringify(confirmCounts)}`);
+    await sleep(500); // let the late protected answer arrive and be discarded
+    assert(closes === 1, `late probe answer ran the final action again (${closes}x)`);
+    note("closeflow navigation invalidation failed open; late answer discarded");
+
+    // teardown: remove the handler so later probes are unaffected
+    await evaluate<string>("window.removeEventListener('beforeunload', window.__cpHandler); window.__cpHandler = null; 'disarmed'");
+  } finally {
+    resetCloseFlowStateForTests();
+    webRefs.delete(SOURCE_TAB_ID);
+  }
+  note("closeflow integration probes complete");
+}
+
 async function zoomPersistenceProbes() {
   zoomPersistenceVisible.set(true);
   await until(() => zoomFirstProbeLoads > 0 && zoomFirstWeb != null, "first zoom persistence webview load", 10000);
@@ -1283,8 +1593,10 @@ async function run() {
     await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openA.id && (event.title ?? "").includes("opener=yes")), "manual-a opener proof");
     await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openB.id && (event.title ?? "").includes("opener=yes")), "manual-b opener proof");
     note("two simultaneous popups tracked independently");
-    // NSWindow.close() is the same ordinary close path the red button takes:
-    // both produce windowWillClose:. This is the automatable user-close proxy.
+    // closePopup drives performClose:, the documented user-close path: it
+    // consults windowShouldClose: exactly like the red button, so the close
+    // probe runs first. these pages install no beforeunload handler, so the
+    // probe answers unprotected within milliseconds and approval closes.
     web.closePopup(openA.id);
     await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openA.id), "manual-a native close");
     const closeA = popupWindows.find((event) => event.phase === "close" && event.id === openA.id);
@@ -1579,6 +1891,8 @@ async function run() {
 
     await notificationProbes();
     await zoomPersistenceProbes();
+    await closeProtectionProbes();
+    await closeFlowIntegrationProbes();
     for (const origin of [ZOOM_ORIGIN, "http://127.0.0.1:18080", "http://deny.localhost:18080", PRIVATE_NOTIFICATION_ORIGIN]) {
       forgetSiteSettings(origin);
     }
@@ -1652,6 +1966,7 @@ function Harness() {
           openNavUrl(event.url, SOURCE_TAB_ID, {}, harnessExternalOpenDeps);
         }}
         onPopupWindow={(event) => popupWindows.push({ ...event })}
+        onCloseProbe={(event) => handleCloseProbeResult(SOURCE_TAB_ID, event)}
         onOpenInNewTab={(event) => {
           newTabs.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true }, harnessExternalOpenDeps);

@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod close_probe;
 mod content_blocking;
 mod dialogs;
 mod downloads;
@@ -277,6 +278,12 @@ struct KumikoWebIvars {
     window_creations: Rc<RefCell<VecDeque<Instant>>>,
     /// Whether this component reused the prewarmed persistent-store webview.
     prewarm_adopted: Cell<bool>,
+    /// The token of the close probe currently guarding this document, if any.
+    /// While set, navigation policy cancels every navigation and new-window
+    /// creation, JavaScript dialogs auto-complete, and downloads are refused:
+    /// the closest documented approximation of WebKit's internal dismissal
+    /// guards. It is cleared only by a matching endCloseProbe or by teardown.
+    close_guard: Cell<Option<u64>>,
 }
 
 /// The context of kumiko's own KVO registrations. Using this observer class's
@@ -418,6 +425,14 @@ define_class!(
             action: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
+            // While a close probe owns this document, no navigation may leave
+            // or reshape it: the guard is the documented-policy approximation
+            // of WebKit's internal navigation-disabler during beforeunload.
+            if self.ivars().close_guard.get().is_some() {
+                // WKNavigationActionPolicyCancel = 0.
+                decide.call((0isize,));
+                return;
+            }
             // SAFETY: WebKit's documented API (WKNavigationAction, WKFrameInfo,
             // WKSecurityOrigin and NSURLRequest).
             let (new_window, main_frame, url, scheme, navigation_type, modifiers, source_origin) = unsafe {
@@ -704,6 +719,12 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
         ) {
+            // A file picker is modal page UI too; it must not appear during a
+            // close probe. Answer with no files, as a cancel would.
+            if self.ivars().close_guard.get().is_some() {
+                complete.call((std::ptr::null_mut(),));
+                return;
+            }
             // SAFETY: WebKit's documented WKOpenPanelParameters.
             let (multiple, folders) = unsafe {
                 let multiple: Bool = msg_send![parameters, allowsMultipleSelection];
@@ -722,6 +743,14 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn()>,
         ) {
+            // JavaScript dialogs must never appear while a close probe owns
+            // the document: complete them invisibly, as WebKit's internal
+            // dismissal guards do. alert has no answer, confirm is false,
+            // prompt is nil.
+            if self.ivars().close_guard.get().is_some() {
+                complete.call(());
+                return;
+            }
             dialogs::java_script_alert(web, &message.to_string(), complete);
         }
 
@@ -734,6 +763,10 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(Bool)>,
         ) {
+            if self.ivars().close_guard.get().is_some() {
+                complete.call((Bool::NO,));
+                return;
+            }
             dialogs::java_script_confirm(web, &message.to_string(), complete);
         }
 
@@ -747,6 +780,10 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut NSString)>,
         ) {
+            if self.ivars().close_guard.get().is_some() {
+                complete.call((std::ptr::null_mut(),));
+                return;
+            }
             dialogs::java_script_prompt(
                 web,
                 &prompt.to_string(),
@@ -768,6 +805,9 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> *mut AnyObject {
+            if self.ivars().close_guard.get().is_some() {
+                return std::ptr::null_mut();
+            }
             if !admit_window_creation(&self.ivars().window_creations) {
                 log::warn!("kumiko/webview: refused popup window creation burst");
                 return std::ptr::null_mut();
@@ -797,6 +837,13 @@ define_class!(
             response: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
+            // A response arriving during a close probe belongs to a navigation
+            // the guard is freezing; cancel rather than render or download it.
+            if self.ivars().close_guard.get().is_some() {
+                // WKNavigationResponsePolicyCancel = 0.
+                decide.call((0isize,));
+                return;
+            }
             let response_target = main_frame_response_target(response);
             if let Some((scheme, url)) = response_target.as_ref()
                 && blocks_top_level_scheme(scheme, url)
@@ -833,6 +880,10 @@ define_class!(
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_download(&self, _web: &AnyObject, _action: &AnyObject, download: &AnyObject) {
+            if self.ivars().close_guard.get().is_some() {
+                close_probe::cancel_download_object(download);
+                return;
+            }
             self.ivars().downloads.adopt(download);
         }
 
@@ -843,6 +894,10 @@ define_class!(
             _response: &AnyObject,
             download: &AnyObject,
         ) {
+            if self.ivars().close_guard.get().is_some() {
+                close_probe::cancel_download_object(download);
+                return;
+            }
             self.ivars().downloads.adopt(download);
         }
 
@@ -927,6 +982,7 @@ impl KumikoWebHandler {
             opened_file_loads: RefCell::new(HashSet::new()),
             window_creations: Rc::new(RefCell::new(VecDeque::new())),
             prewarm_adopted: Cell::new(false),
+            close_guard: Cell::new(None),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -963,6 +1019,20 @@ impl KumikoWebHandler {
         self.ivars()
             .cx
             .emit("progress", json!({ "progress": progress }));
+    }
+
+    /// Arms the tokened close guard. A newer token supersedes an older one;
+    /// the guard is never visible to page JavaScript.
+    fn begin_close_guard(&self, token: u64) {
+        self.ivars().close_guard.set(Some(token));
+    }
+
+    /// Clears the close guard exactly once per token. A mismatched or stale
+    /// token must never clear another probe's guard.
+    fn end_close_guard(&self, token: u64) {
+        if self.ivars().close_guard.get() == Some(token) {
+            self.ivars().close_guard.set(None);
+        }
     }
 
     /// Stops this component's CoreLocation service before the web object graph
@@ -1481,6 +1551,26 @@ impl WebState {
             }
             return;
         }
+        if name == "answerPopupClose" {
+            let id = args
+                .get("id")
+                .and_then(|id| id.as_u64())
+                .and_then(|id| usize::try_from(id).ok());
+            if let Some(id) = id {
+                let leave = args
+                    .get("leave")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                if !popup::answer_close(id, leave) {
+                    log::warn!(
+                        "kumiko/webview: ignored answerPopupClose without a confirmation for popup {id}"
+                    );
+                }
+            } else {
+                log::warn!("kumiko/webview: ignored invalid answerPopupClose command");
+            }
+            return;
+        }
         if name == "cancelDownload" {
             let id = args.get("id").and_then(|id| id.as_str());
             if let Some(id) = id {
@@ -1559,6 +1649,24 @@ impl WebState {
                 if let Some(src) = args.get("src").and_then(|src| src.as_str()) {
                     self.handler.mark_shell_file_load(src);
                     load_with_headers(&web, src, args.get("headers"));
+                }
+            }
+            "beginCloseProbe" => {
+                if let Some(token) = close_probe_token(args) {
+                    self.handler.begin_close_guard(token);
+                    let cx = self.cx.clone();
+                    close_probe::run_probe(&web, move |verdict| {
+                        emit_close_probe(&cx, token, verdict);
+                    });
+                } else {
+                    log::warn!("kumiko/webview: ignored invalid beginCloseProbe command");
+                }
+            }
+            "endCloseProbe" => {
+                if let Some(token) = close_probe_token(args) {
+                    self.handler.end_close_guard(token);
+                } else {
+                    log::warn!("kumiko/webview: ignored invalid endCloseProbe command");
                 }
             }
             "startDownload" => start_download(&web, &self.downloads, args),
@@ -1729,6 +1837,51 @@ fn set_web_observation(web: &AnyObject, observer: &KumikoWebObserver, add: bool)
                     context: kumiko_kvo_context()
                 ];
             }
+        }
+    }
+}
+
+/// The token of a close-probe command: a positive integer small enough to
+/// survive the JSON number round trip exactly.
+fn close_probe_token(args: &JsonValue) -> Option<u64> {
+    let raw = args.get("token")?;
+    if let Some(token) = raw.as_u64() {
+        return (token > 0).then_some(token);
+    }
+    let float = raw.as_f64()?;
+    (float.fract() == 0.0 && float >= 1.0 && float < 9.0e15).then_some(float as u64)
+}
+
+/// Emits the fixed-shape probe verdict. Nothing page-controlled crosses here:
+/// a cancel boolean, clamped counts, or a fixed error kind.
+fn emit_close_probe(cx: &ComponentContext, token: u64, verdict: close_probe::ProbeVerdict) {
+    match verdict {
+        close_probe::ProbeVerdict::Result {
+            cancel,
+            frames_probed,
+            inaccessible_frames,
+            errors,
+        } => cx.emit(
+            "closeProbe",
+            json!({
+                "token": token,
+                "result": {
+                    "cancel": cancel,
+                    "framesProbed": frames_probed,
+                    "inaccessibleFrames": inaccessible_frames,
+                    "errors": errors,
+                },
+            }),
+        ),
+        close_probe::ProbeVerdict::Unsupported => cx.emit(
+            "closeProbe",
+            json!({ "token": token, "error": "unsupported" }),
+        ),
+        close_probe::ProbeVerdict::Invalid => {
+            cx.emit("closeProbe", json!({ "token": token, "error": "invalid" }))
+        }
+        close_probe::ProbeVerdict::Native => {
+            cx.emit("closeProbe", json!({ "token": token, "error": "native" }))
         }
     }
 }

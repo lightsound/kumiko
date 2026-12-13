@@ -22,7 +22,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
+    NSAlert, NSAlertSecondButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSView,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSKeyValueObservingOptions, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -31,8 +32,8 @@ use objc2_foundation::{
 use serde_json::json;
 
 use super::{
-    admit_window_creation, as_view, blocks_top_level_scheme, class, forwarded_object, web_url,
-    webkit,
+    admit_window_creation, as_view, blocks_top_level_scheme, class, close_probe, forwarded_object,
+    web_url, webkit,
 };
 
 thread_local! {
@@ -41,6 +42,17 @@ thread_local! {
     /// the thread-local is therefore a lifetime registry, not shared state.
     static POPUPS: RefCell<HashMap<usize, PopupState>> = RefCell::new(HashMap::new());
     static NEXT_POPUP_ID: Cell<usize> = const { Cell::new(1) };
+    /// Close-probe tokens of popups. They are correlation ids inside native
+    /// memory only — never exposed to page JavaScript.
+    static NEXT_CLOSE_TOKEN: Cell<u64> = const { Cell::new(1) };
+}
+
+fn next_close_token() -> u64 {
+    NEXT_CLOSE_TOKEN.with(|next| {
+        let token = next.get();
+        next.set(token.saturating_add(1).max(1));
+        token
+    })
 }
 
 struct PopupState {
@@ -130,6 +142,16 @@ struct KumikoPopupIvars {
     /// Nested popups share the originating component's window-creation burst
     /// budget instead of receiving a fresh allowance per popup.
     window_creations: Rc<RefCell<VecDeque<Instant>>>,
+    /// The token of the close probe currently guarding this popup, if any.
+    /// Popups have no browser-shell owner, so the whole close probe/timeout/
+    /// confirmation flow is native and self-contained; the token correlates
+    /// late probe answers and the timeout with the request they belong to.
+    close_token: Cell<Option<u64>>,
+    /// A native close confirmation alert is currently presented.
+    close_confirming: Cell<bool>,
+    /// The presented close confirmation, kept so browser chrome can answer it
+    /// through its real buttons in harness runs.
+    close_alert: RefCell<Option<Retained<NSAlert>>>,
 }
 
 define_class!(
@@ -154,6 +176,14 @@ define_class!(
             action: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
+            // The close guard freezes the document exactly as it does in the
+            // tab webview: no navigation may proceed while a close decision
+            // is pending.
+            if self.ivars().close_token.get().is_some() {
+                // WKNavigationActionPolicyCancel = 0.
+                decide.call((0isize,));
+                return;
+            }
             // SAFETY: WebKit's documented WKNavigationAction, WKFrameInfo and
             // NSURLRequest API.
             let (new_window, main_frame, url, scheme, navigation_type, request) = unsafe {
@@ -249,6 +279,9 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> *mut AnyObject {
+            if self.ivars().close_token.get().is_some() {
+                return std::ptr::null_mut();
+            }
             if !admit_window_creation(&self.ivars().window_creations) {
                 log::warn!("kumiko/webview popup: refused nested popup burst");
                 return std::ptr::null_mut();
@@ -284,6 +317,10 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn()>,
         ) {
+            if self.ivars().close_token.get().is_some() {
+                complete.call(());
+                return;
+            }
             super::dialogs::java_script_alert(web, &message.to_string(), complete);
         }
 
@@ -296,6 +333,10 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(Bool)>,
         ) {
+            if self.ivars().close_token.get().is_some() {
+                complete.call((Bool::NO,));
+                return;
+            }
             super::dialogs::java_script_confirm(web, &message.to_string(), complete);
         }
 
@@ -309,6 +350,10 @@ define_class!(
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut NSString)>,
         ) {
+            if self.ivars().close_token.get().is_some() {
+                complete.call((std::ptr::null_mut(),));
+                return;
+            }
             super::dialogs::java_script_prompt(
                 web,
                 &prompt.to_string(),
@@ -317,6 +362,21 @@ define_class!(
             );
         }
 
+
+        /// The red close button (and `performClose:`, its automatable proxy)
+        /// consults the delegate before closing. The close is always vetoed
+        /// here: the best-effort probe decides asynchronously, and approval
+        /// closes through plain `close()`, which documentedly does not consult
+        /// this method — so no reentrancy flag is needed. Repeated presses
+        /// coalesce into the pending decision.
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _window: &NSWindow) -> Bool {
+            if self.ivars().close_token.get().is_some() || self.ivars().close_confirming.get() {
+                return Bool::NO;
+            }
+            request_close(self.ivars().id);
+            Bool::NO
+        }
 
         /// The red close button arrives here through NSWindow's delegate.
         #[unsafe(method(windowWillClose:))]
@@ -344,6 +404,9 @@ impl KumikoPopupHandler {
             last_title: RefCell::new(None),
             initial_blob: RefCell::new(initial_blob),
             window_creations,
+            close_token: Cell::new(None),
+            close_confirming: Cell::new(false),
+            close_alert: RefCell::new(None),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -616,14 +679,196 @@ fn set_popup_observation(web: &AnyObject, observer: &KumikoPopupObserver, add: b
     }
 }
 
-/// Closes a popup through NSWindow's ordinary close path. Programmatic close
-/// is a verification proxy for the red button: both produce windowWillClose:.
+/// Closes a popup through `performClose:`, the documented user-close path:
+/// it consults `windowShouldClose:` exactly as the red close button does,
+/// which makes it the automatable proxy of a user close. The close probe
+/// may veto and defer the actual close; plain `close()` would bypass the
+/// delegate and must never be used for a user-close simulation.
 pub(super) fn close(id: usize) -> bool {
     let window = POPUPS.with(|popups| popups.borrow().get(&id).map(|state| state.window.clone()));
     let Some(window) = window else {
         return false;
     };
+    // SAFETY: NSWindow's documented performClose: with no sender.
+    unsafe {
+        let _: () = msg_send![&*window, performClose: std::ptr::null::<AnyObject>()];
+    }
+    true
+}
+
+/// 500 ms matches the tab close-flow timeout: long enough for ordinary
+/// beforeunload handlers, bounded enough that a hung page cannot wedge a
+/// close. Popups need it in native because no browser-shell owner exists.
+const CLOSE_TIMEOUT_NS: i64 = 500_000_000;
+
+fn popup_parts(
+    id: usize,
+) -> Option<(
+    Retained<NSWindow>,
+    Retained<AnyObject>,
+    Retained<KumikoPopupHandler>,
+)> {
+    POPUPS.with(|popups| {
+        popups.borrow().get(&id).map(|state| {
+            (
+                state.window.clone(),
+                state.web.clone(),
+                state.handler.clone(),
+            )
+        })
+    })
+}
+
+/// Starts the native self-contained close probe of one popup: guard, probe
+/// and timeout. Called only from `windowShouldClose:`, which vetoes the close
+/// and lets this flow decide asynchronously.
+fn request_close(id: usize) {
+    let Some((_window, web, handler)) = popup_parts(id) else {
+        return;
+    };
+    let token = next_close_token();
+    handler.ivars().close_token.set(Some(token));
+    emit_popup_event(
+        &handler.ivars().events,
+        id,
+        "closeprobe",
+        web_url(&web),
+        None,
+        None,
+    );
+    close_probe::run_probe(&web, move |verdict| {
+        close_probe_resolved(id, token, verdict)
+    });
+    dispatch2::DispatchQueue::main()
+        .after(
+            dispatch2::DispatchTime::NOW.time(CLOSE_TIMEOUT_NS),
+            move || {
+                close_timed_out(id, token);
+            },
+        )
+        .ok();
+}
+
+/// A late probe answer is meaningful only while its token still owns the
+/// popup's close decision.
+fn close_probe_resolved(id: usize, token: u64, verdict: close_probe::ProbeVerdict) {
+    let Some((_window, web, handler)) = popup_parts(id) else {
+        return;
+    };
+    if handler.ivars().close_token.get() != Some(token) || handler.ivars().close_confirming.get() {
+        return;
+    }
+    match verdict {
+        close_probe::ProbeVerdict::Result { cancel: true, .. } => {
+            present_close_confirmation(id, token, &web, &handler);
+        }
+        _ => approve_close(id, token),
+    }
+}
+
+/// The probe never answered (a hung page): fail open to close, as the tab
+/// close flow does. Superseded tokens and answered confirmations are ignored.
+fn close_timed_out(id: usize, token: u64) {
+    let Some((_window, _web, handler)) = popup_parts(id) else {
+        return;
+    };
+    if handler.ivars().close_token.get() != Some(token) || handler.ivars().close_confirming.get() {
+        return;
+    }
+    approve_close(id, token);
+}
+
+/// Ends the guard and closes through plain `close()`: documented to skip
+/// `windowShouldClose:`, so approval cannot veto itself. `windowWillClose:`
+/// then runs the ordinary teardown.
+fn approve_close(id: usize, token: u64) {
+    let Some((window, _web, handler)) = popup_parts(id) else {
+        return;
+    };
+    if handler.ivars().close_token.get() != Some(token) {
+        return;
+    }
+    handler.ivars().close_token.set(None);
     window.close();
+}
+
+/// Generic browser-owned confirmation. The page's `returnValue` text is never
+/// shown anywhere: it is legacy, untrusted and often blank or misleading.
+fn present_close_confirmation(
+    id: usize,
+    token: u64,
+    web: &AnyObject,
+    handler: &KumikoPopupHandler,
+) {
+    let mtm = MainThreadMarker::new().expect("popup close confirmation runs on the main thread");
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Leave this page?"));
+    alert.setInformativeText(&NSString::from_str(
+        "This page may have unsaved changes. If you leave now, those changes may be lost.",
+    ));
+    alert.addButtonWithTitle(&NSString::from_str("Stay"));
+    alert.addButtonWithTitle(&NSString::from_str("Leave"));
+    handler.ivars().close_confirming.set(true);
+    *handler.ivars().close_alert.borrow_mut() = Some(alert.clone());
+    emit_popup_event(
+        &handler.ivars().events,
+        id,
+        "closeconfirm",
+        web_url(web),
+        None,
+        None,
+    );
+    super::dialogs::present_without_test_dismissal(&alert, web, move |response| {
+        close_confirmation_answered(id, token, response == NSAlertSecondButtonReturn);
+    });
+}
+
+fn close_confirmation_answered(id: usize, token: u64, leave: bool) {
+    let Some((_window, _web, handler)) = popup_parts(id) else {
+        return;
+    };
+    if !handler.ivars().close_confirming.get() {
+        return;
+    }
+    handler.ivars().close_confirming.set(false);
+    *handler.ivars().close_alert.borrow_mut() = None;
+    if leave {
+        approve_close(id, token);
+    } else if handler.ivars().close_token.get() == Some(token) {
+        // Stay: end the guard exactly once and leave the popup untouched.
+        handler.ivars().close_token.set(None);
+    }
+}
+
+/// Answers a presented close confirmation through its real buttons, so the
+/// ordinary completion path runs. Harness-only affordance (like `close`):
+/// production browser chrome never answers for the user, and without a
+/// pending confirmation this is a no-op.
+pub(super) fn answer_close(id: usize, leave: bool) -> bool {
+    let alert = POPUPS.with(|popups| {
+        popups
+            .borrow()
+            .get(&id)
+            .and_then(|state| state.handler.ivars().close_alert.borrow().clone())
+    });
+    let Some(alert) = alert else {
+        return false;
+    };
+    // SAFETY: NSAlert's documented buttons array, NSArray's objectAtIndex: and
+    // NSControl's performClick:. Buttons are Stay at 0 and Leave at 1 in the
+    // order they were added. The click drives the real dismissal path.
+    unsafe {
+        let buttons: *mut AnyObject = msg_send![&*alert, buttons];
+        if buttons.is_null() {
+            return false;
+        }
+        let index: usize = if leave { 1 } else { 0 };
+        let button: *mut AnyObject = msg_send![buttons, objectAtIndex: index];
+        if button.is_null() {
+            return false;
+        }
+        let _: () = msg_send![button, performClick: button];
+    }
     true
 }
 

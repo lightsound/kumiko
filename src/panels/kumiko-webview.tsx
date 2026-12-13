@@ -43,7 +43,9 @@ export type KumikoWebViewPopup = { url: string };
 // otherwise invisible to NSH's window/test APIs.
 export type KumikoWebViewPopupWindow = {
   id: number;
-  phase: "open" | "title" | "close";
+  // closeprobe/closeconfirm are the native best-effort close protection
+  // phases of a user close; they exist so the harness can drive the flow.
+  phase: "open" | "title" | "close" | "closeprobe" | "closeconfirm";
   url: string;
   count: number;
   title?: string;
@@ -68,6 +70,18 @@ export type KumikoWebViewPdfSaveFailed = {
   message: string;
 };
 export type KumikoWebViewProgress = { progress: number };
+// The fixed-shape answer of a client-world close probe. Counts are browser
+// diagnostics only; no page-controlled string or object ever crosses here.
+export type KumikoWebViewCloseProbe = {
+  token: number;
+  result?: {
+    cancel: boolean;
+    framesProbed: number;
+    inaccessibleFrames: number;
+    errors: number;
+  };
+  error?: "unsupported" | "invalid" | "cancelled" | "native";
+};
 export type KumikoWebViewNotification = WebNotificationEvent;
 export type KumikoWebViewSitePermission = {
   action: "decision";
@@ -82,9 +96,13 @@ export type KumikoWebViewInsecureTarget = { host: string; port?: number };
 export type KumikoWebViewRef = WebViewRef & {
   // Session-only, per-native-component TLS exception; never persisted.
   allowInsecure: (target: KumikoWebViewInsecureTarget) => void;
-  // Exercises NSWindow's ordinary close path for a popup. The browser shell
-  // does not manage popups in v1; this exists for native lifecycle verification.
+  // Exercises the user-close path of a popup (performClose:, the red button's
+  // own path, close probe included). The browser shell does not manage popups
+  // in v1; this exists for native lifecycle verification.
   closePopup: (id: number) => void;
+  // Answers a popup's native close confirmation through its real buttons.
+  // Harness-only: production browser chrome never answers for the user.
+  answerPopupClose: (id: number, leave: boolean) => void;
   // Starts a WebKit download for an explicit http(s) context-menu URL.
   startDownload: (url: string) => void;
   // Cancels a running WebKit download owned by this web view.
@@ -97,6 +115,12 @@ export type KumikoWebViewRef = WebViewRef & {
   acknowledgeWebNotification: (ack: WebNotificationAck) => void;
   // Clears live native session memory after the browser shell forgets a site.
   forgetSitePermissions: (origin: string) => void;
+  // Starts a best-effort close probe: sets the tokened close guard and runs
+  // the synthetic beforeunload dispatch in the client content world.
+  beginCloseProbe: (token: number) => void;
+  // Clears the close guard when the token still matches. Fire-and-forget; a
+  // dead native object clears its guard with its own teardown.
+  endCloseProbe: (token: number) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -127,6 +151,7 @@ type KumikoWebViewNativeEvents = {
   externalNavigation: KumikoWebViewExternalNavigation;
   webNotification: WebNotificationEvent;
   sitePermission: KumikoWebViewSitePermission;
+  closeProbe: KumikoWebViewCloseProbe;
 };
 
 const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebViewNativeEvents>(
@@ -164,6 +189,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "externalNavigation",
       "webNotification",
       "sitePermission",
+      "closeProbe",
     ],
   },
 );
@@ -200,6 +226,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onPdfSaveFailed?: (e: KumikoWebViewPdfSaveFailed) => void;
     onWebNotification?: (e: KumikoWebViewNotification) => void;
     onSitePermission?: (e: KumikoWebViewSitePermission) => void;
+    onCloseProbe?: (e: KumikoWebViewCloseProbe) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -270,12 +297,15 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     stopLoading: () => command("stopLoading"),
     allowInsecure: (target) => command("allowInsecure", target),
     closePopup: (id) => command("closePopup", { id }),
+    answerPopupClose: (id, leave) => command("answerPopupClose", { id, leave }),
     startDownload: (url) => command("startDownload", { url }),
     cancelDownload: (id) => command("cancelDownload", { id }),
     savePdf: () => command("savePdf"),
     setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
     acknowledgeWebNotification: (ack) => command("notificationResult", ack),
     forgetSitePermissions: (origin) => command("forgetSitePermissions", { origin }),
+    beginCloseProbe: (token) => command("beginCloseProbe", { token }),
+    endCloseProbe: (token) => command("endCloseProbe", { token }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

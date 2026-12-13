@@ -4,7 +4,7 @@ import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavig
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
-  tabs, tabLoadErrors, updateTab, activateTab, closeTab, createTab, panelKey,
+  tabs, tabLoadErrors, updateTab, activateTab, createTab, panelKey,
   setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce, type TabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
@@ -25,6 +25,8 @@ import { normalizeUrl } from "../searchengine";
 import { contentBlockingEnabled } from "../contentblocking";
 import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettings";
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
+import { handleCloseProbeResult, invalidateCloseProbe } from "../closeflow";
+import { webRefs } from "../webrefs";
 
 function permissionSnapshotForTab(incognito: boolean) {
   return incognito ? {} : sitePermissionSnapshot();
@@ -32,8 +34,9 @@ function permissionSnapshotForTab(incognito: boolean) {
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
-// focused viewport's page through here
-export const webRefs = new Map<string, KumikoWebViewRef>();
+// focused viewport's page through here. the map itself lives in the webrefs
+// leaf module so closeflow can reach it without a viewport import cycle.
+export { webRefs };
 
 // the single viewport-level funnel for every Save-as-PDF entry point
 export function savePdfForTab(tabId: string) {
@@ -551,8 +554,13 @@ export function ViewportPanel(props: { tabId: string }) {
       reload: () => (loadError() ? commandRetry(r, loadError() ?? null) : r.reload()),
     } as KumikoWebViewRef : null;
     web = view as KumikoWebViewRef;
-    if (view) webRefs.set(tabId, view);
-    else webRefs.delete(tabId);
+    if (view) {
+      webRefs.set(tabId, view);
+    } else {
+      webRefs.delete(tabId);
+      // the webview a pending close probe measured is gone: fail toward close
+      invalidateCloseProbe(tabId, "unmounted");
+    }
   };
 
   const errorHtml = () => {
@@ -561,6 +569,7 @@ export function ViewportPanel(props: { tabId: string }) {
   };
 
   const onWebError = (e: KumikoWebViewError) => {
+    invalidateCloseProbe(tabId, "error");
     if (recoverTerminatedWebView(e, web, tabId, () => tab()?.url)) return;
     const error = navigationLoadError(e, tab()?.url);
     if (!error) return;
@@ -789,6 +798,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);
+            invalidateCloseProbe(tabId, "navigation");
             if (errorPageLoadPending) {
               errorPageLoadPending = false;
               return;
@@ -818,6 +828,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onWebNotification={(event) => handleWebNotification(event, (ack) => web?.acknowledgeWebNotification(ack))}
           onSitePermission={(event) => handleSitePermissionEvent(event, isIncognitoTab(tab()))}
           onMessage={onPageMessage}
+          onCloseProbe={(e) => handleCloseProbeResult(tabId, e)}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />
         <LinkHoverOverlay tabId={tabId} url={hoverUrl} />
