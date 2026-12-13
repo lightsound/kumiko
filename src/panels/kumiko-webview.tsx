@@ -89,6 +89,25 @@ export type KumikoWebViewSitePermission = {
   kind: string;
   decision: "allow" | "deny";
 };
+// Native password-vault events are deliberately metadata-only. `username` is
+// bounded page-controlled identity text for confirmation/observability; no
+// event or command ever carries a password.
+export type KumikoWebViewVaultSavePrompt = {
+  id: number;
+  origin: string;
+  username: string;
+  update: boolean;
+};
+export type KumikoWebViewVaultState = {
+  action: "status" | "saved" | "updated" | "neverSave" | "notNow" | "reset";
+  origin: string;
+  // Existing item count for `status`; deleted item count for `reset`.
+  count?: number;
+  neverSave?: boolean;
+  pending?: boolean;
+  update?: boolean;
+};
+export type KumikoWebViewVaultError = { code: string; status?: number };
 // The native side adds data-store persistence and prewarm adoption diagnostics;
 // the real-machine harness uses them as incognito and first-webview proofs.
 export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean; prewarmAdopted?: boolean };
@@ -115,6 +134,14 @@ export type KumikoWebViewRef = WebViewRef & {
   acknowledgeWebNotification: (ack: WebNotificationAck) => void;
   // Clears live native session memory after the browser shell forgets a site.
   forgetSitePermissions: (origin: string) => void;
+  // Answers the visible native save/update prompt through its real buttons.
+  answerVaultSave: (id: number, choice: "accept" | "never" | "notNow") => void;
+  // Emits an attributes-only exact-origin status event asynchronously.
+  vaultStatus: (origin: string) => void;
+  // Deletes all exact-origin vault items and forgets that exact origin's
+  // non-secret never-save marker. Scoped resets keep tests hermetic without a
+  // dangerous unscoped wipe primitive.
+  vaultReset: (origin: string) => void;
   // Starts a best-effort close probe: sets the tokened close guard and runs
   // the synthetic beforeunload dispatch in the client content world.
   beginCloseProbe: (token: number) => void;
@@ -152,6 +179,9 @@ type KumikoWebViewNativeEvents = {
   webNotification: WebNotificationEvent;
   sitePermission: KumikoWebViewSitePermission;
   closeProbe: KumikoWebViewCloseProbe;
+  vaultSavePrompt: KumikoWebViewVaultSavePrompt;
+  vaultState: KumikoWebViewVaultState;
+  vaultError: KumikoWebViewVaultError;
 };
 
 const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebViewNativeEvents>(
@@ -190,6 +220,9 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "webNotification",
       "sitePermission",
       "closeProbe",
+      "vaultSavePrompt",
+      "vaultState",
+      "vaultError",
     ],
   },
 );
@@ -227,6 +260,9 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onWebNotification?: (e: KumikoWebViewNotification) => void;
     onSitePermission?: (e: KumikoWebViewSitePermission) => void;
     onCloseProbe?: (e: KumikoWebViewCloseProbe) => void;
+    onVaultSavePrompt?: (e: KumikoWebViewVaultSavePrompt) => void;
+    onVaultState?: (e: KumikoWebViewVaultState) => void;
+    onVaultError?: (e: KumikoWebViewVaultError) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -304,6 +340,9 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
     acknowledgeWebNotification: (ack) => command("notificationResult", ack),
     forgetSitePermissions: (origin) => command("forgetSitePermissions", { origin }),
+    answerVaultSave: (id, choice) => command("vaultSaveResponse", { id, choice }),
+    vaultStatus: (origin) => command("vaultStatus", { origin }),
+    vaultReset: (origin) => command("vaultReset", { origin }),
     beginCloseProbe: (token) => command("beginCloseProbe", { token }),
     endCloseProbe: (token) => command("endCloseProbe", { token }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),

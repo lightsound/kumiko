@@ -15,6 +15,7 @@ import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFail
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
 import { NOTIFICATION_SCRIPT } from "../notificationshim";
+import { VAULT_CAPTURE_SCRIPT } from "../vaultcapture";
 import { handleWebNotification } from "../webnotifications";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
@@ -789,7 +790,7 @@ export function ViewportPanel(props: { tabId: string }) {
           html={errorHtml()}
           class="flex-1"
           injectedJavaScript={SCROLL_REPORTER + "\n" + MEDIA_WATCHER_SCRIPT}
-          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
+          injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + VAULT_CAPTURE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
           desktop={{ allowsBackForwardNavigationGestures: true }}
           pageZoom={zoom()}
           incognito={isIncognitoTab(t0)}

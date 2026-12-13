@@ -1,0 +1,191 @@
+// Password-vault capture shim: a document-start, main-frame-only listener that
+// reports at most a bounded username/password pair to native code. It carries
+// no origin or URL fields: WebKit frameInfo is the only trusted origin source
+// on the native side. The installer body must stay self-contained because the
+// injected source is its compiled .toString().
+
+export function installVaultCaptureBridge(win: any): void {
+  if (win.__kumikoVaultCapture) return;
+  win.__kumikoVaultCapture = true;
+  var install = function() {
+    try {
+      if (win.top && win.top !== win) return;
+    } catch (e) {
+      return;
+    }
+    var post = function(m: any) {
+      try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
+    };
+    var lower = function(value: any) {
+      return typeof value === "string" ? value.toLowerCase() : "";
+    };
+    var elementOf = function(value: any) {
+      if (!value || !value.tagName) return null;
+      return value;
+    };
+    var closestForm = function(element: any) {
+      if (!element) return null;
+      if (element.form && element.form.tagName && lower(element.form.tagName) === "form") return element.form;
+      if (!element.closest) return null;
+      try { return element.closest("form"); } catch (e) { return null; }
+    };
+    var submitButton = function(element: any) {
+      var node = elementOf(element);
+      while (node && node.tagName) {
+        var tag = lower(node.tagName);
+        if (tag === "button") {
+          var type = lower(node.getAttribute && node.getAttribute("type"));
+          if (!type || type === "submit" || type === "image") return node;
+          return null;
+        }
+        if (tag === "input") {
+          var inputType = lower(node.getAttribute && node.getAttribute("type"));
+          if (inputType === "submit" || inputType === "image") return node;
+          return null;
+        }
+        if (tag === "form" || tag === "body" || tag === "html") return null;
+        node = node.parentElement;
+      }
+      return null;
+    };
+    var passwordInputs = function(form: any) {
+      var out: any[] = [];
+      if (!form || !form.querySelectorAll) return out;
+      var nodes: any;
+      try {
+        nodes = form.querySelectorAll('input[type="password" i]');
+      } catch (e) {
+        try { nodes = form.querySelectorAll('input[type="password"]'); } catch (e2) { return out; }
+      }
+      for (var index = 0; index < nodes.length; index += 1) {
+        var input = nodes[index];
+        if (!input || input.disabled) continue;
+        out.push(input);
+      }
+      return out;
+    };
+    var autocompleteHas = function(input: any, token: string) {
+      var value = lower(input.getAttribute && input.getAttribute("autocomplete"));
+      if (!value) return false;
+      var parts = value.split(/\s+/);
+      for (var index = 0; index < parts.length; index += 1) {
+        if (parts[index] === token) return true;
+      }
+      return false;
+    };
+    var textLike = function(input: any) {
+      var type = lower(input.getAttribute && input.getAttribute("type"));
+      return !type || type === "text" || type === "email" || type === "tel";
+    };
+    var identityText = function(input: any) {
+      return lower(
+        (input.getAttribute && input.getAttribute("name")) + " " +
+        (input.getAttribute && input.getAttribute("id")) + " " +
+        (input.getAttribute && input.getAttribute("placeholder")) + " " +
+        (input.getAttribute && input.getAttribute("aria-label")),
+      );
+    };
+    var usernameInputs = function(form: any) {
+      var out: any[] = [];
+      if (!form || !form.querySelectorAll) return out;
+      var nodes: any;
+      try { nodes = form.querySelectorAll("input"); } catch (e) { return out; }
+      for (var index = 0; index < nodes.length; index += 1) {
+        var input = nodes[index];
+        if (!input || input.disabled || input.readOnly || !textLike(input)) continue;
+        out.push(input);
+      }
+      return out;
+    };
+    var firstNonempty = function(inputs: any[]) {
+      for (var index = 0; index < inputs.length; index += 1) {
+        if (typeof inputs[index].value === "string" && inputs[index].value) return inputs[index].value;
+      }
+      return "";
+    };
+    var hintedUsername = function(inputs: any[]) {
+      var hinted: any[] = [];
+      for (var index = 0; index < inputs.length; index += 1) {
+        if (autocompleteHas(inputs[index], "username")) hinted.push(inputs[index]);
+      }
+      return firstNonempty(hinted);
+    };
+    var plausibleUsername = function(inputs: any[]) {
+      var hinted = hintedUsername(inputs);
+      if (hinted) return hinted;
+      var strong: any[] = [];
+      var ordinary: any[] = [];
+      for (var index = 0; index < inputs.length; index += 1) {
+        var input = inputs[index];
+        var text = identityText(input);
+        if (/otp|2fa|pass|search|query|captcha|token|code/.test(text)) continue;
+        if (/user|login|email|e-mail|mail|account/.test(text) || lower(input.getAttribute && input.getAttribute("type")) === "email") strong.push(input);
+        else ordinary.push(input);
+      }
+      var strongValue = firstNonempty(strong);
+      if (strongValue) return strongValue;
+      if (ordinary.length === 1 && typeof ordinary[0].value === "string") return ordinary[0].value;
+      return "";
+    };
+    var capturePair = function(form: any) {
+      var passwords = passwordInputs(form);
+      var nonempty: any[] = [];
+      for (var index = 0; index < passwords.length; index += 1) {
+        if (typeof passwords[index].value === "string" && passwords[index].value) nonempty.push(passwords[index]);
+      }
+      // Multiple password fields are usually change/reset forms rather than a
+      // simple sign-in. M2 deliberately stays conservative and ignores them.
+      if (nonempty.length !== 1) return null;
+      var password = nonempty[0].value;
+      var username = plausibleUsername(usernameInputs(form));
+      if (!password || password.length > 1024 || username.length > 512) return null;
+      return { username: username, password: password };
+    };
+    var lastKey = "";
+    var lastAt = 0;
+    var submitCapture = function(form: any) {
+      if (!form) return;
+      var pair = capturePair(form);
+      if (!pair) return;
+      // Click/Enter are commonly followed by the submit event for the same
+      // activation. Dedupe without retaining or hashing either secret value.
+      var now = Date.now ? Date.now() : 0;
+      var key = String(form.action || "") + "|" + String(form.method || "") + "|" +
+        pair.username.length + "|" + pair.password.length;
+      if (key === lastKey && now - lastAt < 700) return;
+      lastKey = key;
+      lastAt = now;
+      post({ type: "kumiko:vaultSubmit", username: pair.username, password: pair.password });
+    };
+    var onSubmit = function(event: any) {
+      try { submitCapture(elementOf(event.target)); } catch (e) {}
+    };
+    var onClick = function(event: any) {
+      try {
+        var button = submitButton(event.target);
+        if (!button || button.disabled) return;
+        submitCapture(closestForm(button));
+      } catch (e) {}
+    };
+    var onKeyDown = function(event: any) {
+      try {
+        if (event.key !== "Enter" && event.keyCode !== 13) return;
+        var target = elementOf(event.target);
+        if (!target || lower(target.tagName) !== "input") return;
+        if (lower(target.getAttribute && target.getAttribute("type")) !== "password") return;
+        submitCapture(closestForm(target));
+      } catch (e) {}
+    };
+    win.addEventListener("submit", onSubmit, true);
+    win.addEventListener("click", onClick, true);
+    win.addEventListener("keydown", onKeyDown, true);
+  };
+  var tries = 0;
+  var boot = function() {
+    if (win.nsh && win.nsh.postMessage) { install(); return; }
+    if (++tries < 100 && win.setTimeout) win.setTimeout(boot, 50);
+  };
+  boot();
+}
+
+export const VAULT_CAPTURE_SCRIPT = `(${installVaultCaptureBridge.toString()})(window);`;

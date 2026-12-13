@@ -10,6 +10,8 @@ mod extensions;
 #[cfg(target_os = "macos")]
 mod files;
 #[cfg(target_os = "macos")]
+mod vault;
+#[cfg(target_os = "macos")]
 mod webview;
 
 /// The native components this crate registers on macOS.

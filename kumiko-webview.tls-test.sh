@@ -100,6 +100,66 @@ filter_list = b"""[Adblock Plus 1.1]
 ##.ad-banner
 ||example.invalid^$important
 """
+vault_login_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault login fixture</title></head><body>
+<form id="login" method="post" action="/vault-submit">
+  <input id="username" name="username" autocomplete="username">
+  <input id="password" name="password" type="password" autocomplete="current-password">
+  <button id="submit" type="submit">Sign in</button>
+</form>
+<script>window.vaultFixtureReady = true;</script>
+</body></html>"""
+
+vault_heuristic_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault heuristic fixture</title></head><body>
+<form id="login" method="post" action="/vault-submit">
+  <input id="identity" name="email" type="email" placeholder="Email">
+  <input id="password" name="password" type="password">
+  <input id="submit" type="submit" value="Sign in">
+</form>
+<script>window.vaultFixtureReady = true;</script>
+</body></html>"""
+
+vault_iframe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault iframe host fixture</title></head><body>
+<iframe id="login-frame" src="http://iframe.localhost:18080/vault-frame" style="width:300px;height:100px"></iframe>
+<script>window.vaultFixtureReady = true;</script>
+</body></html>"""
+
+# The frame both has a prefilled login form (a capture vector if the shim ever
+# enters frames) and deliberately posts a vault-shaped forgery. Native must use
+# frameInfo.isMainFrame, so neither vector can produce a prompt or a write.
+vault_frame_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault iframe fixture</title></head><body>
+<form id="login" method="post" action="/vault-submit">
+  <input name="username" autocomplete="username" value="kumiko-fixture-iframe-user-do-not-use">
+  <input name="password" type="password" autocomplete="current-password" value="KUMIKO-FIXTURE-IFRAME-NOT-A-REAL-PASSWORD">
+  <button type="submit">Sign in</button>
+</form>
+<script>
+(function () {
+  try { document.getElementById('login').requestSubmit(); } catch (error) {}
+  var tries = 0;
+  function post() {
+    var direct = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nsh;
+    var payload = JSON.stringify({
+      type: 'kumiko:vaultSubmit',
+      username: 'kumiko-fixture-iframe-user-do-not-use',
+      password: 'KUMIKO-FIXTURE-IFRAME-NOT-A-REAL-PASSWORD',
+      origin: 'https://kumiko-forged-fixture.invalid'
+    });
+    if (direct) {
+      direct.postMessage(payload);
+      window.vaultFramePosted = true;
+    } else if (window.nsh && window.nsh.postMessage) {
+      window.nsh.postMessage(payload);
+      window.vaultFramePosted = true;
+    } else if (++tries < 100) {
+      setTimeout(post, 50);
+    }
+  }
+  post();
+}());
+</script>
+</body></html>"""
+
+vault_submit_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault submit target</title></head><body>vault submit complete</body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -124,6 +184,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, probe_html, "text/html; charset=utf-8")
         elif path == "/notification":
             self.send_bytes(200, notification_html, "text/html; charset=utf-8")
+        elif path == "/vault-login":
+            self.send_bytes(200, vault_login_html, "text/html; charset=utf-8")
+        elif path == "/vault-heuristic":
+            self.send_bytes(200, vault_heuristic_html, "text/html; charset=utf-8")
+        elif path == "/vault-iframe":
+            self.send_bytes(200, vault_iframe_html, "text/html; charset=utf-8")
+        elif path == "/vault-frame":
+            self.send_bytes(200, vault_frame_html, "text/html; charset=utf-8")
         elif path == "/log":
             self.send_bytes(200, json.dumps(snapshot).encode(), "application/json")
         elif path == "/easyprivacy-test.txt":
@@ -149,8 +217,28 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_bytes(404, b"not found", "text/plain")
 
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            # The body is discarded immediately by design: fixture passwords
+            # must not enter server logs, request snapshots, or test output.
+            self.rfile.read(length)
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/vault-submit":
+            self.send_bytes(200, vault_submit_html, "text/html; charset=utf-8")
+        else:
+            self.send_bytes(404, b"not found", "text/plain")
+
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 PYPROBE
+
+openssl req -x509 -newkey rsa:2048 \
+  -keyout "$TMPDIR_TLS/key.pem" \
+  -out "$TMPDIR_TLS/cert.pem" \
+  -days 1 -nodes \
+  -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  >/dev/null 2>&1
 
 python3 "$TMPDIR_TLS/probe_server.py" >"$TMPDIR_TLS/probe-server.log" 2>&1 &
 PROBE_PID=$!
@@ -177,18 +265,61 @@ if [ "$probe_ready" -ne 1 ]; then
   exit 1
 fi
 
-openssl req -x509 -newkey rsa:2048 \
-  -keyout "$TMPDIR_TLS/key.pem" \
-  -out "$TMPDIR_TLS/cert.pem" \
-  -days 1 -nodes \
-  -subj "/CN=localhost" \
-  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
-  >/dev/null 2>&1
+cat >"$TMPDIR_TLS/tls_server.py" <<'PYTLS'
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ssl
+import sys
+import urllib.parse
 
-openssl s_server -accept "$PORT" \
-  -cert "$TMPDIR_TLS/cert.pem" \
-  -key "$TMPDIR_TLS/key.pem" \
-  -www >"$TMPDIR_TLS/server.log" 2>&1 &
+vault_login_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault TLS login fixture</title></head><body>
+<form id="login" method="post" action="/vault-submit">
+  <input id="username" name="username" autocomplete="username">
+  <input id="password" name="password" type="password" autocomplete="current-password">
+  <button id="submit" type="submit">Sign in</button>
+</form>
+<script>window.vaultFixtureReady = true;</script>
+</body></html>"""
+ordinary_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko TLS fixture</title></head><body>kumiko TLS fixture</body></html>"""
+submit_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko TLS vault submit target</title></head><body>vault submit complete</body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        pass
+
+    def send_bytes(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/vault-login":
+            self.send_bytes(200, vault_login_html)
+        else:
+            self.send_bytes(200, ordinary_html)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        if urllib.parse.urlsplit(self.path).path == "/vault-submit":
+            self.send_bytes(200, submit_html)
+        else:
+            self.send_bytes(404, b"not found")
+
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[1], sys.argv[2])
+server = ThreadingHTTPServer(("127.0.0.1", 18443), Handler)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+PYTLS
+
+python3 "$TMPDIR_TLS/tls_server.py" "$TMPDIR_TLS/cert.pem" "$TMPDIR_TLS/key.pem" >"$TMPDIR_TLS/server.log" 2>&1 &
 SERVER_PID=$!
 
 ready=0

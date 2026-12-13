@@ -2,6 +2,7 @@ import { test, expect } from "nsh/test";
 import { burstWindowAdmission, classifyNavUrl, externalOpenPromptText, externalOpenPrompts, handleWebNavMessage, installNavBridge, markdownLink, NAV_BRIDGE_SCRIPT, requestExternalOpen, resetExternalOpenStateForTests, sanitizeNavUrl, webMenuItems } from "./src/webnav";
 import { installGeolocationBridge } from "./src/geolocation";
 import { installNotificationBridge } from "./src/notificationshim";
+import { installVaultCaptureBridge } from "./src/vaultcapture";
 import {
   tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
   allGroupsInCenter, openUrlInNewTab,
@@ -768,6 +769,10 @@ test("geolocation installer serialization has no obvious free identifiers", () =
 
 test("notification installer serialization has no obvious free identifiers", () => {
   expectSelfContained(installNotificationBridge);
+});
+
+test("vault capture installer serialization has no obvious free identifiers", () => {
+  expectSelfContained(installVaultCaptureBridge);
 });
 
 test("installer free-identifier scan catches an obvious captured module binding", () => {

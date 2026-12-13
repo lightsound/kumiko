@@ -8,6 +8,7 @@ import fs from "fs/promises";
 import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef, type KumikoWebViewSitePermission } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
+import { VAULT_CAPTURE_SCRIPT } from "./src/vaultcapture";
 import { handleWebNotification, webNotificationDiagnostics, type WebNotificationAck } from "./src/webnotifications";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
@@ -16,6 +17,7 @@ import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadS
 import { webRefs } from "./src/webrefs";
 import { handleCloseProbeResult, handleQuitRequest, invalidateCloseProbe, requestWindowClose, resetCloseFlowStateForTests, setCloseFlowHooksForTests } from "./src/closeflow";
 import { updateContentBlockingRules, type UpdateOutcome } from "./src/contentblocking-update";
+import type { KumikoWebViewVaultError, KumikoWebViewVaultSavePrompt, KumikoWebViewVaultState } from "./src/panels/kumiko-webview";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -37,6 +39,46 @@ const zoomProbeUrl = (mode: string) => `${ZOOM_ORIGIN}/probe?mode=${mode}`;
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 const contentProbeUrl = (mode: string, host = "127.0.0.1") => `http://${host}:18080/probe?mode=${mode}`;
+const VAULT_TLS_ORIGIN = "https://127.0.0.1:18443";
+const VAULT_TLS_URL = `${VAULT_TLS_ORIGIN}/vault-login`;
+const VAULT_HTTP_ORIGIN = "http://vault.localhost:18080";
+const VAULT_HTTP_URL = `${VAULT_HTTP_ORIGIN}/vault-login`;
+const VAULT_HEURISTIC_URL = `${VAULT_HTTP_ORIGIN}/vault-heuristic`;
+const VAULT_IFRAME_URL = `${VAULT_HTTP_ORIGIN}/vault-iframe`;
+const VAULT_IFRAME_ORIGIN = "http://iframe.localhost:18080";
+const VAULT_NEVER_ORIGIN = "http://never-vault.localhost:18080";
+const VAULT_NEVER_URL = `${VAULT_NEVER_ORIGIN}/vault-login`;
+const VAULT_PRIVATE_ORIGIN = "http://private-vault.localhost:18080";
+const VAULT_PRIVATE_URL = `${VAULT_PRIVATE_ORIGIN}/vault-login`;
+const VAULT_INSECURE_BASE = "http://insecure-vault-fixture.invalid/";
+const VAULT_USER = "kumiko-fixture-user-do-not-use";
+const VAULT_HEURISTIC_USER = "kumiko-fixture-heuristic-user-do-not-use";
+const VAULT_NEVER_USER = "kumiko-fixture-never-user-do-not-use";
+const VAULT_FORGED_USER = "kumiko-fixture-forged-user-do-not-use";
+const VAULT_PRIVATE_USER = "kumiko-fixture-private-user-do-not-use";
+const VAULT_PASSWORD_ONE = "KUMIKO-FIXTURE-NOT-A-REAL-PASSWORD-1";
+const VAULT_PASSWORD_TWO = "KUMIKO-FIXTURE-NOT-A-REAL-PASSWORD-2";
+const VAULT_HEURISTIC_PASSWORD = "KUMIKO-FIXTURE-HEURISTIC-NOT-A-REAL-PASSWORD";
+const VAULT_NEVER_PASSWORD = "KUMIKO-FIXTURE-NEVER-NOT-A-REAL-PASSWORD";
+const VAULT_FORGED_PASSWORD = "KUMIKO-FIXTURE-FORGED-NOT-A-REAL-PASSWORD";
+const VAULT_PRIVATE_PASSWORD = "KUMIKO-FIXTURE-PRIVATE-NOT-A-REAL-PASSWORD";
+const VAULT_IFRAME_PASSWORD = "KUMIKO-FIXTURE-IFRAME-NOT-A-REAL-PASSWORD";
+const VAULT_FIXTURE_SECRETS = [
+  VAULT_PASSWORD_ONE,
+  VAULT_PASSWORD_TWO,
+  VAULT_HEURISTIC_PASSWORD,
+  VAULT_NEVER_PASSWORD,
+  VAULT_FORGED_PASSWORD,
+  VAULT_PRIVATE_PASSWORD,
+  VAULT_IFRAME_PASSWORD,
+];
+const VAULT_ORIGINS = [
+  VAULT_TLS_ORIGIN,
+  VAULT_HTTP_ORIGIN,
+  VAULT_IFRAME_ORIGIN,
+  VAULT_NEVER_ORIGIN,
+  VAULT_PRIVATE_ORIGIN,
+];
 
 const status = signal("boot");
 const details = signal("");
@@ -51,6 +93,8 @@ const zoomSecondVisible = signal(false);
 const zoomFirstLevel = signal(1);
 const permissionProbeVisible = signal(false);
 const privatePermissionProbeVisible = signal(false);
+const vaultPrivateVisible = signal(false);
+const vaultInsecureVisible = signal(false);
 const pdfProbePath = signal("");
 const pdfVerification = signal("");
 const pdfStage = signal("");
@@ -86,8 +130,12 @@ let zoomFirstWeb: KumikoWebViewRef | null = null;
 let zoomSecondWeb: KumikoWebViewRef | null = null;
 let permissionProbeWeb: KumikoWebViewRef | null = null;
 let privatePermissionWeb: KumikoWebViewRef | null = null;
+let vaultPrivateWeb: KumikoWebViewRef | null = null;
+let vaultInsecureWeb: KumikoWebViewRef | null = null;
 let permissionProbeLoads = 0;
 let privatePermissionProbeLoads = 0;
+let vaultPrivateProbeLoads = 0;
+let vaultInsecureProbeLoads = 0;
 let zoomFirstProbeLoads = 0;
 let zoomSecondProbeLoads = 0;
 let started = false;
@@ -106,6 +154,9 @@ const errors: KumikoWebViewError[] = [];
 const navStates: KumikoWebViewNavigation[] = [];
 const privateNavStates: KumikoWebViewNavigation[] = [];
 const sitePermissionEvents: KumikoWebViewSitePermission[] = [];
+const vaultPrompts: KumikoWebViewVaultSavePrompt[] = [];
+const vaultStates: KumikoWebViewVaultState[] = [];
+const vaultErrors: KumikoWebViewVaultError[] = [];
 const privateSitePermissionEvents: KumikoWebViewSitePermission[] = [];
 const firstBlockingNavStates: KumikoWebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
@@ -728,6 +779,323 @@ async function externalNavigationProbes() {
   assert((await evaluate<boolean>("document.getElementById('external') !== null")) === true, "top-level blob preview replaced the target document");
   note("top-level blob preview blocked");
 
+}
+
+function vaultFixtureScript(username: string, password: string, mode: "click" | "request" | "enter"): string {
+  return `(() => {
+    const form = document.getElementById('login');
+    const user = document.getElementById('username') || document.getElementById('identity');
+    const pass = document.getElementById('password');
+    if (!form || !user || !pass) return 'missing';
+    user.value = ${JSON.stringify(username)};
+    pass.value = ${JSON.stringify(password)};
+    if (${JSON.stringify(mode)} === 'enter') {
+      pass.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+      return 'enter';
+    }
+    if (${JSON.stringify(mode)} === 'click') {
+      const submit = document.getElementById('submit');
+      if (!submit) return 'missing-submit';
+      submit.click();
+      return 'clicked';
+    }
+    form.requestSubmit();
+    return 'submitted';
+  })()`;
+}
+
+async function fillVaultFixture(view: KumikoWebViewRef, username: string, password: string, mode: "click" | "request" | "enter") {
+  try {
+    const outcome = await evaluateIn<string>(view, vaultFixtureScript(username, password, mode), 1200);
+    assert(outcome !== "missing" && outcome !== "missing-submit", `vault fixture controls missing: ${outcome}`);
+  } catch (error) {
+    // A real form submission can replace the document before the evaluation
+    // reply returns. Enter-mode probes do not navigate, so surface those.
+    if (mode === "enter") throw error;
+  }
+}
+
+async function loadVaultPage(url: string, label: string) {
+  assert(web, "web view ref missing");
+  const before = loads;
+  web.load({ src: url });
+  await until(() => loads > before, `${label} load`, 10000);
+  await evaluateUntil<boolean>("window.vaultFixtureReady === true", (ready) => ready, `${label} fixture ready`, 5000);
+}
+
+async function nextVaultPrompt(index: number, label: string): Promise<KumikoWebViewVaultSavePrompt> {
+  await until(() => vaultPrompts.length > index, label, 6000);
+  const prompt = vaultPrompts[index];
+  assert(prompt, `${label} missing prompt record`);
+  return prompt;
+}
+
+async function answerVaultPrompt(prompt: KumikoWebViewVaultSavePrompt, choice: "accept" | "never" | "notNow", action: string, origin: string) {
+  assert(web, "web view ref missing");
+  const stateIndex = vaultStates.length;
+  // Let the sheet finish opening, then answer through the same real AppKit
+  // button path as the popup close-confirmation harness.
+  await sleep(180);
+  web.answerVaultSave(prompt.id, choice);
+  await until(
+    () => vaultStates.slice(stateIndex).some((state) => state.action === action && state.origin === origin),
+    `vault ${action} state`,
+    6000,
+  );
+}
+
+async function vaultStatus(origin: string): Promise<KumikoWebViewVaultState> {
+  assert(web, "web view ref missing");
+  const stateIndex = vaultStates.length;
+  const errorIndex = vaultErrors.length;
+  web.vaultStatus(origin);
+  await until(
+    () => vaultStates.slice(stateIndex).some((state) => state.action === "status" && state.origin === origin) || vaultErrors.length > errorIndex,
+    `vault status for ${origin}`,
+    6000,
+  );
+  if (vaultErrors.length > errorIndex) {
+    const error = vaultErrors[vaultErrors.length - 1];
+    throw new Error(`vault status native error ${error.code}:${error.status ?? "none"}`);
+  }
+  const state = vaultStates.slice(stateIndex).find((entry) => entry.action === "status" && entry.origin === origin);
+  assert(state, `vault status missing for ${origin}`);
+  return state;
+}
+
+async function resetVaultOrigin(origin: string) {
+  assert(web, "web view ref missing");
+  const stateIndex = vaultStates.length;
+  const errorIndex = vaultErrors.length;
+  web.vaultReset(origin);
+  await until(
+    () => vaultStates.slice(stateIndex).some((state) => state.action === "reset" && state.origin === origin) || vaultErrors.length > errorIndex,
+    `vault reset for ${origin}`,
+    8000,
+  );
+  if (vaultErrors.length > errorIndex) {
+    const error = vaultErrors[vaultErrors.length - 1];
+    throw new Error(`vault reset native error ${error.code}:${error.status ?? "none"}`);
+  }
+}
+
+async function expectNoVaultPrompt(promptIndex: number, label: string, wait = 1450) {
+  await sleep(wait);
+  assert(vaultPrompts.length === promptIndex, `${label}: unexpected vault prompt`);
+}
+
+function assertVaultFixtureSecretsStayNative() {
+  const observable = JSON.stringify({
+    prompts: vaultPrompts,
+    states: vaultStates,
+    errors: vaultErrors,
+    bridgeMessages,
+    notes,
+  });
+  for (let index = 0; index < VAULT_FIXTURE_SECRETS.length; index += 1) {
+    assert(!observable.includes(VAULT_FIXTURE_SECRETS[index]), `vault fixture secret ${index + 1} crossed an observable boundary`);
+  }
+}
+
+async function vaultProbes() {
+  assert(web, "web view ref missing");
+  for (const origin of VAULT_ORIGINS) await resetVaultOrigin(origin);
+  vaultPrompts.length = 0;
+  vaultStates.length = 0;
+  vaultErrors.length = 0;
+
+  // HTTPS capture -> Save -> exact keychain item. Clicking the fixture's real
+  // submit button exercises the click capture path; the subsequent submit event
+  // is deduplicated page-side before native sees a second pair.
+  await loadVaultPage(VAULT_TLS_URL, "vault HTTPS login");
+  let promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_ONE, "click");
+  const savePrompt = await nextVaultPrompt(promptIndex, "vault save prompt");
+  assert(savePrompt.origin === VAULT_TLS_ORIGIN, `vault save origin ${savePrompt.origin}`);
+  assert(savePrompt.username === VAULT_USER, "vault save prompt username mismatch");
+  assert(savePrompt.update === false, "first vault capture was misclassified as update");
+  await answerVaultPrompt(savePrompt, "accept", "saved", VAULT_TLS_ORIGIN);
+  let status = await vaultStatus(VAULT_TLS_ORIGIN);
+  assert(status.count === 1 && status.neverSave === false, `vault HTTPS status ${JSON.stringify(status)}`);
+  note("vault HTTPS capture saved through real prompt");
+
+  // Byte-identical existing credentials are a no-op: no second prompt and no
+  // update write. This keeps ordinary repeated logins quiet.
+  await loadVaultPage(VAULT_TLS_URL, "vault identical login");
+  promptIndex = vaultPrompts.length;
+  const stateCount = vaultStates.length;
+  await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_ONE, "request");
+  await expectNoVaultPrompt(promptIndex, "identical vault credential");
+  assert(vaultStates.length === stateCount, "identical vault credential emitted a state change");
+  note("identical vault credential stayed silent");
+
+  // Same exact origin and username but a different password is the only case
+  // that produces Update instead of Save.
+  await loadVaultPage(VAULT_TLS_URL, "vault update login");
+  promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_TWO, "request");
+  const updatePrompt = await nextVaultPrompt(promptIndex, "vault update prompt");
+  assert(updatePrompt.origin === VAULT_TLS_ORIGIN, `vault update origin ${updatePrompt.origin}`);
+  assert(updatePrompt.update === true, "changed password was misclassified as save");
+  await answerVaultPrompt(updatePrompt, "accept", "updated", VAULT_TLS_ORIGIN);
+  status = await vaultStatus(VAULT_TLS_ORIGIN);
+  assert(status.count === 1, `vault update count ${JSON.stringify(status)}`);
+  note("vault changed password updated existing item");
+
+  // Scheme/host/port are exact keychain identity. The loopback HTTP exception
+  // is usable by the harness, but it is not the HTTPS item created above.
+  await loadVaultPage(VAULT_HTTP_URL, "vault loopback HTTP login");
+  promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_TWO, "request");
+  const httpPrompt = await nextVaultPrompt(promptIndex, "vault exact-origin prompt");
+  assert(httpPrompt.origin === VAULT_HTTP_ORIGIN, `vault HTTP origin ${httpPrompt.origin}`);
+  await answerVaultPrompt(httpPrompt, "notNow", "notNow", VAULT_HTTP_ORIGIN);
+  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  assert(status.count === 0, `exact-origin vault unexpectedly shared/scoped HTTP item ${JSON.stringify(status)}`);
+  note("vault exact origin separated HTTPS and loopback HTTP");
+
+  // Without autocomplete hints the conservative email/name heuristic still
+  // finds the identity. A synthetic Enter keydown in the password field is
+  // enough to exercise the third capture path without needing a secret-bearing
+  // test hook.
+  await loadVaultPage(VAULT_HEURISTIC_URL, "vault heuristic login");
+  promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_HEURISTIC_USER, VAULT_HEURISTIC_PASSWORD, "enter");
+  const heuristicPrompt = await nextVaultPrompt(promptIndex, "vault heuristic prompt");
+  assert(heuristicPrompt.username === VAULT_HEURISTIC_USER, `heuristic username ${heuristicPrompt.username}`);
+  await answerVaultPrompt(heuristicPrompt, "notNow", "notNow", VAULT_HTTP_ORIGIN);
+  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  assert(status.count === 0, `heuristic notNow wrote a vault item ${JSON.stringify(status)}`);
+  note("vault heuristic username capture used Enter path without saving");
+
+  // Never for This Site is exact-origin metadata only. It suppresses later
+  // captures for that origin, while reset removes only that origin's metadata.
+  await loadVaultPage(VAULT_NEVER_URL, "vault never-save login");
+  promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_NEVER_USER, VAULT_NEVER_PASSWORD, "request");
+  const neverPrompt = await nextVaultPrompt(promptIndex, "vault never prompt");
+  await answerVaultPrompt(neverPrompt, "never", "neverSave", VAULT_NEVER_ORIGIN);
+  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  assert(status.neverSave === true && status.count === 0, `never-save status ${JSON.stringify(status)}`);
+  await loadVaultPage(VAULT_NEVER_URL, "vault never-save repeat login");
+  promptIndex = vaultPrompts.length;
+  await fillVaultFixture(web, VAULT_NEVER_USER, VAULT_NEVER_PASSWORD, "request");
+  await expectNoVaultPrompt(promptIndex, "never-save repeat");
+  await resetVaultOrigin(VAULT_NEVER_ORIGIN);
+  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  assert(status.neverSave === false, `never-save reset status ${JSON.stringify(status)}`);
+  note("vault never-save suppressed exact origin and reset cleanly");
+
+  // Page messages are forgeable. A forgery may produce a prompt, but its
+  // origin fields are meaningless: native uses WebKit frameInfo and Not Now
+  // leaves the keychain untouched.
+  promptIndex = vaultPrompts.length;
+  await evaluate<string>(`window.nsh.postMessage(JSON.stringify({
+    type: 'kumiko:vaultSubmit',
+    username: ${JSON.stringify(VAULT_FORGED_USER)},
+    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)},
+    origin: 'https://kumiko-forged-fixture.invalid',
+    url: 'https://kumiko-forged-fixture.invalid/login'
+  })); 'vault forgery posted'`);
+  const forgedPrompt = await nextVaultPrompt(promptIndex, "forged vault prompt");
+  assert(forgedPrompt.origin === VAULT_NEVER_ORIGIN, `forged prompt used message origin ${forgedPrompt.origin}`);
+  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  assert(status.count === 0, `forged vault message wrote silently before its prompt ${JSON.stringify(status)}`);
+  await answerVaultPrompt(forgedPrompt, "accept", "saved", VAULT_NEVER_ORIGIN);
+  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  assert(status.count === 1, `accepted forgery did not use the real frame origin ${JSON.stringify(status)}`);
+  const evilStatus = await vaultStatus("https://kumiko-forged-fixture.invalid");
+  assert(evilStatus.count === 0, `accepted forgery used its spoofed origin ${JSON.stringify(evilStatus)}`);
+  await resetVaultOrigin(VAULT_NEVER_ORIGIN);
+  const bridgeCheckpoint = bridgeMessages.length;
+  await evaluate<string>(`window.nsh.postMessage('{"type":"kumiko:vaultSubmit","username":');
+    window.nsh.postMessage(JSON.stringify({type:'kumiko:vaultUnknown'}));
+    'malformed vault posts sent'`);
+  await sleep(350);
+  assert(!bridgeMessages.slice(bridgeCheckpoint).some((data) => data.includes("kumiko:vault")), "malformed vault messages leaked into generic TS message forwarding");
+  assert(!bridgeMessages.some((data) => data.includes(VAULT_FORGED_PASSWORD)), "valid vault capture leaked into generic TS message forwarding");
+  note("vault forgery could not spoof origin and wrote only after explicit acceptance");
+
+  // The capture shim is installed main-frame-only, and even a deliberate
+  // vault-shaped post from an iframe is dropped by frameInfo.isMainFrame.
+  await loadVaultPage(VAULT_IFRAME_URL, "vault iframe host");
+  promptIndex = vaultPrompts.length;
+  await expectNoVaultPrompt(promptIndex, "cross-origin iframe vault input", 1800);
+  status = await vaultStatus(VAULT_IFRAME_ORIGIN);
+  assert(status.count === 0, `iframe vault input wrote an item ${JSON.stringify(status)}`);
+  note("cross-origin iframe vault capture/forgery stayed inert");
+
+  // Non-loopback HTTP is refused even when the post is otherwise perfectly
+  // vault-shaped. Inline HTML gives the probe that scheme/host without any
+  // external network access.
+  vaultInsecureVisible.set(true);
+  await until(() => vaultInsecureProbeLoads > 0 && vaultInsecureWeb != null, "vault insecure-http webview load", 10000);
+  promptIndex = vaultPrompts.length;
+  const insecureStateCount = vaultStates.length;
+  const insecureErrorCount = vaultErrors.length;
+  const insecureBridgeCount = bridgeMessages.length;
+  const insecureView = vaultInsecureWeb;
+  assert(insecureView, "vault insecure-http ref missing");
+  const insecurePageOrigin = await evaluateIn<string>(insecureView, "location.origin", 1200);
+  assert(insecurePageOrigin === "http://insecure-vault-fixture.invalid", `insecure vault fixture origin ${insecurePageOrigin}`);
+  await evaluateIn<string>(insecureView, `window.nsh.postMessage(JSON.stringify({
+    type: 'kumiko:vaultSubmit',
+    username: ${JSON.stringify(VAULT_FORGED_USER)},
+    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
+  })); 'insecure vault post sent'`, 1200);
+  await expectNoVaultPrompt(promptIndex, "non-loopback HTTP vault input");
+  assert(vaultStates.length === insecureStateCount && vaultErrors.length === insecureErrorCount, "non-loopback HTTP vault input emitted a vault event");
+  assert(bridgeMessages.length === insecureBridgeCount, "non-loopback HTTP vault input crossed generic message forwarding");
+  vaultInsecureVisible.set(false);
+  note("non-loopback HTTP vault capture stayed inert");
+
+  // Incognito drops the message at the native boundary: no prompt, no write,
+  // no event. Diagnostics are wired precisely so an erroneous event or generic
+  // forwarding leak fails instead of passing silently.
+  vaultPrivateVisible.set(true);
+  await until(() => vaultPrivateProbeLoads > 0 && vaultPrivateWeb != null, "vault incognito webview load", 10000);
+  promptIndex = vaultPrompts.length;
+  const privateStateCount = vaultStates.length;
+  const privateErrorCount = vaultErrors.length;
+  const privateBridgeCount = bridgeMessages.length;
+  const privateView = vaultPrivateWeb;
+  assert(privateView, "vault incognito ref missing");
+  const privateReady = await evaluateIn<string>(privateView, "window.vaultFixtureReady === true ? 'ready' : 'missing'", 3000);
+  assert(privateReady === "ready", "vault incognito fixture did not initialize");
+  await fillVaultFixture(privateView, VAULT_PRIVATE_USER, VAULT_PRIVATE_PASSWORD, "request");
+  // Even a namespace whose colon is hidden as a JSON unicode escape must be
+  // recognized as vault-shaped and consumed rather than forwarded inertly.
+  await evaluateIn<string>(privateView, `(() => {
+    const slash = String.fromCharCode(92);
+    window.nsh.postMessage('{"type":"kumiko' + slash + 'u003avaultSubmit","username":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_USER)}) + ',"password":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_PASSWORD)}) + '}');
+    return 'escaped vault post sent';
+  })()`, 1200);
+  await expectNoVaultPrompt(promptIndex, "incognito vault input");
+  assert(vaultStates.length === privateStateCount && vaultErrors.length === privateErrorCount, "incognito vault input emitted a vault event");
+  assert(bridgeMessages.length === privateBridgeCount, "incognito vault input crossed generic message forwarding");
+  status = await vaultStatus(VAULT_PRIVATE_ORIGIN);
+  assert(status.count === 0, `incognito vault input wrote an item ${JSON.stringify(status)}`);
+  vaultPrivateVisible.set(false);
+  note("incognito vault capture fully inert");
+
+  // A pending capture is scoped to the tab/origin and dies when the user
+  // navigates away before the delayed prompt appears.
+  await loadVaultPage(VAULT_HTTP_URL, "vault navigation-away login");
+  promptIndex = vaultPrompts.length;
+  await evaluate<string>(`window.nsh.postMessage(JSON.stringify({
+    type: 'kumiko:vaultSubmit',
+    username: ${JSON.stringify(VAULT_FORGED_USER)},
+    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
+  })); 'pending vault forgery posted'`);
+  web.load({ src: contentProbeUrl("vault-away") });
+  await expectNoVaultPrompt(promptIndex, "navigation-away vault pending", 1800);
+  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  assert(status.count === 0, `navigation-away vault input wrote an item ${JSON.stringify(status)}`);
+  note("navigation away destroyed pending vault credential");
+
+  for (const origin of VAULT_ORIGINS) await resetVaultOrigin(origin);
+  assertVaultFixtureSecretsStayNative();
+  note("vault observable boundary contained no fixture passwords");
 }
 
 async function shellFileNavigationProbes() {
@@ -1933,6 +2301,8 @@ async function run() {
     assert(cancelEvents.find((event) => event.state === "cancelled")?.reason === "app", `cancel reason ${JSON.stringify(cancelEvents)}`);
     note("cancelDownload cancelled a slow transfer");
 
+    await vaultProbes();
+
     await shellFileNavigationProbes();
 
     await notificationProbes();
@@ -1992,7 +2362,7 @@ function Harness() {
         pageZoom={zoom()}
         sitePermissions={sitePermissionSnapshot()}
         desktop={{ allowsBackForwardNavigationGestures: true }}
-        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
+        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + VAULT_CAPTURE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
         ref={(node) => {
           web = node;
           if (node && !started) {
@@ -2013,6 +2383,9 @@ function Harness() {
         }}
         onPopupWindow={(event) => popupWindows.push({ ...event })}
         onCloseProbe={(event) => handleCloseProbeResult(SOURCE_TAB_ID, event)}
+        onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+        onVaultState={(event) => vaultStates.push({ ...event })}
+        onVaultError={(event) => vaultErrors.push({ ...event })}
         onOpenInNewTab={(event) => {
           newTabs.push(event);
           openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true }, harnessExternalOpenDeps);
@@ -2046,6 +2419,44 @@ function Harness() {
             privateWeb = node;
           }}
           onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
+        />
+      )}
+      {vaultInsecureVisible() && (
+        <KumikoWebView
+          testID="vault-insecure-web"
+          html={"<!doctype html><html><body>insecure vault fixture</body></html>"}
+          baseUrl={VAULT_INSECURE_BASE}
+          style={{ width: 1, height: 1 }}
+          injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
+          ref={(node) => {
+            vaultInsecureWeb = node;
+          }}
+          onLoad={() => {
+            vaultInsecureProbeLoads += 1;
+          }}
+          onMessage={(event) => bridgeMessages.push(event.data)}
+          onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+          onVaultState={(event) => vaultStates.push({ ...event })}
+          onVaultError={(event) => vaultErrors.push({ ...event })}
+        />
+      )}
+      {vaultPrivateVisible() && (
+        <KumikoWebView
+          testID="vault-private-web"
+          incognito
+          src={VAULT_PRIVATE_URL}
+          style={{ width: 1, height: 1 }}
+          injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
+          ref={(node) => {
+            vaultPrivateWeb = node;
+          }}
+          onLoad={() => {
+            vaultPrivateProbeLoads += 1;
+          }}
+          onMessage={(event) => bridgeMessages.push(event.data)}
+          onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+          onVaultState={(event) => vaultStates.push({ ...event })}
+          onVaultError={(event) => vaultErrors.push({ ...event })}
         />
       )}
       {permissionProbeVisible() && (

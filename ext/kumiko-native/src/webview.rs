@@ -22,12 +22,14 @@ mod pdf;
 mod permissions;
 mod popup;
 mod prewarm;
+mod vault;
 
 use downloads::Downloads;
 use geolocation::Geolocation;
 use notification::WebNotifications;
 use permissions::{PermissionKind, SitePermissions};
 pub(crate) use prewarm::prewarm_later;
+use vault::Vault;
 
 use crate::extensions;
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
@@ -45,6 +47,7 @@ use objc2_foundation::{
     NSURLErrorFailingURLErrorKey,
 };
 use serde_json::json;
+use zeroize::Zeroizing;
 
 /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
 const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.webkit.messageHandlers.nsh.postMessage(String(data)); } };";
@@ -263,6 +266,8 @@ struct KumikoWebIvars {
     geolocation: Geolocation,
     /// Web Notification backing of this one component instance's page shim.
     notifications: WebNotifications,
+    /// Password-vault capture/prompt state of this one component instance.
+    vault: Vault,
     /// The webview whose page bridge this handler serves. Popup webviews use
     /// the exact configuration WebKit supplies, which can inherit this shared
     /// user-content controller; the weak owner lets the handler drop messages
@@ -390,7 +395,11 @@ define_class!(
                 return;
             }
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
-            let data = body.map(|b| describe(&b)).unwrap_or_default();
+            // Vault posts carry a password across the page boundary. Every
+            // bridge body is therefore zeroized on drop even though only the
+            // consumed vault path ever contains secret material; WebKit's own
+            // page-side copy is necessarily outside native control.
+            let data = Zeroizing::new(body.map(|b| describe(&b)).unwrap_or_default());
             // Page bridge messages are forgeable, so a kumiko:open-tab post is
             // new-window creation just as much as window.open or target=_blank.
             // Count it in the same per-component budget before TypeScript can
@@ -402,8 +411,15 @@ define_class!(
             }
             if self
                 .ivars()
+                .vault
+                .handle_script_message(&sender, message, data.as_str())
+            {
+                return;
+            }
+            if self
+                .ivars()
                 .geolocation
-                .handle_script_message(&sender, message, &data)
+                .handle_script_message(&sender, message, data.as_str())
             {
                 return;
             }
@@ -415,7 +431,7 @@ define_class!(
             ) {
                 return;
             }
-            self.ivars().cx.emit("message", json!({ "data": data }));
+            self.ivars().cx.emit("message", json!({ "data": data.as_str() }));
         }
 
         /// Downloads and new-window navigations are native decisions; ordinary
@@ -568,6 +584,9 @@ define_class!(
                 open_in_new_tab(&self.ivars().cx);
                 decide.call((0isize,));
                 return;
+            }
+            if main_frame {
+                self.ivars().vault.note_navigation_target(&url);
             }
             // WKNavigationActionPolicyAllow = 1.
             decide.call((1isize,));
@@ -919,6 +938,7 @@ define_class!(
             self.ivars().evaluations.process_terminated();
             self.ivars().geolocation.reset_for_navigation();
             self.ivars().notifications.reset_for_navigation(&self.ivars().cx);
+            self.ivars().vault.process_terminated();
             self.ivars().cx.emit(
                 "error",
                 json!({
@@ -933,6 +953,7 @@ define_class!(
             if let Some(navigation) = navigation {
                 self.ivars().downloading.borrow_mut().remove(&download_key(navigation));
             }
+            self.ivars().vault.note_committed_url(&web_url(web));
             self.ivars().cx.emit("load", navigation_state(web, false, self.ivars().prewarm_adopted.get()));
             self.emit_navigation_state(web, false);
         }
@@ -979,6 +1000,7 @@ impl KumikoWebHandler {
             insecure_exceptions: RefCell::new(HashSet::new()),
             geolocation: Geolocation::new(site_permissions.clone(), cx.clone()),
             notifications: WebNotifications::new(site_permissions.clone()),
+            vault: Vault::new(cx.clone()),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
             opened_file_loads: RefCell::new(HashSet::new()),
@@ -1047,6 +1069,11 @@ impl KumikoWebHandler {
     /// Closes this component's live host notifications before teardown.
     fn notifications_shutdown(&self) {
         self.ivars().notifications.shutdown(&self.ivars().cx);
+    }
+
+    /// Destroys this component's pending captured credential before teardown.
+    fn vault_shutdown(&self) {
+        self.ivars().vault.shutdown();
     }
 
     /// Adds a session-only server-trust exception. It belongs to this handler,
@@ -1558,6 +1585,28 @@ impl WebState {
             self.run_evaluation_command(name, args);
             return;
         }
+        if name == "vaultSaveResponse" {
+            let id = args.get("id").and_then(|id| id.as_u64());
+            let choice = args.get("choice").and_then(|choice| choice.as_str());
+            if let (Some(id), Some(choice)) = (id, choice) {
+                if !self.handler.ivars().vault.answer_save_response(id, choice) {
+                    log::warn!(
+                        "kumiko/webview: ignored vaultSaveResponse without a matching prompt"
+                    );
+                }
+            } else {
+                log::warn!("kumiko/webview: ignored invalid vaultSaveResponse command");
+            }
+            return;
+        }
+        if name == "vaultStatus" {
+            self.handler.ivars().vault.status(args);
+            return;
+        }
+        if name == "vaultReset" {
+            self.handler.ivars().vault.reset_origin(args);
+            return;
+        }
         if name == "notificationResult" {
             self.handler.ivars().notifications.finish_show(args);
             return;
@@ -1741,6 +1790,7 @@ impl Drop for WebState {
         }
         self.handler.geolocation_shutdown();
         self.handler.notifications_shutdown();
+        self.handler.vault_shutdown();
         self.evaluations.dispose();
         self.downloads.cancel_all();
         // SAFETY: breaks the cycle web view → configuration → content
@@ -2268,6 +2318,7 @@ impl NativeComponent for KumikoWebView {
                         .ivars()
                         .site_permissions
                         .set_incognito(incognito);
+                    state.handler.ivars().vault.set_incognito(incognito);
                 }
             }
             "sitePermissions" => {
