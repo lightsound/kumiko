@@ -15,6 +15,7 @@ import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryEr
 import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadSiteSettings, rememberSitePermission, rememberSiteZoom, sitePermissionSnapshot, siteSettings } from "./src/sitesettings";
 import { webRefs } from "./src/webrefs";
 import { handleCloseProbeResult, handleQuitRequest, invalidateCloseProbe, requestWindowClose, resetCloseFlowStateForTests, setCloseFlowHooksForTests } from "./src/closeflow";
+import { updateContentBlockingRules, type UpdateOutcome } from "./src/contentblocking-update";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -54,10 +55,29 @@ const pdfProbePath = signal("");
 const pdfVerification = signal("");
 const pdfStage = signal("");
 
-// Let the asynchronous prewarm chain finish before mounting the first real
-// component. No tab exists before this point, so the first probe is still the
-// first tab while deterministically exercising spare adoption.
-setTimeout(() => webviewsVisible.set(true), 250);
+// The harness performs the same user-initiated update the palette action
+// runs — fetch, conversion, WebKit compilation and activation through the
+// production pipeline — against the localhost fixture list, then mounts the
+// first webview only when it settled. The first probe therefore proves that
+// a downloaded ruleset is already in effect at the first navigation of the
+// first (prewarm-adopted) webview. The cache lives in the runner's own data
+// directory exactly as in production; conversion and compilation re-run
+// every time because the update itself always does.
+const harnessUpdate: Promise<UpdateOutcome> = updateContentBlockingRules({
+  sourceUrl: "http://127.0.0.1:18080/easyprivacy-test.txt",
+});
+let harnessUpdateOutcome: UpdateOutcome | null = null;
+harnessUpdate.then((outcome) => {
+  harnessUpdateOutcome = outcome;
+  // Keep the prewarm chain a part of the proof even when compilation is
+  // instant: mounting never happens before a beat after warm-up started.
+  setTimeout(() => webviewsVisible.set(true), 200);
+});
+setTimeout(() => {
+  // A hung update must not hang the harness; probes then fail explicitly on
+  // the missing outcome instead of never running.
+  if (!harnessUpdateOutcome) webviewsVisible.set(true);
+}, 10000);
 
 let web: KumikoWebViewRef | null = null;
 let firstBlockingWeb: KumikoWebViewRef | null = null;
@@ -750,8 +770,10 @@ type BlockingProbeResult = {
   done: boolean;
   controlEvent: string;
   blockedEvent: string;
+  downloadedEvent: string;
   controlSeen: boolean;
   blockedSeen: boolean;
+  downloadedSeen: boolean;
   entries: string[];
   probeError?: string;
 };
@@ -773,24 +795,36 @@ function assertBlockingProbe(result: BlockingProbeResult, blocked: boolean, labe
   if (blocked) {
     assert(result.blockedEvent === "error", `${label} canary image event ${result.blockedEvent}; entries ${JSON.stringify(result.entries)}`);
     assert(result.blockedSeen === false, `${label} canary reached the local server despite blocking; entries ${JSON.stringify(result.entries)}`);
+    assert(result.downloadedEvent === "error", `${label} downloaded-rules canary image event ${result.downloadedEvent}; entries ${JSON.stringify(result.entries)}`);
+    assert(result.downloadedSeen === false, `${label} downloaded-rules canary reached the local server despite blocking; entries ${JSON.stringify(result.entries)}`);
   } else {
     assert(result.blockedEvent === "load", `${label} unblocked canary image event ${result.blockedEvent}; entries ${JSON.stringify(result.entries)}`);
     assert(result.blockedSeen === true, `${label} unblocked canary did not reach the local server; entries ${JSON.stringify(result.entries)}`);
+    assert(result.downloadedEvent === "load", `${label} unblocked downloaded-rules canary image event ${result.downloadedEvent}; entries ${JSON.stringify(result.entries)}`);
+    assert(result.downloadedSeen === true, `${label} unblocked downloaded-rules canary did not reach the local server; entries ${JSON.stringify(result.entries)}`);
   }
 }
 
 async function contentBlockingProbes() {
   assert(firstBlockingWeb, "first content-blocking probe web view ref missing");
   assert(privateWeb, "incognito content-blocking probe web view ref missing");
+  const outcome = await harnessUpdate;
+  assert(outcome.state === "updated", `harness rules update did not succeed: ${JSON.stringify(outcome.state === "failed" ? outcome.error : outcome.state)}`);
+  if (outcome.state === "updated") {
+    assert(outcome.metadata.outputRules >= 2, `fixture conversion output ${outcome.metadata.outputRules}`);
+    assert((outcome.metadata.skipped.cosmetic ?? 0) === 1, `fixture cosmetic skip count ${JSON.stringify(outcome.metadata.skipped)}`);
+    assert((outcome.metadata.skipped["option:important"] ?? 0) === 1, `fixture important skip count ${JSON.stringify(outcome.metadata.skipped)}`);
+    note(`localhost fixture list converted+compiled: ${outcome.metadata.outputRules} rules, ${outcome.metadata.blockSourceRules} blocks, ${outcome.metadata.exceptionSourceRules} exceptions`);
+  }
   const [first, incognito] = await Promise.all([
     blockingProbeResult(firstBlockingWeb, "first"),
     blockingProbeResult(privateWeb, "incognito"),
   ]);
   assertBlockingProbe(first, true, "first-tab");
   assert(firstBlockingNavStates.some((state) => state.prewarmAdopted === true), `first content-blocking probe did not adopt the prewarmed webview: ${JSON.stringify(firstBlockingNavStates)}`);
-  note("first tab content-blocking canary never reached local tracker from prewarmed webview");
+  note("first tab bundled+downloaded canaries never reached local tracker from prewarmed webview");
   assertBlockingProbe(incognito, true, "incognito");
-  note("incognito content-blocking canary never reached local tracker");
+  note("incognito bundled+downloaded canaries never reached local tracker");
 
   firstBlockingWeb.setContentBlocking(false);
   firstBlockingWeb.load({ src: contentProbeUrl("first-off") });
@@ -808,6 +842,18 @@ async function contentBlockingProbes() {
   const firstParty = await blockingProbeResult(firstBlockingWeb, "firstparty");
   assertBlockingProbe(firstParty, false, "first-party");
   note("third-party-only rules left first-party canary loadable");
+
+  // A failed update must never remove the working ruleset: fetch a document
+  // that is not a filter list, watch the update fail, then prove both
+  // canaries are still blocked after a fresh navigation.
+  const failedOutcome = await updateContentBlockingRules({
+    sourceUrl: "http://127.0.0.1:18080/probe",
+  });
+  assert(failedOutcome.state === "failed", `invalid update unexpectedly succeeded: ${JSON.stringify(failedOutcome.state)}`);
+  firstBlockingWeb.load({ src: contentProbeUrl("first-after-failed-update") });
+  const afterFailure = await blockingProbeResult(firstBlockingWeb, "first-after-failed-update");
+  assertBlockingProbe(afterFailure, true, "after-failed-update");
+  note("failed update kept bundled+downloaded blocking fully in effect");
 }
 
 async function targetBlankAndBridgeProbes() {

@@ -26,6 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+
 if [ -e "$FILE_FIXTURE" ]; then
   echo "refusing to replace existing $FILE_FIXTURE" >&2
   exit 1
@@ -55,7 +56,7 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
   const mode = new URLSearchParams(location.search).get('mode') || 'first';
   const encodedMode = encodeURIComponent(mode);
   const tracker = 'http://localhost:18080';
-  const state = { mode, done: false, controlEvent: 'pending', blockedEvent: 'pending' };
+  const state = { mode, done: false, controlEvent: 'pending', blockedEvent: 'pending', downloadedEvent: 'pending' };
   window.blockingProbe = state;
   function loadImage(url, key) {
     return new Promise((resolve) => {
@@ -67,7 +68,8 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
   }
   Promise.all([
     loadImage(tracker + '/control.png?mode=' + encodedMode, 'controlEvent'),
-    loadImage(tracker + '/kumiko-content-blocking-selftest/v1/pixel.png?mode=' + encodedMode, 'blockedEvent')
+    loadImage(tracker + '/kumiko-content-blocking-selftest/v1/pixel.png?mode=' + encodedMode, 'blockedEvent'),
+    loadImage(tracker + '/kumiko-downloaded-rules-selftest/v1/pixel.png?mode=' + encodedMode, 'downloadedEvent')
   ]).then(async () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     const entries = await (await fetch('/log?mode=' + encodedMode, { cache: 'no-store' })).json();
@@ -76,7 +78,8 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
       done: true,
       entries: forMode,
       controlSeen: forMode.some((entry) => entry.includes('/control.png')),
-      blockedSeen: forMode.some((entry) => entry.includes('/kumiko-content-blocking-selftest/v1/pixel.png'))
+      blockedSeen: forMode.some((entry) => entry.includes('/kumiko-content-blocking-selftest/v1/pixel.png')),
+      downloadedSeen: forMode.some((entry) => entry.includes('/kumiko-downloaded-rules-selftest/v1/pixel.png'))
     });
   }).catch((error) => {
     window.blockingProbe = Object.assign({}, state, { done: true, probeError: String(error), entries: [], controlSeen: false, blockedSeen: false });
@@ -85,6 +88,18 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
 </script></body></html>"""
 
 notification_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko notification probe</title></head><body>notification probe</body></html>"""
+
+# The downloadable-rules fixture. The canary rule exercises the converter's
+# domain-anchor, port, path, separator, image-type and third-party handling
+# end to end; the cosmetic and important lines exist so the conversion has a
+# non-empty skipped taxonomy. The third-party option mirrors the production
+# false-positive posture: first-party loads of the same URL must survive.
+filter_list = b"""[Adblock Plus 1.1]
+! kumiko harness fixture
+||localhost:18080/kumiko-downloaded-rules-selftest/v1/pixel.png^$image,third-party
+##.ad-banner
+||example.invalid^$important
+"""
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -111,7 +126,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, notification_html, "text/html; charset=utf-8")
         elif path == "/log":
             self.send_bytes(200, json.dumps(snapshot).encode(), "application/json")
-        elif path in ("/control.png", "/kumiko-content-blocking-selftest/v1/pixel.png"):
+        elif path == "/easyprivacy-test.txt":
+            self.send_bytes(200, filter_list, "text/plain; charset=utf-8")
+        elif path in ("/control.png", "/kumiko-content-blocking-selftest/v1/pixel.png", "/kumiko-downloaded-rules-selftest/v1/pixel.png"):
             self.send_bytes(200, png, "image/png")
         elif path == "/slow-download":
             chunk = b"x" * 65536

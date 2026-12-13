@@ -24,6 +24,8 @@
     "geolocation.test.ts",
     "searchengine.test.ts",
     "contentblocking.test.ts",
+    "contentblocking-update.test.ts",
+    "contentblocking-palette.test.tsx",
     "zoom-media.test.ts",
     "sitesettings.test.ts",
     "space-favorites.test.tsx",

@@ -13,6 +13,7 @@ import { loadDownloadRecords } from "./downloads";
 import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
 import { contentBlockingEnabled, contentBlockingEnabledFrom } from "./contentblocking";
 import { loadSiteSettings } from "./sitesettings";
+import { activateCachedContentBlockingRules } from "./contentblocking-update";
 
 const SAVE_KEY = "kumiko-state-v4";
 const CLOSED_KEY = "kumiko-closed-v1";
@@ -149,6 +150,11 @@ export async function bootstrap() {
   await Promise.all([loadHistory(), loadSiteSettings(), loadDownloadRecords()]);
   searchEngine.set(searchEngineIdFrom(saved));
   contentBlockingEnabled.set(contentBlockingEnabledFrom(saved));
+  // Local-cache activation of the downloaded ruleset. This never touches the
+  // network; it only recompiles or reattaches what a previous user-initiated
+  // update persisted. Awaiting it before `booted` keeps the first webview's
+  // protection deterministic because no tab component exists yet.
+  await activateCachedContentBlockingRules();
   if (saved && saved.spaces?.length) {
     // defensive restore-side filtering too: a hand-edited or development-build
     // blob marked incognito is never resurrected, even though current saves

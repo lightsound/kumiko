@@ -28,7 +28,9 @@ fn native(registry: &mut Registry) {
         .module::<Format>()
         .class::<Counter>();
     #[cfg(target_os = "macos")]
-    registry.module::<files::Files>();
+    registry
+        .module::<files::Files>()
+        .module::<webview::content_blocking::ContentBlocking>();
 }
 
 // A component: `<Badge label="…" onPress={…} />`. The function's doc comment

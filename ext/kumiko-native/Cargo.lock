@@ -783,7 +783,9 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "regex",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

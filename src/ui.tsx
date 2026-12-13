@@ -6,6 +6,8 @@ import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
 import { contentBlockingEnabled } from "./contentblocking";
 import { canonicalSiteKey, forgetSiteSettings } from "./sitesettings";
 import { openHistoryEntryById } from "./historyactions";
+import { FILTER_SOURCE, rulesetStatus, updateContentBlockingRules } from "./contentblocking-update";
+import { showHostNotification } from "./hostnotifications";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
@@ -81,10 +83,11 @@ const TOOL_PANEL_PALETTE_ACTIONS: PaletteAction[] = [
 function browserPaletteActions(
   engineAction: PaletteAction,
   blockingAction: PaletteAction,
+  rulesUpdateAction: PaletteAction,
   pdfAction: PaletteAction,
   forgetSiteAction: PaletteAction | null,
 ): PaletteAction[] {
-  const actions = [engineAction, blockingAction, pdfAction];
+  const actions = [engineAction, blockingAction, rulesUpdateAction, pdfAction];
   if (forgetSiteAction) actions.push(forgetSiteAction);
   actions.push(...TOOL_PANEL_PALETTE_ACTIONS);
   return actions;
@@ -96,6 +99,7 @@ function paletteItems() {
   const privateAction = paletteAction("open-private", q.trim() ? 'Open "' + q.trim() + '" in Private Tab' : "New Private Tab", ["private", "incognito", "tab"]);
   const engineAction = paletteAction("search-engine", "Search Engine: " + engineMeta().label, ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)]);
   const blockingAction = paletteAction("content-blocking", "Content Blocking: " + (contentBlockingEnabled() ? "On" : "Off"), ["content", "blocking", "ads", "trackers", "privacy", "settings"]);
+  const rulesUpdateAction = paletteAction("content-blocking-update", rulesUpdateLabel(), ["update", "filter", "rules", "easyprivacy", "easylist", "trackers", "privacy", "ads"]);
   const pdfAction = paletteAction("save-pdf", "Save Page as PDF", ["save", "pdf", "export", "page"]);
   const forgetSiteAction = forgetSitePaletteAction(focusedPersistableSiteKey());
   const tabItems = Object.values(tabs())
@@ -121,7 +125,7 @@ function paletteItems() {
     commandPrivate(),
     action,
     privateAction,
-    browserPaletteActions(engineAction, blockingAction, pdfAction, forgetSiteAction),
+    browserPaletteActions(engineAction, blockingAction, rulesUpdateAction, pdfAction, forgetSiteAction),
   );
   return [...actions, ...tabItems, ...histItems];
 }
@@ -146,6 +150,57 @@ function toggleContentBlockingAndReload() {
   }
 }
 
+// The update action label is the honest status surface next to the action:
+// source, activity, size of the active ruleset and failure states.
+function rulesUpdateLabel(): string {
+  const status = rulesetStatus();
+  switch (status.phase) {
+    case "updating":
+      return "Updating Blocking Rules from EasyPrivacy…";
+    case "active":
+      return `Update Blocking Rules from EasyPrivacy (${status.outputRules ?? 0} active)`;
+    case "update-failed":
+      return "Retry Blocking Rules Update from EasyPrivacy (failed)";
+    case "cache-failed":
+      return "Update Blocking Rules from EasyPrivacy (cached rules unusable)";
+    default:
+      return "Update Blocking Rules from EasyPrivacy";
+  }
+}
+
+// The only network fetch of the feature, always user-initiated. After a
+// successful update the new compiled ruleset is also re-attached to already
+// open webviews; already-loaded page content is not retroactively affected,
+// and no reload is forced on the user.
+function updateBlockingRulesNow() {
+  void (async () => {
+    const outcome = await updateContentBlockingRules();
+    if (outcome.state === "updated") {
+      for (const web of webRefs.values()) {
+        web.setContentBlocking(contentBlockingEnabled());
+      }
+      const count = outcome.metadata.outputRules;
+      void showHostNotification(
+        "content-blocking-update",
+        "Blocking rules updated",
+        `${count} rules from ${FILTER_SOURCE.name} (${new URL(FILTER_SOURCE.url).host})`,
+      );
+    } else if (outcome.state === "unchanged") {
+      void showHostNotification(
+        "content-blocking-update",
+        "Blocking rules already up to date",
+        `${FILTER_SOURCE.name} reported no changes`,
+      );
+    } else {
+      void showHostNotification(
+        "content-blocking-update",
+        "Blocking rules update failed",
+        outcome.error,
+      );
+    }
+  })();
+}
+
 function selectPaletteItem(id: string) {
   commandBarOpen.set(false);
   const actions: Record<string, () => void> = {
@@ -153,6 +208,7 @@ function selectPaletteItem(id: string) {
     "open-private": () => openPaletteQuery(true),
     "search-engine": cycleSearchEngine,
     "content-blocking": toggleContentBlockingAndReload,
+    "content-blocking-update": updateBlockingRulesNow,
     "save-pdf": saveFocusedPageAsPdf,
     "forget-site-settings": () => { forgetFocusedSiteSettings(); },
     "show-history": () => showToolPanel("history"),

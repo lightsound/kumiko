@@ -11,9 +11,10 @@ use std::{
 };
 
 mod close_probe;
-mod content_blocking;
+pub(crate) mod content_blocking;
 mod dialogs;
 mod downloads;
+mod filter_convert;
 mod geolocation;
 mod input;
 mod notification;
@@ -1323,7 +1324,7 @@ struct WebState {
     init_started: bool,
     unavailable: bool,
     pending_commands: Vec<(String, JsonValue)>,
-    content_rule_list_attached: bool,
+    content_rule_lists_attached: Vec<Retained<AnyObject>>,
 }
 
 impl WebState {
@@ -1400,19 +1401,39 @@ impl WebState {
         let Some(config) = self.config.clone() else {
             return;
         };
-        let Some(list) = content_blocking::list() else {
-            self.content_rule_list_attached = false;
-            return;
+        // Rule-list objects are immutable and identity-stable: pointer
+        // equality decides whether a list is already attached.
+        let ptr = |list: &Retained<AnyObject>| &**list as *const AnyObject as usize;
+        let desired = if self.props.content_blocking {
+            content_blocking::lists()
+        } else {
+            Vec::new()
         };
         // SAFETY: WebKit's documented WKUserContentController rule-list API.
         unsafe {
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
-            if self.props.content_blocking && !self.content_rule_list_attached {
-                let _: () = msg_send![&content, addContentRuleList: &*list];
-                self.content_rule_list_attached = true;
-            } else if !self.props.content_blocking && self.content_rule_list_attached {
-                let _: () = msg_send![&content, removeContentRuleList: &*list];
-                self.content_rule_list_attached = false;
+            let stale: Vec<Retained<AnyObject>> = self
+                .content_rule_lists_attached
+                .iter()
+                .filter(|attached| !desired.iter().any(|list| ptr(list) == ptr(attached)))
+                .cloned()
+                .collect();
+            for list in &stale {
+                let _: () = msg_send![&content, removeContentRuleList: &**list];
+            }
+            if !stale.is_empty() {
+                self.content_rule_lists_attached
+                    .retain(|attached| desired.iter().any(|list| ptr(list) == ptr(attached)));
+            }
+            for list in desired {
+                let present = self
+                    .content_rule_lists_attached
+                    .iter()
+                    .any(|attached| ptr(attached) == ptr(&list));
+                if !present {
+                    let _: () = msg_send![&content, addContentRuleList: &*list];
+                    self.content_rule_lists_attached.push(list);
+                }
             }
         }
     }
@@ -2100,7 +2121,7 @@ impl KumikoWebView {
             init_started: false,
             unavailable: false,
             pending_commands: Vec::new(),
-            content_rule_list_attached: false,
+            content_rule_lists_attached: Vec::new(),
         }));
         schedule_initialize(&state, mtm);
         Self { container, state }

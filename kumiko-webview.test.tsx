@@ -5,7 +5,11 @@ function fileUrl(path: string): string {
 }
 
 test("custom webview native and browser-integration behaviors", async () => {
-  const app = await open("./kumiko-webview.harness.tsx", { width: 800, height: 600, platform: "macos" });
+  // "live" networking is deliberate and safe here: the harness only ever
+  // fetches the throwaway localhost fixture server of the wrapper script, and
+  // the downloadable-rules proof needs the update's bytes to genuinely cross
+  // HTTP. Web view traffic is native and unaffected either way.
+  const app = await open("./kumiko-webview.harness.tsx", { width: 800, height: 600, platform: "macos", network: "live" });
   let line: string | undefined;
   let chosePdfMenuItem = false;
   let pastedPdf = false;
