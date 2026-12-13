@@ -1,7 +1,8 @@
 import { test, open, expect } from "nsh/test";
 import { nextSearchEngine, normalizeUrl, searchEngineIdFrom, searchUrlFor } from "./src/searchengine";
+import { v5StorageOf } from "./test-persistence-seed";
 
-const SAVE_KEY = "kumiko-state-v4";
+const SAVE_KEY = "kumiko-state-v5";
 
 test("search engine templates encode queries for every preset", () => {
   expect(searchUrlFor("google", "hello world")).toBe("https://www.google.com/search?q=hello%20world");
@@ -30,15 +31,13 @@ test("engine cycling and persisted-id sanitizing stay inside the presets", () =>
 test("the palette shows the persisted engine and cycling saves the next one", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: {
-      [SAVE_KEY]: JSON.stringify({
-        searchEngine: "duckduckgo",
-        tabs: {},
-        spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
-        activeSpaceId: "s1",
-        layout: null,
-      }),
-    },
+    storage: v5StorageOf({
+      searchEngine: "duckduckgo",
+      tabs: {},
+      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      activeSpaceId: "s1",
+      layout: null,
+    }),
   });
   await app.wait(1200);
   await app.keyboard.press("mod+t");

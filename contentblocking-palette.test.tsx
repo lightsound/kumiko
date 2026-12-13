@@ -4,8 +4,7 @@
 // and `process.dataDir` (null in headless) replaced by a token path.
 import { test, open, expect } from "nsh/test";
 import { createHash } from "crypto";
-
-const SAVE_KEY = "kumiko-state-v4";
+import { v5StorageOf } from "./test-persistence-seed";
 
 const FIXTURE = `[Adblock Plus 1.1]
 ! palette fixture
@@ -75,14 +74,12 @@ function memoryNative() {
 }
 
 function baseStorage() {
-  return {
-    [SAVE_KEY]: JSON.stringify({
-      tabs: {},
-      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
-      activeSpaceId: "s1",
-      layout: null,
-    }),
-  };
+  return v5StorageOf({
+    tabs: {},
+    spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+    activeSpaceId: "s1",
+    layout: null,
+  });
 }
 
 test("the palette update action downloads, converts and activates rules honestly", async () => {

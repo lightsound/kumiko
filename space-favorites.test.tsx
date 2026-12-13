@@ -1,8 +1,7 @@
 import { test, open, expect } from "nsh/test";
 import { tabs, spaces, activeSpaceId, layout, focusedGroupId } from "./src/state";
 import { addFavorite, allGroupsInCenter, deleteSpace, removeFavorite, renameSpace, setSpaceIcon } from "./src/store";
-
-const SAVE_KEY = "kumiko-state-v4";
+import { v5StorageOf } from "./test-persistence-seed";
 
 const space = (id: string, name: string, icon: string, arrangement: string[][] | null = null) => ({ id, name, icon, arrangement });
 
@@ -66,7 +65,7 @@ function seedLayout(entries: any[], spaceRows: any[], activeSpace = "s1") {
 const openSeeded = (entries: any[], spaceRows: any[] = [space("s1", "Main", "🏠")], activeSpace = "s1") =>
   open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: { [SAVE_KEY]: JSON.stringify(seedLayout(entries, spaceRows, activeSpace)) },
+    storage: v5StorageOf(seedLayout(entries, spaceRows, activeSpace)),
   });
 
 test("renameSpace and setSpaceIcon trim values and reject empty ones", () => {

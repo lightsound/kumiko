@@ -1,6 +1,5 @@
 import { test, open, expect } from "nsh/test";
-
-const SAVE_KEY = "kumiko-state-v4";
+import { v5StorageOf } from "./test-persistence-seed";
 
 const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
   id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
@@ -46,7 +45,7 @@ function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "ðŸ
 const openSeeded = (tabs: any[], spaces?: any[], activeSpaceId?: string) =>
   open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: { [SAVE_KEY]: JSON.stringify(seed(tabs, spaces, activeSpaceId)) },
+    storage: v5StorageOf(seed(tabs, spaces, activeSpaceId)),
   });
 
 test("context menu pins and unpins a tab", async () => {

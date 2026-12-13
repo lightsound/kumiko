@@ -3,6 +3,7 @@ import { tabs, spaces, activeSpaceId, layout, closedStack, tabMru } from "./src/
 import { history, recordVisit, updateVisitTitle, deleteHistoryEntry, clearHistory } from "./src/history";
 import { openHistoryEntryById } from "./src/historyactions";
 import { activateTab, closeTab, reopenClosedTab } from "./src/store";
+import { v5StorageOf } from "./test-persistence-seed";
 
 const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}): any => ({
   id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
@@ -169,7 +170,7 @@ test("openHistoryEntryById prefers an awake tab already on the entry's URL", () 
 
 // ---------- persistence + palette integration ----------
 
-const SAVE_KEY = "kumiko-state-v4";
+const SAVE_KEY = "kumiko-state-v5";
 const CLOSED_KEY = "kumiko-closed-v1";
 const HISTORY_KEY = "kumiko-history-v1";
 
@@ -211,7 +212,7 @@ test("closed stack and history survive a relaunch and feed the palette", async (
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      [SAVE_KEY]: JSON.stringify(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
+      ...v5StorageOf(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
       [CLOSED_KEY]: JSON.stringify([{ url: "https://closed.example", title: "Closed Page", favicon: "", order: 9, spaceId: "s1" }]),
       [HISTORY_KEY]: JSON.stringify([{ id: "h1", url: "https://hist.example", title: "Hist Page", visitedAt: 1, spaceId: "s1", tabId: "gone" }]),
     },
@@ -235,7 +236,7 @@ test("closing the active tab focuses the previously used tab", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      [SAVE_KEY]: JSON.stringify(seedState([
+      ...v5StorageOf(seedState([
         ent("t1", "https://a.example", "Alpha", { order: 1 }),
         ent("t2", "https://b.example", "Beta", { order: 2 }),
         ent("t3", "https://c.example", "Gamma", { order: 3 }),
@@ -265,7 +266,7 @@ test("legacy layouts open the history panel; rows open, copy, delete and clear b
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      [SAVE_KEY]: JSON.stringify(seedState([
+      ...v5StorageOf(seedState([
         ent("t1", "https://a.example", "Alpha", { order: 1 }),
         ent("t2", "https://hist.example", "Beta", { order: 2 }),
       ])),
@@ -296,7 +297,7 @@ test("legacy layouts open the history panel; rows open, copy, delete and clear b
   await app.press("text:Hist Page");
   await app.wait(900);
   const saved = JSON.parse(app.storage()[SAVE_KEY] ?? "{}");
-  expect(saved.layout.center.children[0].activeIndex).toBe(1);
+  expect(saved.windows[0].layout.center.children[0].activeIndex).toBe(1);
 
   await app.rightClick("id:history-row-h1");
   const menu = app.menu();
@@ -334,7 +335,7 @@ test("legacy layouts open the downloads panel; terminal rows copy, remove and cl
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      [SAVE_KEY]: JSON.stringify(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
+      ...v5StorageOf(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
       [DOWNLOADS_KEY]: JSON.stringify(rows),
     },
   });

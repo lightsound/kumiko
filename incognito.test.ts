@@ -40,16 +40,23 @@ test("sessionSnapshot omits private tabs and every layout or arrangement referen
   const snapshot = sessionSnapshot(
     { n1: normal, p1: privateTab },
     [space],
-    "s1",
-    liveLayout,
+    [{
+      id: "main",
+      activeSpaceId: "s1",
+      layout: liveLayout,
+      arrangementsBySpace: { s1: space.arrangement ?? [] },
+    }],
+    { n1: "main", p1: "main" },
     "google",
   );
 
   expect(Object.keys(snapshot.tabs)).toEqual(["n1"]);
-  expect(snapshot.spaces[0].arrangement).toEqual([["tab:n1"]]);
-  expect((snapshot.layout as any).center.children[0].panels).toEqual(["tab:n1"]);
-  expect((snapshot.layout as any).center.children[1].panels).toEqual([]);
-  expect((snapshot.layout as any).left.layout.panels).toEqual(["favorites"]);
+  expect("arrangement" in snapshot.spaces[0]).toBe(false);
+  expect(snapshot.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:n1"]] });
+  expect(snapshot.tabOwners).toEqual({ n1: "main" });
+  expect((snapshot.windows[0].layout as any).center.children[0].panels).toEqual(["tab:n1"]);
+  expect((snapshot.windows[0].layout as any).center.children[1].panels).toEqual([]);
+  expect((snapshot.windows[0].layout as any).left.layout.panels).toEqual(["favorites"]);
   const serialized = JSON.stringify(snapshot);
   expect(serialized.includes("private.example")).toBe(false);
   expect(serialized.includes("tab:p1")).toBe(false);

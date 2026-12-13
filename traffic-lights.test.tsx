@@ -1,4 +1,5 @@
 import { test, open, type App, type ViewLayout } from "nsh/test";
+import { v5StorageOf } from "./test-persistence-seed";
 
 function requiredLayout(app: App, selector: string): ViewLayout {
   const box = app.layout(selector);
@@ -65,7 +66,7 @@ test("closed left dock uses a window title strip", async () => {
       left: { layout: { type: "tabs", id: 3, panels: ["favorites"], activeIndex: 0 }, size: 230, open: false },
     },
   };
-  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos", storage: { "kumiko-state-v4": JSON.stringify(persisted) } });
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos", storage: v5StorageOf(persisted) });
   await app.wait(1200);
   const bar = requiredLayout(app, "id:window-titlebar");
   const wordmark = requiredLayout(app, "text:kumiko");

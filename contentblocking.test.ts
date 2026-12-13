@@ -1,8 +1,9 @@
 import { test, open, expect } from "nsh/test";
 import rulesUrl from "./ext/kumiko-native/content-blocking-rules.json?url";
 import { contentBlockingEnabledFrom } from "./src/contentblocking";
+import { v5StorageOf } from "./test-persistence-seed";
 
-const SAVE_KEY = "kumiko-state-v4";
+const SAVE_KEY = "kumiko-state-v5";
 
 test("content-blocking setting sanitizes to protection-on except explicit false", () => {
   expect(contentBlockingEnabledFrom(null)).toBe(true);
@@ -74,16 +75,14 @@ test("bundled content rules are valid conservative WebKit blocker JSON", async (
 test("the palette shows content blocking and toggling persists it", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: {
-      [SAVE_KEY]: JSON.stringify({
-        contentBlocking: false,
-        searchEngine: "duckduckgo",
-        tabs: {},
-        spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
-        activeSpaceId: "s1",
-        layout: null,
-      }),
-    },
+    storage: v5StorageOf({
+      contentBlocking: false,
+      searchEngine: "duckduckgo",
+      tabs: {},
+      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      activeSpaceId: "s1",
+      layout: null,
+    }),
   });
   await app.wait(1200);
   await app.keyboard.press("mod+t");
@@ -103,14 +102,12 @@ test("the palette shows content blocking and toggling persists it", async () => 
 test("the palette defaults content blocking on when the setting is absent", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: {
-      [SAVE_KEY]: JSON.stringify({
-        tabs: {},
-        spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
-        activeSpaceId: "s1",
-        layout: null,
-      }),
-    },
+    storage: v5StorageOf({
+      tabs: {},
+      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      activeSpaceId: "s1",
+      layout: null,
+    }),
   });
   await app.wait(1200);
   await app.keyboard.press("mod+t");

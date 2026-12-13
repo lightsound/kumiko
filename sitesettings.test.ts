@@ -8,6 +8,7 @@ import { tabs, spaces, activeSpaceId, layout, focusedGroupId, closedStack, tabMr
 import { createTab, updateTab, zoomTab } from "./src/store";
 import { forgetFocusedSiteSettings } from "./src/ui";
 import { webRefs } from "./src/panels/viewport";
+import { v5StorageOf } from "./test-persistence-seed";
 
 function resetBrowser() {
   tabs.set({});
@@ -188,8 +189,6 @@ test("forget focused site settings is unavailable for private or non-persistable
   expect(forgetFocusedSiteSettings()).toBe(null);
 });
 
-const SAVE_KEY = "kumiko-state-v4";
-
 test("the command palette forgets the focused tab's site settings", async () => {
   const tab = {
     id: "t1", url: "https://a.example/page", title: "Alpha", kind: "normal", spaceId: "s1",
@@ -198,7 +197,7 @@ test("the command palette forgets the focused tab's site settings", async () => 
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      [SAVE_KEY]: JSON.stringify({
+      ...v5StorageOf({
         tabs: { t1: tab },
         spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
         activeSpaceId: "s1",
