@@ -809,8 +809,8 @@ export function ViewportPanel(props: { tabId: string }) {
           }}
           onError={onWebError}
           onDownload={(e) => handleTabDownload(tabId, e)}
-          onPdfSaved={handlePdfSaved}
-          onPdfSaveFailed={handlePdfSaveFailed}
+          onPdfSaved={(e) => handlePdfSaved(e, tabId)}
+          onPdfSaveFailed={(e) => handlePdfSaveFailed(e, tabId)}
           onProgress={(e) => loadProgress.set(e.progress)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}

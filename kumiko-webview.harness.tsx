@@ -1559,6 +1559,22 @@ async function run() {
     assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
     note("startDownload finished through download delegate");
 
+    const cancelDownloadStart = downloads.length;
+    web.startDownload("http://127.0.0.1:18080/slow-download");
+    await until(() => downloads.slice(cancelDownloadStart).some((event) => event.state === "started"), "slow download started event", 10000);
+    const cancelStarted = downloads.slice(cancelDownloadStart).find((event) => event.state === "started");
+    assert(cancelStarted, `slow download events ${JSON.stringify(downloads.slice(cancelDownloadStart))}`);
+    web.cancelDownload(cancelStarted.id);
+    await until(
+      () => downloads.slice(cancelDownloadStart).some((event) => event.state === "cancelled" && event.id === cancelStarted.id),
+      "cancelDownload cancellation event",
+      10000,
+    );
+    const cancelEvents = downloads.slice(cancelDownloadStart).filter((event) => event.id === cancelStarted.id);
+    assert(!cancelEvents.some((event) => event.state === "failed"), `cancel surfaced as failed ${JSON.stringify(cancelEvents)}`);
+    assert(cancelEvents.find((event) => event.state === "cancelled")?.reason === "app", `cancel reason ${JSON.stringify(cancelEvents)}`);
+    note("cancelDownload cancelled a slow transfer");
+
     await shellFileNavigationProbes();
 
     await notificationProbes();

@@ -697,6 +697,79 @@ function rebuiltCenterForSpace(l: DockAreaLayout, nextId: string, arrangement: s
   return { type: "split", id: newNodeId(), axis: "horizontal", children: groups, sizes: groups.map(() => null) };
 }
 
+function firstTabsNode(node: Tree): Tree | null {
+  let found: Tree | null = null;
+  walkNodes(node, (n) => {
+    if (!found && n.type === "tabs") found = n;
+  });
+  return found;
+}
+
+function activatePanelInTree(node: Tree, key: string): boolean {
+  let found = false;
+  walkNodes(node, (n) => {
+    if (n.type !== "tabs") return;
+    const index = (n.panels ?? []).indexOf(key);
+    if (index >= 0) {
+      n.activeIndex = index;
+      found = true;
+    }
+  });
+  return found;
+}
+
+function newToolGroup(key: string): Tree {
+  return { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
+}
+
+function openDockIfToolPanel(copy: DockAreaLayout, edge: "left" | "right" | "bottom", key: string): boolean {
+  const dock = (copy as any)[edge];
+  if (!dock?.layout || !activatePanelInTree(dock.layout, key)) return false;
+  dock.open = true;
+  if (edge === "bottom") dock.size = Math.max(typeof dock.size === "number" ? dock.size : 0, 220);
+  return true;
+}
+
+function activateToolPanelInDocks(copy: DockAreaLayout, key: string): boolean {
+  let found = false;
+  for (const edge of ["left", "right", "bottom"] as const) {
+    if (openDockIfToolPanel(copy, edge, key)) found = true;
+  }
+  return found;
+}
+
+function appendToToolGroup(group: Tree, key: string) {
+  group.panels = (group.panels ?? []).filter((panel: string) => panel !== key);
+  group.panels.push(key);
+  group.activeIndex = group.panels.length - 1;
+}
+
+function openBottomToolDock(copy: DockAreaLayout, key: string) {
+  const bottom = ((copy as any).bottom ??= { layout: null, size: 220, open: true });
+  if (!bottom.layout) bottom.layout = newToolGroup(key);
+  const group = firstTabsNode(bottom.layout);
+  if (!group) bottom.layout = newToolGroup(key);
+  else appendToToolGroup(group, key);
+  bottom.open = true;
+  bottom.size = Math.max(typeof bottom.size === "number" ? bottom.size : 0, 220);
+}
+
+// Open and activate a persistent tool panel even when the user's saved layout
+// predates it. Existing placements win; a missing panel is appended to the
+// bottom dock, which is opened wide enough to be useful for list rows.
+export function showToolPanel(key: string): boolean {
+  if (!TOOL_PANELS.has(key)) return false;
+  const l = layout();
+  if (!l) return false;
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  let found = activatePanelInTree((copy as any).center, key);
+  if (activateToolPanelInDocks(copy, key)) found = true;
+  if (!found) openBottomToolDock(copy, key);
+  layout.set(copy);
+  scheduleSave();
+  return true;
+}
+
 export function switchSpace(nextId: string) {
   const cur = activeSpaceId();
   if (cur === nextId) return;

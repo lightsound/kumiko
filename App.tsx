@@ -8,7 +8,7 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId, zoomTab,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, HistoryPanel, DownloadsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
 import type { PageZoomCommand } from "./src/zoom";
 import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
@@ -57,11 +57,24 @@ function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
       open: true,
     },
     bottom: {
-      layout: { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["extensions"], activeIndex: 0 }], sizes: [null] },
-      size: 100,
+      layout: { type: "split", id: newNodeId(), axis: "horizontal", children: [{ type: "tabs", id: newNodeId(), panels: ["history", "downloads", "extensions"], activeIndex: 0 }], sizes: [null] },
+      size: 200,
       open: false,
     },
   } as any;
+}
+
+const TOOL_PANEL_COMPONENTS: Record<string, () => any> = {
+  tabs: TabsPanel,
+  favorites: FavoritesPanel,
+  extensions: ExtensionsPanel,
+  history: HistoryPanel,
+  downloads: DownloadsPanel,
+};
+
+function toolPanelElement(key: string) {
+  const ToolPanel = TOOL_PANEL_COMPONENTS[key];
+  return ToolPanel ? <ToolPanel /> : <Text class="p-4 text-foreground">{key}</Text>;
 }
 
 // the center tree's groups and the tracked focus, read together by the
@@ -168,6 +181,8 @@ const TOOL_TITLES: Record<string, string> = {
   tabs: "Tabs",
   favorites: "Favorites",
   extensions: "Extensions",
+  history: "History",
+  downloads: "Downloads",
 };
 
 // the browser panel currently active in the focused viewport, if any
@@ -314,12 +329,7 @@ function App() {
   const renderPanel = (panel: { id: string }) => {
     const key = panel.id;
     const tid = tabIdOf(key);
-    let inner;
-    if (tid) inner = <ViewportPanel tabId={tid} />;
-    else if (key === "tabs") inner = <TabsPanel />;
-    else if (key === "favorites") inner = <FavoritesPanel />;
-    else if (key === "extensions") inner = <ExtensionsPanel />;
-    else inner = <Text class="p-4 text-foreground">{key}</Text>;
+    const inner = tid ? <ViewportPanel tabId={tid} /> : toolPanelElement(key);
     return (
       <View
         class="flex-1 flex-col"

@@ -87,6 +87,8 @@ export type KumikoWebViewRef = WebViewRef & {
   closePopup: (id: number) => void;
   // Starts a WebKit download for an explicit http(s) context-menu URL.
   startDownload: (url: string) => void;
+  // Cancels a running WebKit download owned by this web view.
+  cancelDownload: (id: string) => void;
   // Saves the currently displayed page as a PDF in the downloads directory.
   savePdf: () => void;
   // Applies the global protection decision in command order before an immediate reload.
@@ -269,6 +271,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     allowInsecure: (target) => command("allowInsecure", target),
     closePopup: (id) => command("closePopup", { id }),
     startDownload: (url) => command("startDownload", { url }),
+    cancelDownload: (id) => command("cancelDownload", { id }),
     savePdf: () => command("savePdf"),
     setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
     acknowledgeWebNotification: (ack) => command("notificationResult", ack),

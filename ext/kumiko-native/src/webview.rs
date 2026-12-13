@@ -1481,6 +1481,17 @@ impl WebState {
             }
             return;
         }
+        if name == "cancelDownload" {
+            let id = args.get("id").and_then(|id| id.as_str());
+            if let Some(id) = id {
+                if !self.downloads.cancel(id) {
+                    log::warn!("kumiko/webview: ignored cancelDownload for unknown download {id}");
+                }
+            } else {
+                log::warn!("kumiko/webview: ignored invalid cancelDownload command");
+            }
+            return;
+        }
         if name == "setContentBlocking" {
             if let Some(enabled) = args.get("enabled").and_then(|enabled| enabled.as_bool()) {
                 self.props.content_blocking = enabled;

@@ -107,7 +107,7 @@ export function ensureNodeIds(l: DockAreaLayout) {
   for (const edge of ["left", "right", "bottom"] as const) fill((l as any)[edge]?.layout);
 }
 
-export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions"]);
+export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions", "history", "downloads"]);
 
 // a browser tab is visible if it belongs to the active space or is a favorite (and awake)
 export function panelVisible(key: string): boolean {

@@ -1,6 +1,7 @@
 import { test, open, expect } from "nsh/test";
 import { tabs, spaces, activeSpaceId, layout, closedStack, tabMru } from "./src/state";
-import { history, recordVisit, updateVisitTitle } from "./src/history";
+import { history, recordVisit, updateVisitTitle, deleteHistoryEntry, clearHistory } from "./src/history";
+import { openHistoryEntryById } from "./src/historyactions";
 import { activateTab, closeTab, reopenClosedTab } from "./src/store";
 
 const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}): any => ({
@@ -140,6 +141,32 @@ test("the MRU candidate skips tabs of other spaces", () => {
   expect(g.panels[g.activeIndex]).toBe("tab:a");
 });
 
+test("deleteHistoryEntry removes one row and clearHistory empties the log", () => {
+  reset();
+  recordVisit("t1", "https://a.example", "A", "s1", 1);
+  recordVisit("t1", "https://b.example", "B", "s1", 2);
+  expect(deleteHistoryEntry("missing")).toBe(false);
+  const first = history()[0];
+  expect(deleteHistoryEntry(first.id)).toBe(true);
+  expect(history().map((entry) => entry.url)).toEqual(["https://a.example"]);
+  clearHistory();
+  expect(history()).toEqual([]);
+});
+
+test("openHistoryEntryById prefers an awake tab already on the entry's URL", () => {
+  reset();
+  tabs.set({
+    a: tab("a", "https://a.example", "Alpha", { order: 1 }),
+    b: tab("b", "https://b.example", "Beta", { order: 2 }),
+  });
+  layout.set(layoutWith([group(2, ["tab:a", "tab:b"], 0)]) as any);
+  history.set([{ id: "h1", url: "https://b.example", title: "Beta", visitedAt: 1, spaceId: "s1", tabId: "gone" }]);
+  openHistoryEntryById("h1");
+  const g = (layout() as any).center.children[0];
+  expect(g.panels[g.activeIndex]).toBe("tab:b");
+  expect(Object.keys(tabs()).sort()).toEqual(["a", "b"]);
+});
+
 // ---------- persistence + palette integration ----------
 
 const SAVE_KEY = "kumiko-state-v4";
@@ -226,4 +253,128 @@ test("closing the active tab focuses the previously used tab", async () => {
   expect(app.shows("text:Alpha")).toBe(false);
   expect(app.shows("text:Beta")).toBe(true);
   expect(app.shows("text:Gamma")).toBe(false);
+}, 30000);
+
+test("legacy layouts open the history panel; rows open, copy, delete and clear behind confirmation", async () => {
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, platform: "macos",
+    storage: {
+      [SAVE_KEY]: JSON.stringify(seedState([
+        ent("t1", "https://a.example", "Alpha", { order: 1 }),
+        ent("t2", "https://hist.example", "Beta", { order: 2 }),
+      ])),
+      [HISTORY_KEY]: JSON.stringify([
+        { id: "h1", url: "https://hist.example", title: "Hist Page", visitedAt: 2, spaceId: "s1", tabId: "gone" },
+        { id: "h2", url: "https://other.example", title: "Other Page", visitedAt: 1, spaceId: "s1", tabId: "gone" },
+      ]),
+    },
+  });
+  await app.wait(1200);
+  expect(app.count("id:history-panel")).toBe(0);
+  await app.keyboard.press("mod+t");
+  await app.wait(500);
+  expect(app.shows("text:Show History Panel")).toBe(true);
+  await app.press("Show History Panel");
+  await app.waitFor("id:history-panel");
+  expect(app.shows("text:Hist Page")).toBe(true);
+  expect(app.shows("text:Other Page")).toBe(true);
+
+  await app.type("Search history", "Other");
+  await app.wait(250);
+  expect(app.shows("text:Hist Page")).toBe(false);
+  expect(app.shows("text:Other Page")).toBe(true);
+  await app.clear("Search history");
+  await app.wait(250);
+  expect(app.shows("text:Hist Page")).toBe(true);
+
+  await app.press("text:Hist Page");
+  await app.wait(900);
+  const saved = JSON.parse(app.storage()[SAVE_KEY] ?? "{}");
+  expect(saved.layout.center.children[0].activeIndex).toBe(1);
+
+  await app.rightClick("id:history-row-h1");
+  const menu = app.menu();
+  for (const label of ["Open", "Copy URL", "Delete Entry", "Clear History…"]) {
+    if (!menu?.some((m) => m.label === label)) throw new Error(`missing ${label}: ${JSON.stringify(menu)}`);
+  }
+  await app.chooseMenuItem("Copy URL");
+  await app.waitUntil(() => app.clipboard() === "https://hist.example");
+  await app.rightClick("id:history-row-h1");
+  await app.chooseMenuItem("Delete Entry");
+  await app.waitUntil(() => !app.shows("text:Hist Page"));
+  expect(app.shows("text:Other Page")).toBe(true);
+
+  let confirmClear = false;
+  let sawConfirmation = false;
+  app.onDialog((dialog) => {
+    if (dialog.title === "Clear History?") sawConfirmation = true;
+    return confirmClear ? "Clear History" : "Cancel";
+  });
+  await app.press("text:Clear");
+  await app.wait(400);
+  expect(sawConfirmation).toBe(true);
+  expect(app.shows("text:Other Page")).toBe(true);
+  confirmClear = true;
+  await app.press("text:Clear");
+  await app.waitUntil(() => app.shows("text:No history yet"));
+}, 30000);
+
+test("legacy layouts open the downloads panel; terminal rows copy, remove and clear behind confirmation", async () => {
+  const DOWNLOADS_KEY = "kumiko-downloads-v1";
+  const rows = [
+    { id: "d1", kind: "download", url: "https://example.com/file-one.txt", filename: "file-one.txt", path: "/tmp/file-one.txt", state: "finished", bytes: 2048, startedAt: 100, finishedAt: 200, tabId: "", incognito: false },
+    { id: "d2", kind: "download", url: "https://example.com/file-two.zip", filename: "file-two.zip", path: "/tmp/file-two.zip", state: "failed", message: "network", startedAt: 50, finishedAt: 100, tabId: "", incognito: false },
+  ];
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, platform: "macos",
+    storage: {
+      [SAVE_KEY]: JSON.stringify(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
+      [DOWNLOADS_KEY]: JSON.stringify(rows),
+    },
+  });
+  await app.wait(1200);
+  expect(app.count("id:downloads-panel")).toBe(0);
+  await app.keyboard.press("mod+t");
+  await app.wait(500);
+  expect(app.shows("text:Show Downloads Panel")).toBe(true);
+  await app.press("Show Downloads Panel");
+  await app.waitFor("id:downloads-panel");
+  expect(app.shows("text:file-one.txt")).toBe(true);
+  expect(app.shows("text:file-two.zip")).toBe(true);
+
+  await app.type("Search downloads", "zero");
+  await app.wait(250);
+  expect(app.shows("text:No matching downloads")).toBe(true);
+  await app.clear("Search downloads");
+  await app.wait(250);
+  expect(app.shows("text:file-one.txt")).toBe(true);
+
+  await app.rightClick("id:download-row-d1");
+  const menu = app.menu();
+  for (const label of ["Open", "Reveal in Finder", "Copy URL", "Copy Path", "Remove Record", "Clear Finished Records…"]) {
+    if (!menu?.some((m) => m.label === label)) throw new Error(`missing ${label}: ${JSON.stringify(menu)}`);
+  }
+  await app.chooseMenuItem("Copy URL");
+  await app.waitUntil(() => app.clipboard() === "https://example.com/file-one.txt");
+  await app.rightClick("id:download-row-d1");
+  await app.chooseMenuItem("Remove Record");
+  await app.waitUntil(() => !app.shows("text:file-one.txt"));
+  await app.wait(700);
+  expect(JSON.parse(app.storage()[DOWNLOADS_KEY] ?? "[]").map((r: any) => r.id)).toEqual(["d2"]);
+
+  let confirmClear = false;
+  let sawConfirmation = false;
+  app.onDialog((dialog) => {
+    if (dialog.title === "Clear Finished Records?") sawConfirmation = true;
+    return confirmClear ? "Clear Records" : "Cancel";
+  });
+  await app.press("text:Clear Finished");
+  await app.wait(400);
+  expect(sawConfirmation).toBe(true);
+  expect(app.shows("text:file-two.zip")).toBe(true);
+  confirmClear = true;
+  await app.press("text:Clear Finished");
+  await app.waitUntil(() => app.shows("text:No downloads yet"));
+  await app.wait(700);
+  expect(JSON.parse(app.storage()[DOWNLOADS_KEY] ?? "[]")).toEqual([]);
 }, 30000);

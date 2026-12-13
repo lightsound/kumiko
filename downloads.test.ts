@@ -8,15 +8,28 @@ import {
   handlePdfSaveFailed,
   pdfSavedNotification,
   pdfSaveFailedNotification,
+  downloadRecords,
+  downloadRecordsForPersistence,
+  sanitizeDownloadRecords,
+  removeDownloadRecord,
+  clearFinishedDownloadRecords,
 } from "./src/downloads";
+import { tabs } from "./src/state";
+import { Files } from "kumiko-native";
 
 const dl = (id: string, state: WebViewDownload["state"], extra: Partial<WebViewDownload> = {}): WebViewDownload => ({
   state, id, url: "https://example.com/f.bin", filename: "f.bin", path: "/x/f.bin",
   source: "transfer", ...extra,
 });
 
-test("in-flight downloads mark their tab until every one ends", () => {
+function resetDownloadState() {
   downloadingTabs.set(new Set());
+  downloadRecords.set([]);
+  tabs.set({});
+}
+
+test("in-flight downloads mark their tab until every one ends", () => {
+  resetDownloadState();
   handleTabDownload("t1", dl("d1", "started"));
   handleTabDownload("t1", dl("d2", "started"));
   handleTabDownload("t2", dl("d3", "started"));
@@ -31,7 +44,7 @@ test("in-flight downloads mark their tab until every one ends", () => {
 });
 
 test("clearTabDownloads drops a gone panel's downloads", () => {
-  downloadingTabs.set(new Set());
+  resetDownloadState();
   handleTabDownload("t1", dl("d1", "started"));
   handleTabDownload("t2", dl("d2", "started"));
   clearTabDownloads("t1");
@@ -39,10 +52,12 @@ test("clearTabDownloads drops a gone panel's downloads", () => {
   // a late terminal event for the cleared download changes nothing
   handleTabDownload("t1", dl("d1", "finished"));
   expect([...downloadingTabs()]).toEqual(["t2"]);
+  handleTabDownload("t2", dl("d2", "finished"));
+  expect(downloadingTabs().size).toBe(0);
 });
 
-test("a terminal event without a started changes nothing", () => {
-  downloadingTabs.set(new Set());
+test("a terminal event without a started does not mark a tab", () => {
+  resetDownloadState();
   handleTabDownload("t9", dl("d9", "finished"));
   expect(downloadingTabs().size).toBe(0);
 });
@@ -60,4 +75,98 @@ test("PDF save notifications are terminal events, not in-flight downloads", () =
   handlePdfSaved({ id: "p1", filename: "Example.pdf", bytes: 2048 });
   handlePdfSaveFailed({ id: "p2", filename: "Example.pdf", message: "no data" });
   expect(downloadingTabs().size).toBe(0);
+});
+
+test("download events become one active-then-terminal record", () => {
+  resetDownloadState();
+  handleTabDownload("t1", dl("d1", "started"));
+  expect(downloadRecords().length).toBe(1);
+  expect(downloadRecords()[0]).toMatchObject({
+    id: "d1",
+    kind: "download",
+    state: "started",
+    filename: "f.bin",
+    path: "/x/f.bin",
+    tabId: "t1",
+    incognito: false,
+  });
+  handleTabDownload("t1", dl("d1", "finished", { bytes: 24 }));
+  expect(downloadRecords().length).toBe(1);
+  expect(downloadRecords()[0].state).toBe("finished");
+  expect(downloadRecords()[0].bytes).toBe(24);
+  expect(typeof downloadRecords()[0].finishedAt).toBe("number");
+});
+
+test("active records sort before terminal records and the log is capped", () => {
+  resetDownloadState();
+  handleTabDownload("t1", dl("old", "finished"));
+  handleTabDownload("t1", dl("active", "started"));
+  expect(downloadRecords()[0].id).toBe("active");
+  handleTabDownload("t1", dl("active", "cancelled"));
+  for (let i = 0; i < 505; i++) handleTabDownload("t9", dl("cap" + i, "finished"));
+  expect(downloadRecords().length).toBe(500);
+  expect(downloadRecords()[0].id).toBe("cap504");
+});
+
+test("persistence keeps only terminal non-incognito records without runtime owner ids", () => {
+  resetDownloadState();
+  tabs.set({
+    pub: { id: "pub" } as any,
+    priv: { id: "priv", incognito: true } as any,
+  });
+  handleTabDownload("pub", dl("pub-d", "started"));
+  handleTabDownload("pub", dl("pub-d", "finished"));
+  handleTabDownload("priv", dl("priv-d", "started"));
+  handleTabDownload("priv", dl("priv-d", "finished"));
+  expect(downloadRecords().find((r) => r.id === "priv-d")?.incognito).toBe(true);
+  const persisted = downloadRecordsForPersistence(downloadRecords());
+  expect(persisted.map((r) => r.id).sort()).toEqual(["pub-d"]);
+  expect(persisted[0].tabId).toBe("");
+  expect(persisted[0].incognito).toBe(false);
+});
+
+test("sanitizeDownloadRecords drops malformed, active, incognito and duplicate rows", () => {
+  resetDownloadState();
+  const valid = {
+    id: "d1", kind: "download", url: "https://example.com/f.bin", filename: "f.bin", path: "/x/f.bin",
+    state: "finished", bytes: 10, startedAt: 10, finishedAt: 20, tabId: "stale", incognito: false,
+  };
+  const rows = sanitizeDownloadRecords([
+    valid,
+    { ...valid, id: "d1" },
+    { ...valid, id: "d2", incognito: true },
+    { ...valid, id: "d3", state: "started" },
+    { ...valid, id: "d4", path: 3 },
+    null,
+  ]);
+  expect(rows.length).toBe(1);
+  expect(rows[0]).toMatchObject({ id: "d1", state: "finished", tabId: "", incognito: false });
+});
+
+test("record removal never touches active rows and clear keeps only active rows", () => {
+  resetDownloadState();
+  handleTabDownload("t1", dl("done", "finished"));
+  handleTabDownload("t1", dl("active", "started"));
+  expect(removeDownloadRecord("active")).toBe(false);
+  expect(removeDownloadRecord("done")).toBe(true);
+  expect(downloadRecords().map((r) => r.id)).toEqual(["active"]);
+  handleTabDownload("t1", dl("failed", "failed"));
+  clearFinishedDownloadRecords();
+  expect(downloadRecords().map((r) => r.id)).toEqual(["active"]);
+  handleTabDownload("t1", dl("active", "cancelled"));
+});
+
+test("PDF saves are terminal records with their own kind", () => {
+  resetDownloadState();
+  handlePdfSaved({ id: "pdf1", url: "https://example.com/page", filename: "Page.pdf", path: "/x/Page.pdf", bytes: 100 }, "t1");
+  handlePdfSaveFailed({ id: "pdf2", url: "https://example.com/bad", filename: "Bad.pdf", message: "no data" }, "t1");
+  const saved = downloadRecords().find((r) => r.id === "pdf1");
+  const failed = downloadRecords().find((r) => r.id === "pdf2");
+  expect(saved).toMatchObject({ kind: "pdf", state: "finished", path: "/x/Page.pdf", bytes: 100 });
+  expect(failed).toMatchObject({ kind: "pdf", state: "failed", path: "", message: "no data" });
+});
+
+test("native file actions reject invalid paths before any Finder effect", async () => {
+  await expect(Files.open("relative/file.txt")).rejects.toMatchObject({ message: "path must be absolute" });
+  await expect(Files.reveal("/definitely/missing/kumiko-file-action-test")).rejects.toMatchObject({ message: "file does not exist" });
 });

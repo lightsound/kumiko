@@ -6,6 +6,8 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 #[cfg(target_os = "macos")]
+mod files;
+#[cfg(target_os = "macos")]
 mod webview;
 
 /// The native components this crate registers on macOS.
@@ -25,6 +27,8 @@ fn native(registry: &mut Registry) {
         .register::<Badge>()
         .module::<Format>()
         .class::<Counter>();
+    #[cfg(target_os = "macos")]
+    registry.module::<files::Files>();
 }
 
 // A component: `<Badge label="…" onPress={…} />`. The function's doc comment

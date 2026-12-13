@@ -1,14 +1,17 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { signal, View, Text } from "nsh";
 import { Command } from "nsh/base";
-import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking } from "./store";
+import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking, showToolPanel } from "./store";
 import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
 import { contentBlockingEnabled } from "./contentblocking";
 import { canonicalSiteKey, forgetSiteSettings } from "./sitesettings";
+import { openHistoryEntryById } from "./historyactions";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
+export { HistoryPanel } from "./panels/history";
+export { DownloadsPanel } from "./panels/downloads";
 import { IconBtn, savePdfForTab, webRefs } from "./panels/viewport";
 export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
@@ -70,6 +73,11 @@ function forgetSitePaletteAction(siteKey: string | null): PaletteAction | null {
   return paletteAction("forget-site-settings", "Forget Site Settings: " + siteKey, ["forget", "reset", "site", "settings", "permissions", "zoom", "privacy"]);
 }
 
+const TOOL_PANEL_PALETTE_ACTIONS: PaletteAction[] = [
+  paletteAction("show-history", "Show History Panel", ["history", "panel", "manager"]),
+  paletteAction("show-downloads", "Show Downloads Panel", ["downloads", "files", "panel", "manager"]),
+];
+
 function browserPaletteActions(
   engineAction: PaletteAction,
   blockingAction: PaletteAction,
@@ -78,6 +86,7 @@ function browserPaletteActions(
 ): PaletteAction[] {
   const actions = [engineAction, blockingAction, pdfAction];
   if (forgetSiteAction) actions.push(forgetSiteAction);
+  actions.push(...TOOL_PANEL_PALETTE_ACTIONS);
   return actions;
 }
 
@@ -117,16 +126,6 @@ function paletteItems() {
   return [...actions, ...tabItems, ...histItems];
 }
 
-// a history pick prefers a live tab on the same url, else opens a new one in
-// the target viewport like any other new tab
-function openHistoryEntry(entryId: string) {
-  const e = history().find((x) => x.id === entryId);
-  if (!e) return;
-  const existing = Object.values(tabs()).find((t) => t.url === e.url && !t.sleeping);
-  if (existing) activateTab(existing.id);
-  else createTab(e.url);
-}
-
 function openPaletteQuery(incognito: boolean) {
   const q = commandQuery().trim();
   createTab(q ? normalizeUrl(q) : "", { incognito });
@@ -156,6 +155,8 @@ function selectPaletteItem(id: string) {
     "content-blocking": toggleContentBlockingAndReload,
     "save-pdf": saveFocusedPageAsPdf,
     "forget-site-settings": () => { forgetFocusedSiteSettings(); },
+    "show-history": () => showToolPanel("history"),
+    "show-downloads": () => showToolPanel("downloads"),
   };
   const action = actions[id];
   if (action) {
@@ -163,7 +164,7 @@ function selectPaletteItem(id: string) {
   } else if (id.startsWith("tab:")) {
     activateTab(id.slice(4));
   } else if (id.startsWith("hist:")) {
-    openHistoryEntry(id.slice(5));
+    openHistoryEntryById(id.slice(5));
   }
 }
 

@@ -104,19 +104,44 @@ impl Downloads {
         );
     }
 
+    /// Cancels one in-flight transfer by its public event id. The transport
+    /// deliberately reports this as a user-visible cancellation: the delegate
+    /// is detached first, so WebKit's own cancellation error cannot race in as
+    /// a failure after the terminal event.
+    pub fn cancel(&self, id: &str) -> bool {
+        let key = self
+            .state
+            .active
+            .borrow()
+            .iter()
+            .find(|(_, entry)| entry.id == id)
+            .map(|(key, _)| *key);
+        let Some(key) = key else { return false };
+        let Some(entry) = self.state.active.borrow_mut().remove(&key) else {
+            return false;
+        };
+        cancel_entry(&entry);
+        emit_download(&self.state.cx, &entry, "cancelled", None, None, Some("app"));
+        true
+    }
+
     /// The web view is going away: stop every transfer WebKit is writing.
     pub fn cancel_all(&self) {
         let entries = std::mem::take(&mut *self.state.active.borrow_mut());
         for entry in entries.into_values() {
-            let done = block2::RcBlock::new(|_resume: *mut NSData| {});
-            // SAFETY: the retained WKDownload is live; its completion block
-            // holds nothing. Clearing the delegate first keeps a cancellation
-            // failure from reporting after teardown.
-            unsafe {
-                let _: () = msg_send![&entry.download, setDelegate: std::ptr::null::<AnyObject>()];
-                let _: () = msg_send![&entry.download, cancel: &*done];
-            }
+            cancel_entry(&entry);
         }
+    }
+}
+
+fn cancel_entry(entry: &Entry) {
+    let done = block2::RcBlock::new(|_resume: *mut NSData| {});
+    // SAFETY: the retained WKDownload is live; its completion block holds
+    // nothing. Clearing the delegate first keeps a cancellation failure from
+    // reporting after teardown or a user cancellation.
+    unsafe {
+        let _: () = msg_send![&entry.download, setDelegate: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&entry.download, cancel: &*done];
     }
 }
 
@@ -182,7 +207,7 @@ define_class!(
                         })
                     };
                     if let Some(entry) = entry {
-                        emit_download(&self.ivars().state.cx, &entry, "started", None, None);
+                        emit_download(&self.ivars().state.cx, &entry, "started", None, None, None);
                     }
                     done.call((&*file_url as *const NSURL as *mut NSURL,));
                 }
@@ -196,6 +221,7 @@ define_class!(
                             "failed",
                             None,
                             Some(message.clone()),
+                            None,
                         );
                     }
                     done.call((std::ptr::null_mut(),));
@@ -249,6 +275,7 @@ define_class!(
                     "finished",
                     Some(metadata.len()),
                     None,
+                    None,
                 ),
                 Err(error) => emit_download(
                     &self.ivars().state.cx,
@@ -259,6 +286,7 @@ define_class!(
                         "cannot read the finished download `{}`: {error}",
                         entry.path.display()
                     )),
+                    None,
                 ),
             }
         }
@@ -284,6 +312,7 @@ define_class!(
                 "failed",
                 None,
                 Some(error.localizedDescription().to_string()),
+                None,
             );
         }
     }
@@ -346,6 +375,7 @@ fn emit_download(
     state: &str,
     bytes: Option<u64>,
     message: Option<String>,
+    reason: Option<&str>,
 ) {
     let mut payload = json!({
         "state": state,
@@ -360,6 +390,9 @@ fn emit_download(
     }
     if let Some(message) = message {
         payload["message"] = message.into();
+    }
+    if let Some(reason) = reason {
+        payload["reason"] = reason.into();
     }
     cx.emit("download", payload);
 }

@@ -40,6 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
 import json
 import threading
+import time
 import urllib.parse
 
 PORT = 18080
@@ -112,6 +113,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, json.dumps(snapshot).encode(), "application/json")
         elif path in ("/control.png", "/kumiko-content-blocking-selftest/v1/pixel.png"):
             self.send_bytes(200, png, "image/png")
+        elif path == "/slow-download":
+            chunk = b"x" * 65536
+            chunks = 200
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment; filename=slow-download.bin")
+            self.send_header("Content-Length", str(len(chunk) * chunks))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for _ in range(chunks):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         else:
             self.send_bytes(404, b"not found", "text/plain")
 

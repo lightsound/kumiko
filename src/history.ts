@@ -1,8 +1,9 @@
 // browsing history: one entry per committed navigation, kept under its own
 // storage key so the v4 session blob stays untouched. entries are newest
 // first, capped, and never leave the device.
-import { Storage, signal } from "nsh";
-import { booted, isIncognitoTab, newId, tabs } from "./state";
+import { signal } from "nsh";
+import { isIncognitoTab, newId, tabs } from "./state";
+import { debouncedStorageWriter, readStorageJson } from "./storagelogs";
 
 export interface HistoryEntry {
   id: string;
@@ -20,14 +21,7 @@ export const history = signal<HistoryEntry[]>([]);
 const HISTORY_KEY = "kumiko-history-v1";
 const HISTORY_CAP = 2000;
 
-let saveTimer: any = null;
-function scheduleHistorySave() {
-  if (!booted()) return;
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    Storage.setItem(HISTORY_KEY, JSON.stringify(history()));
-  }, 400);
-}
+const scheduleHistorySave = debouncedStorageWriter(HISTORY_KEY, () => JSON.stringify(history()));
 
 function recordable(url: string): boolean {
   return !!url && !url.startsWith("about:");
@@ -69,6 +63,21 @@ export function updateVisitTitle(tabId: string, url: string, title: string) {
   scheduleHistorySave();
 }
 
+// Deleting rows affects only the visit log, never the tabs themselves.
+export function deleteHistoryEntry(id: string) {
+  const cur = history();
+  if (!cur.some((e) => e.id === id)) return false;
+  history.set(cur.filter((e) => e.id !== id));
+  scheduleHistorySave();
+  return true;
+}
+
+export function clearHistory() {
+  if (!history().length) return;
+  history.set([]);
+  scheduleHistorySave();
+}
+
 function sanitizeList(raw: unknown): HistoryEntry[] {
   if (!Array.isArray(raw)) return [];
   const out: HistoryEntry[] = [];
@@ -89,8 +98,6 @@ function sanitizeList(raw: unknown): HistoryEntry[] {
 }
 
 export async function loadHistory() {
-  try {
-    const raw = await Storage.getItem(HISTORY_KEY);
-    if (raw) history.set(sanitizeList(JSON.parse(raw)));
-  } catch {}
+  const stored = await readStorageJson(HISTORY_KEY);
+  if (stored) history.set(sanitizeList(stored));
 }
