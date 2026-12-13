@@ -8,11 +8,13 @@ import {
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
   reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId, zoomTab,
 } from "./src/store";
-import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, HistoryPanel, DownloadsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
+import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, HistoryPanel, DownloadsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers, commandBarOpen, commandQuery, commandPrivate } from "./src/ui";
 import type { PageZoomCommand } from "./src/zoom";
 import { handleQuitRequest, requestCloseTab, requestWindowClose } from "./src/closeflow";
 import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
+import { selectedTabIds, selectionAnchor } from "./src/uistate";
+import { ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -327,6 +329,11 @@ function App() {
       }
     }
     scheduleSave();
+  });
+
+  effect(() => {
+    if (!booted()) return;
+    reconcileTabOwners();
   });
 
 
@@ -651,6 +658,14 @@ function DragIcon(props: { tabId: string }) {
   );
 }
 
+ensureMainBrowserWindow({
+  selectedTabIds,
+  selectionAnchor,
+  commandPaletteOpen: commandBarOpen,
+  commandPaletteQuery: commandQuery,
+  commandPalettePrivate: commandPrivate,
+});
+
 bootstrap().then(() => {
   startAutoSleep();
 });
@@ -666,6 +681,7 @@ mount(() => (
     ref={(ref) => {
       mainWindowRef = ref;
     }}
+    onFocusChange={(event) => { if (event.focused) noteBrowserWindowFocused("main"); }}
   >
     <App />
   </Window>

@@ -63,6 +63,7 @@ export function newTabLoadErrorNonce(): string {
 }
 
 export const tabs = signal<Record<string, TabEntity>>({});
+export const tabOwners = signal<Record<string, string>>({});
 export const tabLoadErrors = signal<Record<string, TabLoadError>>({});
 export const spaces = signal<Space[]>([]);
 export const activeSpaceId = signal<string>("");

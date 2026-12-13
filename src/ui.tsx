@@ -23,9 +23,9 @@ export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandler
 
 // favicon for a favorite: the harvested one, else the host's /favicon.ico
 // convention, else a letter tile once even that fails to load
-const commandBarOpen = signal(false);
-const commandQuery = signal("");
-const commandPrivate = signal(false);
+export const commandBarOpen = signal(false);
+export const commandQuery = signal("");
+export const commandPrivate = signal(false);
 
 export function openCommandBar(opts: { incognito?: boolean } = {}) {
   commandQuery.set("");

@@ -28,6 +28,7 @@
     "contentblocking-palette.test.tsx",
     "zoom-media.test.ts",
     "sitesettings.test.ts",
+    "windows.test.ts",
     "space-favorites.test.tsx",
     "closeflow.test.ts",
     "kumiko-webview.harness.tsx",
