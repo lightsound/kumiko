@@ -6,6 +6,8 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 #[cfg(target_os = "macos")]
+mod extensions;
+#[cfg(target_os = "macos")]
 mod files;
 #[cfg(target_os = "macos")]
 mod webview;
@@ -13,6 +15,7 @@ mod webview;
 /// The native components this crate registers on macOS.
 #[native_components(macos)]
 fn components(components: &nsh_platform_macos::Components) {
+    extensions::initialize_test_fixture_from_environment();
     webview::prewarm_later();
     components.register(
         "kumiko/webview",
@@ -28,9 +31,14 @@ fn native(registry: &mut Registry) {
         .module::<Format>()
         .class::<Counter>();
     #[cfg(target_os = "macos")]
-    registry
-        .module::<files::Files>()
-        .module::<webview::content_blocking::ContentBlocking>();
+    {
+        registry
+            .module::<files::Files>()
+            .module::<webview::content_blocking::ContentBlocking>();
+        if extensions::test_fixture_configured() {
+            registry.module::<extensions::Extensions>();
+        }
+    }
 }
 
 // A component: `<Badge label="…" onPress={…} />`. The function's doc comment

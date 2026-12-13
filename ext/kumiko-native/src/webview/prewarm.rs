@@ -14,6 +14,7 @@ use objc2::{
 use objc2_foundation::{NSRect, NSString};
 
 use super::{class, content_blocking, set_draws_background_transparent, webkit};
+use crate::extensions;
 
 thread_local! {
     /// The process pool warm-up reached. Holding it keeps WebKit's shared
@@ -123,6 +124,7 @@ fn make_configuration() -> Option<Retained<AnyObject>> {
     unsafe {
         let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
         share_process_pool(&config);
+        extensions::attach_to_configuration(&config);
         let preferences: Retained<AnyObject> = msg_send![&config, preferences];
         let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
         let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];

@@ -32,7 +32,9 @@
     "space-favorites.test.tsx",
     "closeflow.test.ts",
     "kumiko-webview.harness.tsx",
-    "kumiko-webview.test.tsx"
+    "kumiko-webview.test.tsx",
+    "kumiko-webextension.harness.tsx",
+    "kumiko-webextension.test.tsx"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,

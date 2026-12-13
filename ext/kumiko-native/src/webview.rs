@@ -29,6 +29,7 @@ use notification::WebNotifications;
 use permissions::{PermissionKind, SitePermissions};
 pub(crate) use prewarm::prewarm_later;
 
+use crate::extensions;
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
 use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::{ComponentContext, NativeComponent};
@@ -78,11 +79,11 @@ impl Framework {
 
 static WEBKIT: Framework = Framework::new(c"/System/Library/Frameworks/WebKit.framework/WebKit");
 
-fn webkit() -> bool {
+pub(crate) fn webkit() -> bool {
     WEBKIT.get()
 }
 
-fn class(name: &CStr) -> Option<&'static AnyClass> {
+pub(crate) fn class(name: &CStr) -> Option<&'static AnyClass> {
     AnyClass::get(name)
 }
 
@@ -1000,6 +1001,7 @@ impl KumikoWebHandler {
         }
         *last = Some(state.clone());
         drop(last);
+        extensions::note_navigation_state(web);
         self.ivars().cx.emit("navigationStateChange", state);
     }
 
@@ -1320,6 +1322,7 @@ struct WebState {
     downloads: Rc<Downloads>,
     config: Option<Retained<AnyObject>>,
     web: Option<Retained<AnyObject>>,
+    extension_tab: Option<Retained<extensions::KumikoExtensionTab>>,
     props: Props,
     init_started: bool,
     unavailable: bool,
@@ -1356,6 +1359,7 @@ impl WebState {
             self.container.addSubview(view);
         }
         self.evaluations.set_web(Some(&web));
+        self.extension_tab = extensions::register_tab(&web, self.props.incognito);
         self.config = Some(config);
         self.web = Some(web);
         self.apply_all();
@@ -1732,6 +1736,9 @@ impl WebState {
 
 impl Drop for WebState {
     fn drop(&mut self) {
+        if let Some(tab) = self.extension_tab.take() {
+            extensions::unregister_tab(&tab);
+        }
         self.handler.geolocation_shutdown();
         self.handler.notifications_shutdown();
         self.evaluations.dispose();
@@ -1777,6 +1784,7 @@ fn make_web(
                 None
             } else {
                 prewarm::take_spare()
+                    .filter(|(config, _)| extensions::configuration_matches_controller(config))
             };
             let prewarm_adopted = spare.is_some();
             let (config, web) = if let Some(spare) = spare {
@@ -1797,6 +1805,7 @@ fn make_web(
                     let store = store?;
                     let _: () = msg_send![&config, setWebsiteDataStore: &*store];
                 } else {
+                    extensions::attach_to_configuration(&config);
                     // Made on first use; the WKWebView would otherwise. This is
                     // the default persistent store, left implicit as before.
                     let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
@@ -2117,6 +2126,7 @@ impl KumikoWebView {
             downloads,
             config: None,
             web: None,
+            extension_tab: None,
             props: Props::default(),
             init_started: false,
             unavailable: false,
