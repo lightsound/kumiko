@@ -3,7 +3,7 @@
 //! WKWebView exposes a Notification constructor but no delegate path through
 //! which an embedding application can answer its permission or display the
 //! notification. The replacement shim therefore owns the web-facing state
-//! machine here: session-only per-origin consent, secure-context admission,
+//! machine here: per-origin consent backed by the shared site-permission store,
 //! anti-spam rate limiting and tag replacement. Actual posting is deliberately
 //! delegated to TypeScript through the `webNotification` component event so it
 //! uses the same documented NSH host-notification module as downloads.
@@ -22,6 +22,7 @@ use nsh_platform_macos::ComponentContext;
 use objc2::runtime::AnyObject;
 use serde_json::json;
 
+use super::permissions::{PermissionKind, SitePermissions};
 use super::{dialogs, evaluate_javascript, geolocation};
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -40,7 +41,6 @@ struct LiveNotification {
 struct NotificationInner {
     component: u64,
     web: RefCell<Option<objc2::rc::Weak<AnyObject>>>,
-    permission_memory: RefCell<HashMap<String, bool>>,
     permission_prompting: RefCell<HashSet<String>>,
     permission_waiting: RefCell<HashMap<String, Vec<u32>>>,
     live: RefCell<HashMap<u32, LiveNotification>>,
@@ -48,23 +48,23 @@ struct NotificationInner {
     recent_shows: RefCell<HashMap<String, VecDeque<u64>>>,
     host_sequence: Cell<u64>,
     shutdown: Cell<bool>,
+    site_permissions: SitePermissions,
 }
 
-/// One component instance's web-notification service. Permission memory is
-/// session-only because the object graph itself is component/session memory;
-/// nothing is written to disk.
+/// One component instance's web-notification service. Persistent decisions
+/// arrive through the shared site-permission store; prompt answers are also
+/// kept in component-local session memory until the TypeScript snapshot returns.
 #[derive(Clone)]
 pub struct WebNotifications {
     inner: Rc<NotificationInner>,
 }
 
 impl WebNotifications {
-    pub fn new() -> Self {
+    pub fn new(site_permissions: SitePermissions) -> Self {
         Self {
             inner: Rc::new(NotificationInner {
                 component: COMPONENT_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1,
                 web: RefCell::new(None),
-                permission_memory: RefCell::new(HashMap::new()),
                 permission_prompting: RefCell::new(HashSet::new()),
                 permission_waiting: RefCell::new(HashMap::new()),
                 live: RefCell::new(HashMap::new()),
@@ -72,6 +72,7 @@ impl WebNotifications {
                 recent_shows: RefCell::new(HashMap::new()),
                 host_sequence: Cell::new(0),
                 shutdown: Cell::new(false),
+                site_permissions,
             }),
         }
     }
@@ -106,7 +107,7 @@ impl WebNotifications {
         };
         let origin = geolocation::script_message_origin(message);
         match kind {
-            "kumiko:notification:permission" => self.request_permission(web, origin, id),
+            "kumiko:notification:permission" => self.request_permission(web, origin, id, cx),
             "kumiko:notification:show" => self.show(cx, origin, id, &value),
             "kumiko:notification:close" => self.close(cx, id),
             _ => {}
@@ -128,7 +129,7 @@ impl WebNotifications {
             .collect();
         self.inner.tags.borrow_mut().clear();
         // Permission callbacks belong to the old page realm. The eventual
-        // prompt answer still enters session memory; only its stale waiter
+        // prompt answer still enters site consent memory; only its stale waiter
         // ids are invalidated with the document.
         self.inner.permission_waiting.borrow_mut().clear();
         for notification in live {
@@ -187,16 +188,16 @@ impl WebNotifications {
         );
     }
 
-    fn request_permission(&self, web: &AnyObject, origin: String, id: u32) {
+    fn request_permission(&self, web: &AnyObject, origin: String, id: u32, cx: &ComponentContext) {
         if !secure_notification_origin(&origin) {
-            self.inner
-                .permission_memory
-                .borrow_mut()
-                .insert(origin, false);
             respond(&self.inner, id, permission_payload(false));
             return;
         }
-        if let Some(granted) = self.inner.permission_memory.borrow().get(&origin).copied() {
+        if let Some(granted) = self
+            .inner
+            .site_permissions
+            .decision(&origin, PermissionKind::Notification)
+        {
             respond(&self.inner, id, permission_payload(granted));
             return;
         }
@@ -216,12 +217,20 @@ impl WebNotifications {
         }
         let inner = self.inner.clone();
         let prompt_origin = origin.clone();
+        let cx = cx.clone();
         dialogs::notification_permission(web, &prompt_origin, move |granted| {
             inner.permission_prompting.borrow_mut().remove(&origin);
-            inner
-                .permission_memory
-                .borrow_mut()
-                .insert(origin.clone(), granted);
+            inner.site_permissions.remember_decision(
+                &origin,
+                PermissionKind::Notification,
+                granted,
+            );
+            inner.site_permissions.publish_decision(
+                &cx,
+                &origin,
+                PermissionKind::Notification,
+                granted,
+            );
             let waiters = inner
                 .permission_waiting
                 .borrow_mut()
@@ -237,7 +246,12 @@ impl WebNotifications {
         if self.inner.shutdown.get() || !secure_notification_origin(&origin) {
             return;
         }
-        if self.inner.permission_memory.borrow().get(&origin) != Some(&true) {
+        if self
+            .inner
+            .site_permissions
+            .decision(&origin, PermissionKind::Notification)
+            != Some(true)
+        {
             // The shim only posts while its permission is granted. A mismatch
             // is a forged or stale message, and the specification permits the
             // notification simply never to appear.

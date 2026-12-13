@@ -6,10 +6,10 @@ import {
   tabs, spaces, activeSpaceId, layout, booted, focusedGroupId, panelKey, tabIdOf,
   bootstrap, createTab, closeTab, sleepTab, startAutoSleep, scheduleSave, newNodeId,
   panelsOptions, allGroupsInCenter, centerOf, findGroupOfPanel, updateTab, tabs as tabsSignal,
-  reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId,
+  reopenClosedTab, closedStack, switchSpace, touchTabMru, finalizeClosedTab, focusedActiveTabId, zoomTab,
 } from "./src/store";
 import { ViewportPanel, TabsPanel, FavoritesPanel, ExtensionsPanel, findBar, addrRefs, webRefs, tabDrag, tabDragPos, spaceDrag, spaceDragPos, CommandPaletteOverlay, openCommandBar, viewportHandleDragHandlers } from "./src/ui";
-import { nextPageZoom, type PageZoomCommand } from "./src/zoom";
+import type { PageZoomCommand } from "./src/zoom";
 import { clearTabMedia } from "./src/media";
 import { signal as signal2 } from "nsh";
 
@@ -161,10 +161,7 @@ function webCommand(cmd: "back" | "forward" | "reload") {
 
 function zoomFocusedTab(command: PageZoomCommand) {
   const id = focusedActiveTabId();
-  const t = id ? tabs()[id] : null;
-  if (!id || !t) return;
-  const zoom = nextPageZoom(t.zoom, command);
-  updateTab(id, { zoom });
+  if (id) zoomTab(id, command);
 }
 
 const TOOL_TITLES: Record<string, string> = {

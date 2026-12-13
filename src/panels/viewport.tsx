@@ -23,7 +23,12 @@ import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryEr
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
 import { contentBlockingEnabled } from "../contentblocking";
+import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettings";
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
+
+function permissionSnapshotForTab(incognito: boolean) {
+  return incognito ? {} : sitePermissionSnapshot();
+}
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
@@ -780,6 +785,7 @@ export function ViewportPanel(props: { tabId: string }) {
           pageZoom={zoom()}
           incognito={isIncognitoTab(t0)}
           contentBlocking={contentBlockingEnabled()}
+          sitePermissions={permissionSnapshotForTab(isIncognitoTab(t0))}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);
@@ -810,6 +816,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onPopup={nativePopup(tabId)}
           onExternalNavigation={nativeExternalNavigation(tabId)}
           onWebNotification={(event) => handleWebNotification(event, (ack) => web?.acknowledgeWebNotification(ack))}
+          onSitePermission={(event) => handleSitePermissionEvent(event, isIncognitoTab(tab()))}
           onMessage={onPageMessage}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />

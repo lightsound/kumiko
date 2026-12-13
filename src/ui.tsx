@@ -4,6 +4,7 @@ import { Command } from "nsh/base";
 import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking } from "./store";
 import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
 import { contentBlockingEnabled } from "./contentblocking";
+import { canonicalSiteKey, forgetSiteSettings } from "./sitesettings";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
@@ -38,42 +39,56 @@ type PaletteAction = {
   group: string;
 };
 
+function paletteAction(id: string, label: string, keywords: string[] = []): PaletteAction {
+  return { id, label, keywords, group: "Actions" };
+}
+
 function paletteActionOrder(privateFirst: boolean, normal: PaletteAction, privateAction: PaletteAction, rest: PaletteAction[]): PaletteAction[] {
   return privateFirst ? [privateAction, normal, ...rest] : [normal, privateAction, ...rest];
 }
 
+function focusedPersistableSiteKey(): string | null {
+  const id = focusedActiveTabId();
+  const tab = id ? tabs()[id] : null;
+  if (!tab || tab.incognito) return null;
+  return canonicalSiteKey(tab.url);
+}
+
+// The persistent schema is updated first; live native components then drop
+// their session-only copy of the same origin. Incognito components are not
+// touched: their ephemeral consent memory is isolated from normal-site resets.
+export function forgetFocusedSiteSettings(): string | null {
+  const key = focusedPersistableSiteKey();
+  if (!key) return null;
+  forgetSiteSettings(key);
+  for (const web of new Set(webRefs.values())) web.forgetSitePermissions(key);
+  return key;
+}
+
+function forgetSitePaletteAction(siteKey: string | null): PaletteAction | null {
+  if (!siteKey) return null;
+  return paletteAction("forget-site-settings", "Forget Site Settings: " + siteKey, ["forget", "reset", "site", "settings", "permissions", "zoom", "privacy"]);
+}
+
+function browserPaletteActions(
+  engineAction: PaletteAction,
+  blockingAction: PaletteAction,
+  pdfAction: PaletteAction,
+  forgetSiteAction: PaletteAction | null,
+): PaletteAction[] {
+  const actions = [engineAction, blockingAction, pdfAction];
+  if (forgetSiteAction) actions.push(forgetSiteAction);
+  return actions;
+}
+
 function paletteItems() {
   const q = commandQuery();
-  const action = {
-    id: "open",
-    label: q.trim() ? 'Open "' + q.trim() + '"' : "New Tab",
-    keywords: [] as string[],
-    group: "Actions",
-  };
-  const privateAction = {
-    id: "open-private",
-    label: q.trim() ? 'Open "' + q.trim() + '" in Private Tab' : "New Private Tab",
-    keywords: ["private", "incognito", "tab"],
-    group: "Actions",
-  };
-  const engineAction = {
-    id: "search-engine",
-    label: "Search Engine: " + engineMeta().label,
-    keywords: ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)],
-    group: "Actions",
-  };
-  const blockingAction = {
-    id: "content-blocking",
-    label: "Content Blocking: " + (contentBlockingEnabled() ? "On" : "Off"),
-    keywords: ["content", "blocking", "ads", "trackers", "privacy", "settings"],
-    group: "Actions",
-  };
-  const pdfAction = {
-    id: "save-pdf",
-    label: "Save Page as PDF",
-    keywords: ["save", "pdf", "export", "page"],
-    group: "Actions",
-  };
+  const action = paletteAction("open", q.trim() ? 'Open "' + q.trim() + '"' : "New Tab");
+  const privateAction = paletteAction("open-private", q.trim() ? 'Open "' + q.trim() + '" in Private Tab' : "New Private Tab", ["private", "incognito", "tab"]);
+  const engineAction = paletteAction("search-engine", "Search Engine: " + engineMeta().label, ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)]);
+  const blockingAction = paletteAction("content-blocking", "Content Blocking: " + (contentBlockingEnabled() ? "On" : "Off"), ["content", "blocking", "ads", "trackers", "privacy", "settings"]);
+  const pdfAction = paletteAction("save-pdf", "Save Page as PDF", ["save", "pdf", "export", "page"]);
+  const forgetSiteAction = forgetSitePaletteAction(focusedPersistableSiteKey());
   const tabItems = Object.values(tabs())
     .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     .map((t) => ({
@@ -93,7 +108,12 @@ function paletteItems() {
       keywords: [e.url],
       group: "History",
     }));
-  const actions = paletteActionOrder(commandPrivate(), action, privateAction, [engineAction, blockingAction, pdfAction]);
+  const actions = paletteActionOrder(
+    commandPrivate(),
+    action,
+    privateAction,
+    browserPaletteActions(engineAction, blockingAction, pdfAction, forgetSiteAction),
+  );
   return [...actions, ...tabItems, ...histItems];
 }
 
@@ -135,6 +155,7 @@ function selectPaletteItem(id: string) {
     "search-engine": cycleSearchEngine,
     "content-blocking": toggleContentBlockingAndReload,
     "save-pdf": saveFocusedPageAsPdf,
+    "forget-site-settings": () => { forgetFocusedSiteSettings(); },
   };
   const action = actions[id];
   if (action) {

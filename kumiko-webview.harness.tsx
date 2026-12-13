@@ -1,17 +1,18 @@
 // Real-macOS harness for the custom KumikoWebView component. The
 // app drives itself through the component API and renders one machine-readable
 // result line for the test runner.
-import { mount, signal, Text, View, type WebViewNavigation } from "nsh";
+import { mount, signal, Text, View, Storage, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
 import fs from "fs/promises";
-import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef, type KumikoWebViewSitePermission } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
 import { handleWebNotification, webNotificationDiagnostics, type WebNotificationAck } from "./src/webnotifications";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
 import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
+import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadSiteSettings, rememberSitePermission, rememberSiteZoom, sitePermissionSnapshot, siteSettings } from "./src/sitesettings";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -26,6 +27,10 @@ const FILE_URL = "file:///tmp/kumiko-webview-file-test.html";
 const NOTIFICATION_URL = "http://127.0.0.1:18080/notification";
 const INSECURE_NOTIFICATION_URL = "http://localhost.:18080/notification";
 const DENIED_NOTIFICATION_URL = "http://deny.localhost:18080/notification";
+const PRIVATE_NOTIFICATION_URL = "http://private.localhost:18080/notification";
+const PRIVATE_NOTIFICATION_ORIGIN = "http://private.localhost:18080";
+const ZOOM_ORIGIN = "http://zoomprobe.localhost:18080";
+const zoomProbeUrl = (mode: string) => `${ZOOM_ORIGIN}/probe?mode=${mode}`;
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 const contentProbeUrl = (mode: string, host = "127.0.0.1") => `http://${host}:18080/probe?mode=${mode}`;
@@ -38,6 +43,11 @@ const zoom = signal(1);
 const webviewsVisible = signal(false);
 const blockingProbeVisible = signal(true);
 const privateProbeVisible = signal(true);
+const zoomPersistenceVisible = signal(false);
+const zoomSecondVisible = signal(false);
+const zoomFirstLevel = signal(1);
+const permissionProbeVisible = signal(false);
+const privatePermissionProbeVisible = signal(false);
 const pdfProbePath = signal("");
 const pdfVerification = signal("");
 const pdfStage = signal("");
@@ -50,6 +60,14 @@ setTimeout(() => webviewsVisible.set(true), 250);
 let web: KumikoWebViewRef | null = null;
 let firstBlockingWeb: KumikoWebViewRef | null = null;
 let privateWeb: KumikoWebViewRef | null = null;
+let zoomFirstWeb: KumikoWebViewRef | null = null;
+let zoomSecondWeb: KumikoWebViewRef | null = null;
+let permissionProbeWeb: KumikoWebViewRef | null = null;
+let privatePermissionWeb: KumikoWebViewRef | null = null;
+let permissionProbeLoads = 0;
+let privatePermissionProbeLoads = 0;
+let zoomFirstProbeLoads = 0;
+let zoomSecondProbeLoads = 0;
 let started = false;
 let loads = 0;
 const notes: string[] = [];
@@ -65,6 +83,8 @@ const externalOpened: string[] = [];
 const errors: KumikoWebViewError[] = [];
 const navStates: KumikoWebViewNavigation[] = [];
 const privateNavStates: KumikoWebViewNavigation[] = [];
+const sitePermissionEvents: KumikoWebViewSitePermission[] = [];
+const privateSitePermissionEvents: KumikoWebViewSitePermission[] = [];
 const firstBlockingNavStates: KumikoWebViewNavigation[] = [];
 const loadStartStates: WebViewNavigation[] = [];
 const progressEvents: KumikoWebViewProgress[] = [];
@@ -112,6 +132,18 @@ function acknowledgeWebNotificationForHarness(ack: WebNotificationAck) {
     ? { ...ack, shown: true, outcome: `${ack.outcome}-simulated` }
     : ack;
   web?.acknowledgeWebNotification(forwarded);
+}
+
+// The harness wires the production component handshake exactly like the
+// browser viewport: trusted native decisions enter the TypeScript store and
+// the sanitized snapshot is the only read path back into native components.
+function recordSitePermission(event: KumikoWebViewSitePermission) {
+  sitePermissionEvents.push({ ...event });
+  handleSitePermissionEvent(event, false);
+}
+
+function recordPrivateSitePermission(event: KumikoWebViewSitePermission) {
+  privateSitePermissionEvents.push({ ...event });
 }
 
 function resetExternalOpenHarness() {
@@ -928,6 +960,35 @@ async function deniedNotificationProbe() {
   await sleep(250);
   assert(webNotificationDiagnostics().length === before, "denied notification reached host diagnostics");
   note("notification permission prompt denial stayed silent");
+
+  const deniedOrigin = "http://deny.localhost:18080";
+  await until(
+    () => sitePermissionSnapshot()[deniedOrigin]?.notification === "deny",
+    "denied notification decision persistence event",
+  );
+  assert(sitePermissionEvents.filter((event) => event.origin === deniedOrigin && event.kind === "notification").length === 1, `denied permission event payload ${JSON.stringify(sitePermissionEvents)}`);
+
+  permissionProbeVisible.set(true);
+  await until(() => permissionProbeLoads > 0 && permissionProbeWeb != null, "second denied-origin permission webview load", 10000);
+  assert(permissionProbeWeb, "second permission webview ref missing");
+  await evaluateIn<string>(permissionProbeWeb, `(() => {
+    window.notificationProbe = { memoryPermission: '' };
+    Notification.requestPermission()
+      .then((value) => { window.notificationProbe.memoryPermission = value; });
+    return 'memory permission requested';
+  })()`);
+  const memoryOutcome = await evaluateUntilIn<string>(
+    permissionProbeWeb,
+    "window.notificationProbe.memoryPermission",
+    (value) => value === "denied" || value === "granted",
+    "second webview denied permission memory",
+    6000,
+  );
+  assert(memoryOutcome === "denied", `second webview permission memory outcome ${memoryOutcome}`);
+  await sleep(250);
+  assert(sitePermissionEvents.filter((event) => event.origin === deniedOrigin && event.kind === "notification").length === 1, `second webview re-prompted or re-emitted denied permission ${JSON.stringify(sitePermissionEvents)}`);
+  permissionProbeVisible.set(false);
+  note("denied notification decision reached a second webview without another prompt");
 }
 
 async function insecureNotificationProbe() {
@@ -962,6 +1023,82 @@ async function insecureNotificationProbe() {
   await sleep(200);
   assert(webNotificationDiagnostics().length === before, "insecure notification reached host diagnostics");
   note("insecure localhost. context auto-denied without host post");
+}
+
+async function incognitoPermissionMemoryProbe() {
+  // Seed the trusted snapshot as a normal-site decision, then deliberately
+  // hand that snapshot to the private probe as a defense-in-depth test. The
+  // harness environment marks this loopback origin as an automatic denial;
+  // reading the seeded allow would incorrectly answer granted instead.
+  rememberSitePermission(PRIVATE_NOTIFICATION_ORIGIN, "notification", "allow");
+  privatePermissionProbeVisible.set(true);
+  await until(() => privatePermissionProbeLoads > 0 && privatePermissionWeb != null, "private permission webview load", 10000);
+  assert(privatePermissionWeb, "private permission webview ref missing");
+  await evaluateIn<string>(privatePermissionWeb, `(() => {
+    window.notificationProbe = { permission: '' };
+    Notification.requestPermission()
+      .then((value) => { window.notificationProbe.permission = value; });
+    return 'private permission requested';
+  })()`);
+  const outcome = await evaluateUntilIn<string>(
+    privatePermissionWeb,
+    "window.notificationProbe.permission",
+    (value) => value === "granted" || value === "denied",
+    "private permission outcome",
+    6000,
+  );
+  assert(outcome === "denied", `incognito read persistent notification memory: ${outcome}`);
+  await sleep(250);
+  assert(privateSitePermissionEvents.length === 0, `incognito emitted persistent permission events ${JSON.stringify(privateSitePermissionEvents)}`);
+  assert(!sitePermissionEvents.some((event) => event.origin === PRIVATE_NOTIFICATION_ORIGIN), `incognito wrote a normal-site permission event ${JSON.stringify(sitePermissionEvents)}`);
+  assert(sitePermissionSnapshot()[PRIVATE_NOTIFICATION_ORIGIN]?.notification === "allow", "incognito prompt overwrote the seeded normal-site memory");
+  privatePermissionProbeVisible.set(false);
+  note("incognito notification permission neither read nor wrote persistent memory");
+}
+
+async function zoomPersistenceProbes() {
+  zoomPersistenceVisible.set(true);
+  await until(() => zoomFirstProbeLoads > 0 && zoomFirstWeb != null, "first zoom persistence webview load", 10000);
+  assert(zoomFirstWeb, "first zoom persistence webview ref missing");
+  const widthBefore = await evaluateIn<number>(zoomFirstWeb, "window.innerWidth");
+  zoomFirstLevel.set(1.4);
+  rememberSiteZoom(ZOOM_ORIGIN, 1.4);
+  await sleep(550);
+  const widthZoomed = await evaluateIn<number>(zoomFirstWeb, "window.innerWidth");
+  const ratio = widthBefore / widthZoomed;
+  assert(Math.abs(ratio - 1.4) < 0.08, `persistent zoom first-view ratio ${ratio} (before ${widthBefore}, after ${widthZoomed})`);
+  const raw = await Storage.getItem(SITE_SETTINGS_KEY);
+  const stored = raw ? JSON.parse(raw) : null;
+  assert(stored?.sites?.[ZOOM_ORIGIN]?.zoom === 1.4, `versioned zoom storage missing ${ZOOM_ORIGIN}: ${raw}`);
+
+  zoomSecondVisible.set(true);
+  await until(() => zoomSecondProbeLoads > 0 && zoomSecondWeb != null, "second zoom persistence webview load", 10000);
+  assert(zoomSecondWeb, "second zoom persistence webview ref missing");
+  await sleep(250);
+  const inheritedWidth = await evaluateIn<number>(zoomSecondWeb, "window.innerWidth");
+  const inheritedRatio = widthBefore / inheritedWidth;
+  assert(Math.abs(inheritedRatio - 1.4) < 0.08, `inherited zoom second-view ratio ${inheritedRatio} (width ${inheritedWidth})`);
+  await evaluateIn<string>(zoomSecondWeb, "window.zoomPersistenceMarker = true; 'zoom marker set'");
+  zoomSecondWeb.reload();
+  const reloaded = await evaluateUntilIn<boolean>(zoomSecondWeb, "window.zoomPersistenceMarker !== true", (cleared) => cleared === true, "zoom persistence reload", 5000);
+  assert(reloaded === true, "zoom persistence reload did not replace the document");
+  await sleep(250);
+  const reloadedWidth = await evaluateIn<number>(zoomSecondWeb, "window.innerWidth");
+  const reloadedRatio = widthBefore / reloadedWidth;
+  assert(Math.abs(reloadedRatio - 1.4) < 0.08, `zoom after reload ratio ${reloadedRatio} (width ${reloadedWidth})`);
+  note("stored zoom reached storage, a second webview and a reload");
+
+  zoomFirstLevel.set(1);
+  rememberSiteZoom(ZOOM_ORIGIN, 1);
+  await sleep(550);
+  const resetWidth = await evaluateIn<number>(zoomSecondWeb, "window.innerWidth");
+  assert(Math.abs(resetWidth - widthBefore) <= 2, `manual zoom reset width ${resetWidth}, original ${widthBefore}`);
+  const resetRaw = await Storage.getItem(SITE_SETTINGS_KEY);
+  const resetStored = resetRaw ? JSON.parse(resetRaw) : null;
+  assert(resetStored?.sites?.[ZOOM_ORIGIN]?.zoom === undefined, `manual zoom reset did not remove override: ${resetRaw}`);
+  zoomPersistenceVisible.set(false);
+  zoomSecondVisible.set(false);
+  note("manual zoom reset removed the site override and live inheritance");
 }
 
 async function notificationProbes() {
@@ -1000,6 +1137,30 @@ async function notificationProbes() {
   assert((await evaluate<string>("Notification.permission")) === "granted", "static permission did not become granted");
   note("notification permission prompt accepted for loopback origin");
 
+  const grantedOrigin = "http://127.0.0.1:18080";
+  await until(
+    () => sitePermissionSnapshot()[grantedOrigin]?.notification === "allow",
+    "granted notification decision persistence event",
+  );
+  const grantEventsBeforeReload = sitePermissionEvents.filter((event) => event.origin === grantedOrigin && event.kind === "notification").length;
+  await loadNotificationProbePage(NOTIFICATION_URL, "granted notification memory reload");
+  await evaluate<string>(`(() => {
+    window.notificationProbe = { events: [], rememberedPermission: '' };
+    Notification.requestPermission()
+      .then((value) => { window.notificationProbe.rememberedPermission = value; });
+    return 'remembered permission requested';
+  })()`);
+  const rememberedPermission = await evaluateUntil<string>(
+    "window.notificationProbe.rememberedPermission",
+    (value) => value === "granted" || value === "denied",
+    "granted permission memory after reload",
+    6000,
+  );
+  assert(rememberedPermission === "granted", `remembered permission after reload ${rememberedPermission}`);
+  await sleep(250);
+  assert(sitePermissionEvents.filter((event) => event.origin === grantedOrigin && event.kind === "notification").length === grantEventsBeforeReload, `reload re-prompted or re-emitted granted permission ${JSON.stringify(sitePermissionEvents)}`);
+  note("granted notification decision survived reload without another prompt");
+
   const rateWindowStartedAt = Date.now();
   await evaluate<string>(`(() => {
     const first = new Notification('host roundtrip', { body: 'host body', tag: 'first-tag', silent: true });
@@ -1027,11 +1188,16 @@ async function notificationProbes() {
   await sleep(remainingRateWindow);
   await rateLimitProbe();
   await insecureNotificationProbe();
+  await incognitoPermissionMemoryProbe();
 }
 
 async function run() {
   try {
     seedIntegrationStore();
+    await loadSiteSettings();
+    for (const origin of [ZOOM_ORIGIN, "http://127.0.0.1:18080", "http://deny.localhost:18080", PRIVATE_NOTIFICATION_ORIGIN]) {
+      forgetSiteSettings(origin);
+    }
     assert(web, "web view ref missing");
     status.set("running");
     await expectLoad(1);
@@ -1396,6 +1562,11 @@ async function run() {
     await shellFileNavigationProbes();
 
     await notificationProbes();
+    await zoomPersistenceProbes();
+    for (const origin of [ZOOM_ORIGIN, "http://127.0.0.1:18080", "http://deny.localhost:18080", PRIVATE_NOTIFICATION_ORIGIN]) {
+      forgetSiteSettings(origin);
+    }
+    await sleep(500);
 
     status.set("PHASE2 PASS");
   } catch (error) {
@@ -1443,6 +1614,7 @@ function Harness() {
         html={errorHtmlOverride() ?? html()}
         baseUrl={BASE}
         pageZoom={zoom()}
+        sitePermissions={sitePermissionSnapshot()}
         desktop={{ allowsBackForwardNavigationGestures: true }}
         injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
         ref={(node) => {
@@ -1477,6 +1649,7 @@ function Harness() {
           );
         }}
         onWebNotification={(event) => handleWebNotification(event, acknowledgeWebNotificationForHarness)}
+        onSitePermission={recordSitePermission}
         onMessage={(event) => {
           bridgeMessages.push(event.data);
           handleBridgeMessage(event.data);
@@ -1496,6 +1669,67 @@ function Harness() {
             privateWeb = node;
           }}
           onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
+        />
+      )}
+      {permissionProbeVisible() && (
+        <KumikoWebView
+          testID="permission-memory-web"
+          src={DENIED_NOTIFICATION_URL}
+          style={{ width: 1, height: 1 }}
+          injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
+          sitePermissions={sitePermissionSnapshot()}
+          ref={(node) => {
+            permissionProbeWeb = node;
+          }}
+          onLoad={() => {
+            permissionProbeLoads += 1;
+          }}
+          onSitePermission={recordSitePermission}
+        />
+      )}
+      {privatePermissionProbeVisible() && (
+        <KumikoWebView
+          testID="private-permission-memory-web"
+          incognito
+          src={PRIVATE_NOTIFICATION_URL}
+          style={{ width: 1, height: 1 }}
+          injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
+          sitePermissions={sitePermissionSnapshot()}
+          ref={(node) => {
+            privatePermissionWeb = node;
+          }}
+          onLoad={() => {
+            privatePermissionProbeLoads += 1;
+          }}
+          onSitePermission={recordPrivateSitePermission}
+        />
+      )}
+      {zoomPersistenceVisible() && (
+        <KumikoWebView
+          testID="zoom-persistence-first-web"
+          src={zoomProbeUrl("first")}
+          style={{ width: 320, height: 90 }}
+          pageZoom={zoomFirstLevel()}
+          ref={(node) => {
+            zoomFirstWeb = node;
+          }}
+          onLoad={() => {
+            zoomFirstProbeLoads += 1;
+          }}
+        />
+      )}
+      {zoomSecondVisible() && (
+        <KumikoWebView
+          testID="zoom-persistence-second-web"
+          src={zoomProbeUrl("second")}
+          style={{ width: 320, height: 90 }}
+          pageZoom={siteSettings().sites[ZOOM_ORIGIN]?.zoom ?? 1}
+          ref={(node) => {
+            zoomSecondWeb = node;
+          }}
+          onLoad={() => {
+            zoomSecondProbeLoads += 1;
+          }}
         />
       )}
     </View>

@@ -15,6 +15,7 @@ use std::{
 };
 
 use nsh_core::JsonValue;
+use nsh_platform_macos::ComponentContext;
 use objc2::{
     DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -23,6 +24,7 @@ use objc2::{
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use serde_json::json;
 
+use super::permissions::{PermissionKind, SitePermissions};
 use super::{class, dialogs, evaluate_javascript};
 
 /// The caps applied to untrusted page options. They are deliberately generous:
@@ -156,7 +158,6 @@ struct GeoInner {
     manager: RefCell<Option<Retained<AnyObject>>>,
     delegate: RefCell<Option<Retained<KumikoLocationDelegate>>>,
     requests: RefCell<HashMap<u32, GeoRequest>>,
-    site_memory: RefCell<HashMap<String, bool>>,
     site_prompting: RefCell<HashSet<String>>,
     site_waiting: RefCell<HashMap<String, Vec<SiteWaiter>>>,
     authorization_requested: Cell<bool>,
@@ -164,6 +165,8 @@ struct GeoInner {
     suppressed_single_error: Cell<Option<u32>>,
     sequence: Cell<u64>,
     shutdown: Cell<bool>,
+    site_permissions: SitePermissions,
+    cx: ComponentContext,
 }
 
 impl GeoInner {
@@ -233,14 +236,13 @@ pub struct Geolocation {
 }
 
 impl Geolocation {
-    pub fn new() -> Self {
+    pub fn new(site_permissions: SitePermissions, cx: ComponentContext) -> Self {
         Self {
             inner: Rc::new(GeoInner {
                 web: RefCell::new(None),
                 manager: RefCell::new(None),
                 delegate: RefCell::new(None),
                 requests: RefCell::new(HashMap::new()),
-                site_memory: RefCell::new(HashMap::new()),
                 site_prompting: RefCell::new(HashSet::new()),
                 site_waiting: RefCell::new(HashMap::new()),
                 authorization_requested: Cell::new(false),
@@ -248,6 +250,8 @@ impl Geolocation {
                 suppressed_single_error: Cell::new(None),
                 sequence: Cell::new(0),
                 shutdown: Cell::new(false),
+                site_permissions,
+                cx,
             }),
         }
     }
@@ -391,7 +395,11 @@ impl Geolocation {
     }
 
     fn gate_site_waiter(&self, web: &AnyObject, origin: String, waiter: SiteWaiter) {
-        if let Some(granted) = self.inner.site_memory.borrow().get(&origin).copied() {
+        if let Some(granted) = self
+            .inner
+            .site_permissions
+            .decision(&origin, PermissionKind::Geolocation)
+        {
             self.answer_site_waiter(origin, waiter, granted);
             return;
         }
@@ -414,9 +422,14 @@ impl Geolocation {
         dialogs::geolocation_permission(web, &prompt_origin, move |granted| {
             inner.site_prompting.borrow_mut().remove(&origin);
             inner
-                .site_memory
-                .borrow_mut()
-                .insert(origin.clone(), granted);
+                .site_permissions
+                .remember_decision(&origin, PermissionKind::Geolocation, granted);
+            inner.site_permissions.publish_decision(
+                &inner.cx,
+                &origin,
+                PermissionKind::Geolocation,
+                granted,
+            );
             let waiters = inner
                 .site_waiting
                 .borrow_mut()
@@ -1041,7 +1054,9 @@ pub(super) fn security_origin_string(origin: &AnyObject) -> String {
         } else {
             host
         };
-        if port > 0 {
+        let default_port =
+            (protocol == "http" && port == 80) || (protocol == "https" && port == 443);
+        if port > 0 && !default_port {
             format!("{protocol}://{host}:{port}")
         } else {
             format!("{protocol}://{host}")

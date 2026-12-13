@@ -180,7 +180,7 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 if [ "$#" -eq 0 ]; then
-  set -- env KUMIKO_WEBVIEW_TEST_DIALOGS=1 KUMIKO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS=http://deny.localhost:18080 nsh test --target macos kumiko-webview.test.tsx
+  set -- env KUMIKO_WEBVIEW_TEST_DIALOGS=1 KUMIKO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS=http://deny.localhost:18080,http://private.localhost:18080 nsh test --target macos kumiko-webview.test.tsx
 fi
 
 "$@"

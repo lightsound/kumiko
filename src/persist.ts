@@ -11,6 +11,7 @@ import { walkNodes } from "./tree";
 import { loadHistory } from "./history";
 import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
 import { contentBlockingEnabled, contentBlockingEnabledFrom } from "./contentblocking";
+import { loadSiteSettings } from "./sitesettings";
 
 const SAVE_KEY = "kumiko-state-v4";
 const CLOSED_KEY = "kumiko-closed-v1";
@@ -144,7 +145,7 @@ export async function bootstrap() {
   const saved = await loadState();
   console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
   closedStack.set(await loadClosedStack());
-  await loadHistory();
+  await Promise.all([loadHistory(), loadSiteSettings()]);
   searchEngine.set(searchEngineIdFrom(saved));
   contentBlockingEnabled.set(contentBlockingEnabledFrom(saved));
   if (saved && saved.spaces?.length) {

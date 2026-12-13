@@ -14,6 +14,7 @@ import {
 } from "nsh";
 import process from "process";
 import type { WebNotificationAck, WebNotificationEvent } from "../webnotifications";
+import type { SitePermissionSnapshot } from "../sitesettings";
 
 type KumikoWebViewNativeProps = {
   src?: string;
@@ -28,6 +29,7 @@ type KumikoWebViewNativeProps = {
   downloadDirectory?: string;
   incognito?: boolean;
   contentBlocking?: boolean;
+  sitePermissions?: SitePermissionSnapshot;
 };
 
 export type KumikoWebViewOpenInNewTab = {
@@ -67,6 +69,12 @@ export type KumikoWebViewPdfSaveFailed = {
 };
 export type KumikoWebViewProgress = { progress: number };
 export type KumikoWebViewNotification = WebNotificationEvent;
+export type KumikoWebViewSitePermission = {
+  action: "decision";
+  origin: string;
+  kind: string;
+  decision: "allow" | "deny";
+};
 // The native side adds data-store persistence and prewarm adoption diagnostics;
 // the real-machine harness uses them as incognito and first-webview proofs.
 export type KumikoWebViewNavigation = WebViewNavigation & { dataStorePersistent?: boolean; prewarmAdopted?: boolean };
@@ -85,6 +93,8 @@ export type KumikoWebViewRef = WebViewRef & {
   setContentBlocking: (enabled: boolean) => void;
   // Returns the browser shell's host-notification result to the native shim owner.
   acknowledgeWebNotification: (ack: WebNotificationAck) => void;
+  // Clears live native session memory after the browser shell forgets a site.
+  forgetSitePermissions: (origin: string) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -114,6 +124,7 @@ type KumikoWebViewNativeEvents = {
   popupWindow: KumikoWebViewPopupWindow;
   externalNavigation: KumikoWebViewExternalNavigation;
   webNotification: WebNotificationEvent;
+  sitePermission: KumikoWebViewSitePermission;
 };
 
 const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebViewNativeEvents>(
@@ -132,6 +143,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "downloadDirectory",
       "incognito",
       "contentBlocking",
+      "sitePermissions",
     ],
     events: [
       "load",
@@ -149,6 +161,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "popupWindow",
       "externalNavigation",
       "webNotification",
+      "sitePermission",
     ],
   },
 );
@@ -171,6 +184,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     ref?: KumikoWebViewRef | ((node: KumikoWebViewRef | null) => void);
     incognito?: boolean;
     contentBlocking?: boolean;
+    sitePermissions?: SitePermissionSnapshot;
     onNavigationStateChange?: (e: KumikoWebViewNavigation) => void;
     onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
@@ -183,6 +197,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onPdfSaved?: (e: KumikoWebViewPdfSaved) => void;
     onPdfSaveFailed?: (e: KumikoWebViewPdfSaveFailed) => void;
     onWebNotification?: (e: KumikoWebViewNotification) => void;
+    onSitePermission?: (e: KumikoWebViewSitePermission) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
@@ -257,6 +272,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     savePdf: () => command("savePdf"),
     setContentBlocking: (enabled) => command("setContentBlocking", { enabled }),
     acknowledgeWebNotification: (ack) => command("notificationResult", ack),
+    forgetSitePermissions: (origin) => command("forgetSitePermissions", { origin }),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

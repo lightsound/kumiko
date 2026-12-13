@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     ffi::{CStr, c_void},
     rc::Rc,
     sync::OnceLock,
@@ -17,12 +17,14 @@ mod geolocation;
 mod input;
 mod notification;
 mod pdf;
+mod permissions;
 mod popup;
 mod prewarm;
 
 use downloads::Downloads;
 use geolocation::Geolocation;
 use notification::WebNotifications;
+use permissions::{PermissionKind, SitePermissions};
 pub(crate) use prewarm::prewarm_later;
 
 use nsh_core::{EventPayload, JsonValue, PayloadValue, element::codes};
@@ -240,9 +242,9 @@ struct KumikoWebIvars {
     cx: ComponentContext,
     evaluations: Rc<Evaluations>,
     downloads: Rc<Downloads>,
-    /// Media capture answers the user gave this session, by full
-    /// scheme://host[:port] origin and WKMediaCaptureType.
-    media_memory: Rc<RefCell<HashMap<(String, isize), bool>>>,
+    /// Trusted persistent permission props plus this component's session
+    /// decisions. Incognito components consult only the session half.
+    site_permissions: SitePermissions,
     navigation: Cell<Option<usize>>,
     /// Response policies that converted a navigation into a download.
     downloading: RefCell<HashSet<usize>>,
@@ -632,8 +634,8 @@ define_class!(
             }
         }
 
-        /// The page's `getUserMedia` asks the user. Answers are remembered for
-        /// this web view's lifetime so one page cannot prompt in a loop.
+        /// The page's `getUserMedia` asks the user. Answers enter the same
+        /// site-permission memory as the other consent prompts.
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn media_capture(
             &self,
@@ -646,28 +648,31 @@ define_class!(
             // Full origins are the security boundary here: different schemes
             // or ports on one host must not inherit camera/microphone consent.
             let origin = geolocation::security_origin_string(origin);
+            let permission_kind = PermissionKind::Media(kind);
             if let Some(granted) = self
                 .ivars()
-                .media_memory
-                .borrow()
-                .get(&(origin.clone(), kind))
+                .site_permissions
+                .decision(&origin, permission_kind)
             {
                 // WKPermissionDecisionGrant = 1, Deny = 2.
-                decide.call((if *granted { 1 } else { 2 },));
+                decide.call((if granted { 1 } else { 2 },));
                 return;
             }
-            dialogs::media_permission(
-                web,
-                &origin,
-                kind,
-                decide,
-                self.ivars().media_memory.clone(),
-            );
+            let permissions = self.ivars().site_permissions.clone();
+            let cx = self.ivars().cx.clone();
+            let decide = decide.copy();
+            let prompt_origin = origin.clone();
+            dialogs::media_permission(web, &origin, kind, move |granted| {
+                permissions.remember_decision(&prompt_origin, permission_kind, granted);
+                permissions.publish_decision(&cx, &prompt_origin, permission_kind, granted);
+                // WKPermissionDecisionGrant = 1, Deny = 2.
+                decide.call((if granted { 1 } else { 2 },));
+            });
         }
 
         /// macOS 27 WebKit exposes a native geolocation provider and asks the
-        /// embedding app for the origin decision. Use the same session-only
-        /// consent memory as the fallback shim; on older WebKit versions this
+        /// embedding app for the origin decision. Use the same consent memory as
+        /// the fallback shim; on older WebKit versions this
         /// selector simply never fires.
         #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
         fn geolocation_permission(
@@ -904,18 +909,19 @@ impl KumikoWebHandler {
         evaluations: Rc<Evaluations>,
         downloads: Rc<Downloads>,
     ) -> Retained<Self> {
+        let site_permissions = SitePermissions::new();
         let this = Self::alloc(mtm).set_ivars(KumikoWebIvars {
-            cx,
+            cx: cx.clone(),
             evaluations,
             downloads,
-            media_memory: Rc::new(RefCell::new(HashMap::new())),
+            site_permissions: site_permissions.clone(),
             navigation: Cell::new(None),
             downloading: RefCell::new(HashSet::new()),
             last_navigation_state: RefCell::new(None),
             last_progress: Cell::new(None),
             insecure_exceptions: RefCell::new(HashSet::new()),
-            geolocation: Geolocation::new(),
-            notifications: WebNotifications::new(),
+            geolocation: Geolocation::new(site_permissions.clone(), cx.clone()),
+            notifications: WebNotifications::new(site_permissions.clone()),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
             opened_file_loads: RefCell::new(HashSet::new()),
@@ -1501,6 +1507,14 @@ impl WebState {
             }
             return;
         }
+        if name == "forgetSitePermissions" {
+            if let Some(origin) = args.get("origin").and_then(|origin| origin.as_str()) {
+                self.handler.ivars().site_permissions.forget_origin(origin);
+            } else {
+                log::warn!("kumiko/webview: ignored invalid forgetSitePermissions command");
+            }
+            return;
+        }
         let Some(web) = self.web.clone() else { return };
         if matches!(name, "reload" | "goBack" | "goForward" | "load") {
             self.evaluations.navigated();
@@ -2054,7 +2068,19 @@ impl NativeComponent for KumikoWebView {
                     }
                 } else {
                     state.props.incognito = incognito;
+                    state
+                        .handler
+                        .ivars()
+                        .site_permissions
+                        .set_incognito(incognito);
                 }
+            }
+            "sitePermissions" => {
+                state
+                    .handler
+                    .ivars()
+                    .site_permissions
+                    .replace_persistent(value);
             }
             "contentBlocking" => {
                 state.props.content_blocking = prop_bool(value, true);

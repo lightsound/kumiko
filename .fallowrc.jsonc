@@ -25,6 +25,7 @@
     "searchengine.test.ts",
     "contentblocking.test.ts",
     "zoom-media.test.ts",
+    "sitesettings.test.ts",
     "space-favorites.test.tsx",
     "kumiko-webview.harness.tsx",
     "kumiko-webview.test.tsx"

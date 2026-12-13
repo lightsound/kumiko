@@ -14,6 +14,8 @@ import { autoSleepDueIds } from "./autosleep";
 import { history, recordVisit, updateVisitTitle } from "./history";
 import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searchengine";
 import { contentBlockingEnabled } from "./contentblocking";
+import { canonicalSiteKey, siteZoomAtBirth, siteZoomForUrl, rememberSiteZoom } from "./sitesettings";
+import { nextPageZoom, pageZoomOf, type PageZoomCommand } from "./zoom";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -49,6 +51,36 @@ export function toggleContentBlocking(): boolean {
   contentBlockingEnabled.set(next);
   scheduleSave();
   return next;
+}
+
+// changing zoom is a tab mutation plus a full-origin memory write. inherited
+// zoom itself never writes memory, so applying a stored level cannot feed back
+// into the store as a fresh user choice.
+export function zoomTab(id: string, command: PageZoomCommand) {
+  const t = tabs()[id];
+  if (!t) return;
+  const zoom = nextPageZoom(t.zoom, command);
+  updateTab(id, { zoom });
+  rememberSiteZoom(t.url, zoom, isIncognitoTab(t));
+}
+
+function birthZoomPatch(url: string, incognito: boolean): Pick<TabEntity, "zoom"> {
+  const zoom = siteZoomAtBirth(url, incognito);
+  return zoom === 1 ? {} : { zoom };
+}
+
+function zoomAfterNavigation(t: TabEntity, nextUrl: string): number {
+  const from = canonicalSiteKey(t.url);
+  const to = canonicalSiteKey(nextUrl);
+  if (from !== null && from === to) return pageZoomOf(t.zoom);
+  if (isIncognitoTab(t)) return 1;
+  return siteZoomForUrl(nextUrl) ?? 1;
+}
+
+function patchWithNavigationZoom(t: TabEntity, patch: Partial<Omit<TabEntity, "id" | "incognito">>) {
+  if (typeof patch.url !== "string" || patch.url === t.url || typeof patch.zoom === "number") return patch;
+  const inherited = zoomAfterNavigation(t, patch.url);
+  return inherited === pageZoomOf(t.zoom) ? patch : { ...patch, zoom: inherited };
 }
 
 // ---------- tab operations ----------
@@ -92,7 +124,8 @@ export function updateTab(id: string, patch: Partial<Omit<TabEntity, "id" | "inc
   if (!t) return;
   const nextUrl = typeof patch.url === "string" ? patch.url : null;
   const urlChanged = nextUrl !== null && nextUrl !== t.url;
-  tabs.set({ ...tabs(), [id]: { ...t, ...patch } });
+  const nextPatch = patchWithNavigationZoom(t, patch);
+  tabs.set({ ...tabs(), [id]: { ...t, ...nextPatch } });
   if (urlChanged) {
     clearTabLoadError(id);
     recordVisit(id, nextUrl, patch.title ?? t.title, t.spaceId);
@@ -180,6 +213,7 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     order: newOrder(),
     favicon: "",
     incognito: opts.incognito === true,
+    ...birthZoomPatch(url, opts.incognito === true),
   };
   tabs.set({ ...tabs(), [id]: ent });
   recordVisit(id, url, "", spaceId);
@@ -271,6 +305,7 @@ export function reopenClosedTab(): string | null {
     sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
     order: taken ? Math.max(0, ...Object.values(tabs()).map((t) => t.order)) + 1 : c.order,
     favicon: c.favicon,
+    ...birthZoomPatch(c.url, false),
   };
   tabs.set({ ...tabs(), [id]: ent });
   recordVisit(id, c.url, c.title, ent.spaceId);
@@ -567,6 +602,7 @@ export function createTabsBelow(urls: string[], afterId: string | null): string 
       order: at ? order + step * (i + 1) : order + 1 + i,
       favicon: "",
       incognito: isIncognitoTab(at),
+      ...birthZoomPatch(u, isIncognitoTab(at)),
     };
     tabs.set({ ...tabs(), [id]: ent });
     recordVisit(id, u, "", ent.spaceId);
@@ -592,6 +628,7 @@ export function duplicateTab(id: string): string | null {
     order: successor ? (t.order + successor.order) / 2 : t.order + 0.001,
     favicon: t.favicon,
     incognito: isIncognitoTab(t),
+    ...birthZoomPatch(t.url, isIncognitoTab(t)),
   };
   tabs.set({ ...tabs(), [nid]: ent });
   recordVisit(nid, t.url, t.title, t.spaceId);
@@ -815,6 +852,7 @@ export function addFavorite(url: string, title: string) {
   const id = newId();
   const ent: TabEntity = {
     id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "",
+    ...birthZoomPatch(url, false),
   };
   tabs.set({ ...tabs(), [id]: ent });
   scheduleSave();

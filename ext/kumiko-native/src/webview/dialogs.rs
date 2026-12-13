@@ -2,7 +2,7 @@
 //! pickers and media capture permission. Completion handlers are copied when
 //! a sheet answers later, and every one is called exactly once.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::cell::RefCell;
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
@@ -196,16 +196,14 @@ pub fn open_panel(
     }
 }
 
-/// A getUserMedia permission prompt. The answer is remembered for this web
-/// view's lifetime, keyed by full origin and capture kind.
+/// A getUserMedia permission prompt. The caller owns any memory and the
+/// WebKit decision callback; this function reports only the user's choice.
 pub fn media_permission(
     web: &AnyObject,
     origin: &str,
     kind: isize,
-    completion: &block2::Block<dyn Fn(isize)>,
-    memory: Rc<RefCell<HashMap<(String, isize), bool>>>,
+    finish: impl Fn(bool) + 'static,
 ) {
-    let completion = completion.copy();
     let what = match kind {
         0 => "camera",
         1 => "microphone",
@@ -218,17 +216,13 @@ pub fn media_permission(
     };
     let view = alert(
         &format!("“{name}” wants to use your {what}"),
-        "Choose whether this page may use it during this session.",
+        "Choose whether this page may use it.",
     );
     view.addButtonWithTitle(&NSString::from_str("Allow"));
     view.addButtonWithTitle(&NSString::from_str("Deny"));
-    let origin = origin.to_owned();
     present(&view, web, move |response| {
         // The sheet's close button is not Allow and counts as a denial.
-        let granted = response == NSAlertFirstButtonReturn;
-        memory.borrow_mut().insert((origin.clone(), kind), granted);
-        // WKPermissionDecisionGrant = 1, Deny = 2.
-        completion.call((if granted { 1 } else { 2 },));
+        finish(response == NSAlertFirstButtonReturn);
     });
 }
 
@@ -247,7 +241,7 @@ fn origin_permission(
     };
     let view = alert(
         &format!("“{name}” wants to use your {capability}"),
-        "Choose whether this page may use it during this session.",
+        "Choose whether this page may use it.",
     );
     view.addButtonWithTitle(&NSString::from_str("Allow"));
     view.addButtonWithTitle(&NSString::from_str("Deny"));
