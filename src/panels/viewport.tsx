@@ -20,7 +20,7 @@ import { VAULT_CAPTURE_SCRIPT } from "../vaultcapture";
 import { handleWebNotification } from "../webnotifications";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
-import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef } from "./kumiko-webview";
+import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef, type KumikoWebViewVaultState } from "./kumiko-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
@@ -514,6 +514,31 @@ function makePageNavHooks(
   };
 }
 
+function vaultFillNotice(event: KumikoWebViewVaultState): string | null {
+  if (event.action === "fillNoMatch") {
+    return event.reason === "unsupported-origin"
+      ? "Password fill is unavailable for this page"
+      : "No logins for this site";
+  }
+  if (event.action === "filled") return "Password filled";
+  if (event.action !== "fillFailed") return null;
+  switch (event.reason) {
+    case "owner-auth-unavailable":
+      return "Password fill is unavailable because device authentication is unavailable";
+    case "owner-auth-busy":
+      return "Another authentication prompt is already open";
+    case "owner-auth-failed":
+      return "Device authentication failed";
+    case "no-login-fields":
+      return "No login fields found";
+    case "origin-changed":
+    case "origin-mismatch":
+      return "Fill stopped because the site changed";
+    default:
+      return "Password could not be filled";
+  }
+}
+
 export function ViewportPanel(props: { tabId: string }) {
   const tabId = props.tabId;
   let web!: KumikoWebViewRef;
@@ -523,6 +548,8 @@ export function ViewportPanel(props: { tabId: string }) {
   // session-only status-overlay target reported by this tab's page
   const hoverUrl = signal<string | null>(null);
   const loadProgress = signal(0);
+  const vaultNotice = signal<string | null>(null);
+  let vaultNoticeTimer: any = null;
 
   const tab = () => tabs()[tabId];
   const loadError = () => tabLoadErrors()[tabId];
@@ -583,6 +610,17 @@ export function ViewportPanel(props: { tabId: string }) {
 
   const onPageMessage = (e: { data: string }) => {
     handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, pageNavHooks);
+  };
+
+  const onVaultState = (event: KumikoWebViewVaultState) => {
+    const text = vaultFillNotice(event);
+    if (!text) return;
+    if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
+    vaultNotice.set(text);
+    vaultNoticeTimer = setTimeout(() => {
+      vaultNoticeTimer = null;
+      vaultNotice.set(null);
+    }, 3200);
   };
 
   const submit = (text: string) => {
@@ -649,6 +687,7 @@ export function ViewportPanel(props: { tabId: string }) {
   // in-flight downloads, playback state and crash-recovery attempts are runtime
   // state of this panel: they end with it
   effect(() => () => {
+    if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
     clearTabDownloads(tabId);
     clearTabMediaPlayback(tabId);
     resetRecovery(tabId);
@@ -833,9 +872,18 @@ export function ViewportPanel(props: { tabId: string }) {
           onSitePermission={(event) => handleSitePermissionEvent(event, isIncognitoTab(tab()))}
           onMessage={onPageMessage}
           onCloseProbe={(e) => handleCloseProbeResult(tabId, e)}
+          onVaultState={onVaultState}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />
         <LinkHoverOverlay tabId={tabId} url={hoverUrl} />
+        <If when={vaultNotice() !== null}>
+          <View
+            class="absolute right-2 bottom-2 max-w-sm rounded-md border border-border bg-muted px-3 py-2"
+            style={{ pointerEvents: "none" }}
+          >
+            <Text class="text-xs text-foreground">{vaultNotice()}</Text>
+          </View>
+        </If>
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
       <View

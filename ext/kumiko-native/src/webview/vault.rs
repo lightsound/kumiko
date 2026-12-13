@@ -1,29 +1,38 @@
-//! Per-webview password-vault capture and save/update/never-save flow.
+//! Per-webview password-vault capture, save/update/never-save and user-invoked
+//! exact-origin fill flow.
 //!
 //! The trust boundary is deliberately narrow: a page may forge the whole JSON
 //! body, so only the fact that a bounded username/password pair arrived is
-//! page-controlled. WebKit's frameInfo supplies the origin, the main-frame bit
-//! is mandatory, and all secrets stop here. They are never emitted as component
-//! events or forwarded to TypeScript.
+//! page-controlled. WebKit's frameInfo/URL supplies the origin, the main-frame
+//! bit is mandatory for capture, fill is invoked without page input, and all
+//! secrets stop here apart from the final exact-origin fill payload. They are
+//! never emitted as component events or forwarded to TypeScript.
 
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+    },
     time::{Duration, Instant},
 };
 
+use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use nsh_core::JsonValue;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    MainThreadMarker, msg_send, rc::Retained, rc::Weak, runtime::AnyObject, runtime::Bool,
+    MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, rc::Weak, runtime::AnyObject,
+    runtime::Bool,
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse, NSPopUpButton,
 };
-use objc2_foundation::NSString;
-use serde::Deserialize;
+use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString};
+use objc2_local_authentication::{LAContext, LAPolicy};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -58,6 +67,26 @@ struct PendingCapture {
     update: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillStage {
+    Lookup,
+    Confirming,
+    Authenticating,
+    Retrieving,
+}
+
+/// One user-invoked fill flow. Usernames are metadata needed for the picker
+/// and exact keychain identity; no password or password-derived value is part
+/// of this state.
+struct FillFlow {
+    id: u64,
+    origin: VaultOrigin,
+    accounts: Vec<String>,
+    selected: Option<usize>,
+    stage: FillStage,
+    owner_auth_context: Option<Retained<LAContext>>,
+}
+
 struct VaultInner {
     cx: ComponentContext,
     incognito: Cell<bool>,
@@ -65,6 +94,12 @@ struct VaultInner {
     web: RefCell<Option<Weak<AnyObject>>>,
     pending: RefCell<Option<PendingCapture>>,
     prompt_alert: RefCell<Option<Retained<NSAlert>>>,
+    fill: RefCell<Option<FillFlow>>,
+    fill_alert: RefCell<Option<Retained<NSAlert>>>,
+    /// Public-delegate-tracked committed main-frame origin. WKWebView's `URL`
+    /// property alone includes provisional navigations, so fill never derives
+    /// identity directly from that property outside a didCommit callback.
+    committed_origin: RefCell<Option<VaultOrigin>>,
     sequence: Cell<u64>,
     messages: RefCell<RateLimiter>,
 }
@@ -87,6 +122,9 @@ impl Vault {
                 web: RefCell::new(None),
                 pending: RefCell::new(None),
                 prompt_alert: RefCell::new(None),
+                fill: RefCell::new(None),
+                fill_alert: RefCell::new(None),
+                committed_origin: RefCell::new(None),
                 sequence: Cell::new(0),
                 messages: RefCell::new(RateLimiter::new(MESSAGE_RATE_LIMIT, MESSAGE_RATE_WINDOW)),
             }),
@@ -97,6 +135,7 @@ impl Vault {
         self.inner.incognito.set(incognito);
         if incognito {
             self.clear_pending();
+            self.clear_fill();
         }
     }
 
@@ -169,33 +208,60 @@ impl Vault {
     /// destroy it. Downloads and cancelled/new-window actions never reach this
     /// hook because they did not navigate the document away.
     pub fn note_navigation_target(&self, url: &str) {
+        let target = origin_from_url(url);
         let away = {
             let pending = self.inner.pending.borrow();
-            pending
-                .as_ref()
-                .is_some_and(|pending| match origin_from_url(url) {
-                    Ok(origin) => origin != pending.origin,
-                    Err(_) => true,
-                })
+            pending.as_ref().is_some_and(|pending| match &target {
+                Ok(origin) => origin != &pending.origin,
+                Err(_) => true,
+            })
         };
         if away {
             self.clear_pending();
         }
+        // A fill consent belongs to the exact origin shown in native chrome.
+        // Navigation to any other identity invalidates the flow before the
+        // owner prompt or keychain read can complete into the wrong document.
+        let fill_away = {
+            let fill = self.inner.fill.borrow();
+            fill.as_ref().is_some_and(|fill| match &target {
+                Ok(origin) => origin != &fill.origin,
+                Err(_) => true,
+            })
+        };
+        if fill_away {
+            self.clear_fill();
+        }
     }
 
-    /// A redirect can finish on a different origin than the form action. The
-    /// committed URL is the final navigation-away check.
+    /// Records the exact origin only when WebKit's public navigation delegate
+    /// reports a committed main-frame document. The callback still runs the
+    /// navigation-away check because a redirect can commit a different origin
+    /// than the action that started it.
     pub fn note_committed_url(&self, url: &str) {
+        *self.inner.committed_origin.borrow_mut() = origin_from_url(url).ok();
         self.note_navigation_target(url);
     }
 
     pub fn process_terminated(&self) {
+        *self.inner.committed_origin.borrow_mut() = None;
         self.clear_pending();
+        self.clear_fill();
+    }
+
+    /// Browser-generated HTML (notably an error page) has no vault-capable
+    /// committed web origin. Treat its load as navigation away even when
+    /// WebKit gives that replacement document no ordinary web commit.
+    pub fn note_html_load(&self) {
+        *self.inner.committed_origin.borrow_mut() = None;
+        self.clear_pending();
+        self.clear_fill();
     }
 
     pub fn shutdown(&self) {
         self.inner.shutdown.set(true);
         self.clear_pending();
+        self.clear_fill();
     }
 
     /// Answers a currently visible prompt through its real AppKit button. The
@@ -215,6 +281,59 @@ impl Vault {
             return false;
         }
         let Some(alert) = self.inner.prompt_alert.borrow().clone() else {
+            return false;
+        };
+        click_alert_button(&alert, index)
+    }
+
+    /// Starts user-invoked fill for the webview's tracked committed origin.
+    /// The command carries no arguments at all: exact origin truth is native
+    /// WebKit delegate state, never anything TypeScript or the page supplies.
+    pub fn fill(&self, web: &AnyObject) {
+        if self.inner.shutdown.get() || self.inner.incognito.get() {
+            return;
+        }
+        if self.inner.fill.borrow().is_some() {
+            emit_fill_failed(&self.inner, None, "busy");
+            return;
+        }
+        let Some(origin) = self.inner.committed_origin.borrow().clone() else {
+            emit_fill_no_match(&self.inner, None, "unsupported-origin");
+            return;
+        };
+        *self.inner.web.borrow_mut() = Some(Weak::from(web));
+        let id = self.inner.sequence.get() + 1;
+        self.inner.sequence.set(id);
+        *self.inner.fill.borrow_mut() = Some(FillFlow {
+            id,
+            origin: origin.clone(),
+            accounts: Vec::new(),
+            selected: None,
+            stage: FillStage::Lookup,
+            owner_auth_context: None,
+        });
+        FillLookupJob { id, origin }.start(&self.inner);
+    }
+
+    /// Answers the native fill picker through its real AppKit buttons. Like
+    /// the save-prompt answer command, this exists so the real-machine harness
+    /// can drive browser-owned chrome; it carries no credential material.
+    pub fn answer_fill_response(&self, id: u64, choice: &str) -> bool {
+        let index = match choice {
+            "fill" => 0usize,
+            "cancel" => 1,
+            _ => return false,
+        };
+        let valid = self
+            .inner
+            .fill
+            .borrow()
+            .as_ref()
+            .is_some_and(|fill| fill.id == id && fill.stage == FillStage::Confirming);
+        if !valid {
+            return false;
+        }
+        let Some(alert) = self.inner.fill_alert.borrow().clone() else {
             return false;
         };
         click_alert_button(&alert, index)
@@ -310,11 +429,669 @@ impl Vault {
         self.dismiss_visible_prompt();
     }
 
+    fn clear_fill(&self) {
+        clear_fill_flow(&self.inner);
+    }
+
     fn dismiss_visible_prompt(&self) {
         let alert = self.inner.prompt_alert.borrow().clone();
         if let Some(alert) = alert {
             let _ = click_alert_button(&alert, 2);
         }
+    }
+}
+
+static OWNER_AUTH_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+enum OwnerAuthOutcome {
+    Success,
+    Failed(Option<i64>),
+}
+
+struct FillLookupJob {
+    id: u64,
+    origin: VaultOrigin,
+}
+
+struct FillLookupResult {
+    id: u64,
+    accounts: Result<Vec<String>, KeychainError>,
+}
+
+impl FillLookupJob {
+    fn start(self, inner: &Rc<VaultInner>) {
+        run_keychain_job(
+            inner,
+            move || {
+                let accounts = vault::keychain_scan_metadata().map(|items| {
+                    let mut accounts = Vec::new();
+                    for item in items
+                        .iter()
+                        .filter(|item| item.matches_origin(&self.origin))
+                    {
+                        if !accounts.contains(&item.account) {
+                            accounts.push(item.account.clone());
+                        }
+                    }
+                    accounts
+                });
+                FillLookupResult {
+                    id: self.id,
+                    accounts,
+                }
+            },
+            |inner, result| complete_fill_lookup(inner, result),
+        );
+    }
+}
+
+struct FillRetrievalJob {
+    id: u64,
+    origin: VaultOrigin,
+    username: String,
+}
+
+struct FillRetrievalResult {
+    id: u64,
+    secret: Result<Option<Zeroizing<Vec<u8>>>, KeychainError>,
+}
+
+impl FillRetrievalJob {
+    fn start(self, inner: &Rc<VaultInner>) {
+        run_keychain_job(
+            inner,
+            move || {
+                let secret = vault::keychain_read_password(&self.origin, &self.username);
+                FillRetrievalResult {
+                    id: self.id,
+                    secret,
+                }
+            },
+            |inner, result| complete_fill_retrieval(inner, result),
+        );
+    }
+}
+
+fn fill_flow_matches(inner: &Rc<VaultInner>, id: u64, stage: FillStage) -> bool {
+    inner
+        .fill
+        .borrow()
+        .as_ref()
+        .is_some_and(|fill| fill.id == id && fill.stage == stage)
+}
+
+fn take_fill_flow(inner: &Rc<VaultInner>, id: u64, stage: FillStage) -> Option<FillFlow> {
+    let mut slot = inner.fill.borrow_mut();
+    match slot.as_ref() {
+        Some(fill) if fill.id == id && fill.stage == stage => slot.take(),
+        _ => None,
+    }
+}
+
+fn fill_web(inner: &Rc<VaultInner>) -> Option<Retained<AnyObject>> {
+    inner.web.borrow().as_ref().and_then(|web| web.load())
+}
+
+fn committed_fill_origin(inner: &Rc<VaultInner>) -> Option<VaultOrigin> {
+    inner.committed_origin.borrow().clone()
+}
+
+fn fill_origin_current(inner: &Rc<VaultInner>, origin: &VaultOrigin) -> bool {
+    committed_fill_origin(inner).as_ref() == Some(origin)
+}
+
+fn clear_fill_flow(inner: &Rc<VaultInner>) {
+    // Taking the flow first makes teardown/navigation cancellation inert: a
+    // late sheet or owner-auth completion can never turn into a keychain read.
+    let flow = inner.fill.borrow_mut().take();
+    if let Some(context) = flow.and_then(|flow| flow.owner_auth_context) {
+        // Cancellation/navigation tears down browser-owned authentication UI
+        // with the flow. Invalidating an already finished context is a
+        // documented no-op.
+        unsafe { context.invalidate() };
+    }
+    let alert = inner.fill_alert.borrow().clone();
+    if let Some(alert) = alert {
+        let _ = click_alert_button(&alert, 1);
+    }
+}
+
+fn fill_display_username(username: &str) -> String {
+    let display = display_username(username);
+    if display.is_empty() {
+        "(no username)".to_string()
+    } else {
+        display
+    }
+}
+
+fn emit_fill_no_match(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, reason: &str) {
+    inner.cx.emit(
+        "vaultState",
+        json!({
+            "action": "fillNoMatch",
+            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "reason": reason,
+        }),
+    );
+}
+
+fn emit_fill_failed(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, reason: &str) {
+    inner.cx.emit(
+        "vaultState",
+        json!({
+            "action": "fillFailed",
+            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "reason": reason,
+        }),
+    );
+}
+
+fn emit_fill_cancelled(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, reason: &str) {
+    inner.cx.emit(
+        "vaultState",
+        json!({
+            "action": "fillCancelled",
+            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "reason": reason,
+        }),
+    );
+}
+
+fn complete_fill_lookup(inner: &Rc<VaultInner>, result: FillLookupResult) {
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    if !fill_flow_matches(inner, result.id, FillStage::Lookup) {
+        return;
+    }
+    let origin = {
+        let fill = inner.fill.borrow();
+        fill.as_ref().map(|fill| fill.origin.clone())
+    };
+    let Some(origin) = origin else {
+        return;
+    };
+    if !fill_origin_current(inner, &origin) {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "origin-changed");
+        return;
+    }
+    let accounts = match result.accounts {
+        Ok(accounts) => accounts,
+        Err(error) => {
+            clear_fill_flow(inner);
+            emit_error(&inner.cx, "keychain-scan", Some(error));
+            return;
+        }
+    };
+    if accounts.is_empty() {
+        clear_fill_flow(inner);
+        emit_fill_no_match(inner, Some(&origin), "no-credentials");
+        return;
+    }
+    {
+        let mut slot = inner.fill.borrow_mut();
+        let Some(fill) = slot.as_mut() else {
+            return;
+        };
+        if fill.id != result.id {
+            return;
+        }
+        fill.accounts = accounts;
+        fill.stage = FillStage::Confirming;
+    }
+    present_fill_confirmation(inner, result.id);
+}
+
+fn present_fill_confirmation(inner: &Rc<VaultInner>, id: u64) {
+    let (origin, accounts) = {
+        let fill = inner.fill.borrow();
+        let Some(fill) = fill.as_ref() else {
+            return;
+        };
+        if fill.id != id || fill.stage != FillStage::Confirming {
+            return;
+        }
+        (fill.origin.clone(), fill.accounts.clone())
+    };
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    if !fill_origin_current(inner, &origin) {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "origin-changed");
+        return;
+    }
+    let Some(web) = fill_web(inner) else {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "webview-unavailable");
+        return;
+    };
+    let display_accounts = accounts
+        .iter()
+        .map(|username| fill_display_username(username))
+        .collect::<Vec<_>>();
+    let mtm = MainThreadMarker::new().expect("fill confirmation runs on the main thread");
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Fill password?"));
+    let informative = if display_accounts.len() == 1 {
+        format!(
+            "Fill the password for “{}” on {}?",
+            display_accounts[0],
+            origin.canonical()
+        )
+    } else {
+        let shown = display_accounts
+            .iter()
+            .take(5)
+            .map(|username| format!("• {username}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let hidden = display_accounts.len().saturating_sub(5);
+        let more = if hidden == 0 {
+            String::new()
+        } else {
+            format!("\n• …and {hidden} more")
+        };
+        format!(
+            "Choose which login to fill on exactly {}.\n\n{shown}{more}",
+            origin.canonical()
+        )
+    };
+    alert.setInformativeText(&NSString::from_str(&informative));
+    alert.addButtonWithTitle(&NSString::from_str("Fill"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let popup = if display_accounts.len() > 1 {
+        let popup = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 26.0)),
+            false,
+        );
+        for username in &display_accounts {
+            popup.addItemWithTitle(&NSString::from_str(username));
+        }
+        alert.setAccessoryView(Some(&popup));
+        Some(popup)
+    } else {
+        None
+    };
+    *inner.fill_alert.borrow_mut() = Some(alert.clone());
+    inner.cx.emit(
+        "vaultFillPrompt",
+        json!({
+            "id": id,
+            "origin": origin.canonical(),
+            "usernames": display_accounts,
+        }),
+    );
+    let completion_inner = inner.clone();
+    dialogs::present_without_test_dismissal(&alert, &web, move |response| {
+        let selected = popup
+            .as_ref()
+            .and_then(|popup| usize::try_from(popup.indexOfSelectedItem()).ok());
+        fill_prompt_answered(&completion_inner, id, response, selected);
+    });
+}
+
+fn fill_prompt_answered(
+    inner: &Rc<VaultInner>,
+    id: u64,
+    response: NSModalResponse,
+    selected: Option<usize>,
+) {
+    *inner.fill_alert.borrow_mut() = None;
+    if response != NSAlertFirstButtonReturn {
+        if let Some(fill) = take_fill_flow(inner, id, FillStage::Confirming) {
+            emit_fill_cancelled(inner, Some(&fill.origin), "picker");
+        }
+        return;
+    }
+    let selected_fill = {
+        let mut slot = inner.fill.borrow_mut();
+        let Some(fill) = slot.as_mut() else {
+            return;
+        };
+        if fill.id != id || fill.stage != FillStage::Confirming {
+            return;
+        }
+        let index = selected.unwrap_or(0);
+        let Some(username) = fill.accounts.get(index).cloned() else {
+            return;
+        };
+        fill.selected = Some(index);
+        fill.stage = FillStage::Authenticating;
+        (fill.origin.clone(), username)
+    };
+    let (origin, username) = selected_fill;
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    if !fill_origin_current(inner, &origin) {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "origin-changed");
+        return;
+    }
+    start_owner_auth(inner, id, origin, username);
+}
+
+/// Test-only acceptance is deliberately narrow: it exists only in debug
+/// builds, only when the harness wrapper explicitly exports this variable as
+/// `1`, and only after the real public `LAContext.canEvaluatePolicy` preflight
+/// has succeeded. Release builds always use `evaluatePolicy` itself.
+#[cfg(debug_assertions)]
+fn owner_auth_test_accept() -> bool {
+    std::env::var("KUMIKO_VAULT_TEST_OWNER_AUTH_ACCEPT")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
+#[cfg(not(debug_assertions))]
+fn owner_auth_test_accept() -> bool {
+    false
+}
+
+fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, username: String) {
+    let context = unsafe { LAContext::new() };
+    if unsafe { context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthentication) }.is_err() {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "owner-auth-unavailable");
+        return;
+    }
+    let test_accept = owner_auth_test_accept();
+    if OWNER_AUTH_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "owner-auth-busy");
+        return;
+    }
+    inner.cx.emit(
+        "vaultState",
+        json!({
+            "action": "fillAuthStart",
+            "origin": origin.canonical(),
+            "testDouble": test_accept,
+        }),
+    );
+    if test_accept {
+        let mtm = MainThreadMarker::new().expect("test owner-auth scheduling runs on main");
+        let completion_inner = MainThreadBound::new(inner.clone(), mtm);
+        let when = DispatchTime::NOW.time(60_000_000);
+        let error_origin = origin.clone();
+        if let Err(error) = DispatchQueue::main().after(when, move || {
+            OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
+            let mtm = MainThreadMarker::new().expect("main queue");
+            let completion_inner = completion_inner.into_inner(mtm);
+            owner_auth_finished(
+                &completion_inner,
+                id,
+                OwnerAuthOutcome::Success,
+                origin,
+                username,
+            );
+        }) {
+            OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
+            clear_fill_flow(inner);
+            emit_fill_failed(inner, Some(&error_origin), "owner-auth-unavailable");
+            log::warn!(
+                "kumiko/webview: owner-auth test completion could not be scheduled: {error:?}"
+            );
+        }
+        return;
+    }
+    evaluate_real_owner_auth(inner, id, origin, username, context);
+}
+
+fn evaluate_real_owner_auth(
+    inner: &Rc<VaultInner>,
+    id: u64,
+    origin: VaultOrigin,
+    username: String,
+    context: Retained<LAContext>,
+) {
+    {
+        let mut slot = inner.fill.borrow_mut();
+        let valid = slot
+            .as_ref()
+            .is_some_and(|fill| fill.id == id && fill.stage == FillStage::Authenticating);
+        if !valid {
+            OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Some(fill) = slot.as_mut() {
+            fill.owner_auth_context = Some(context.clone());
+        }
+    }
+    let context_ptr = Retained::into_raw(context);
+    let context_holder = Arc::new(AtomicPtr::new(context_ptr));
+    let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
+    let inner_bound = Arc::new(MainThreadBound::new(inner.clone(), mtm));
+    let reply_origin = origin.clone();
+    let reply_username = username.clone();
+    let reply = RcBlock::new(move |success: Bool, error: *mut NSError| {
+        let outcome = if success.as_bool() {
+            OwnerAuthOutcome::Success
+        } else {
+            // SAFETY: LocalAuthentication lends the error object for this
+            // callback. Only its numeric error code crosses to the main queue.
+            let code = unsafe { error.as_ref() }.map(|error| error.code() as i64);
+            OwnerAuthOutcome::Failed(code)
+        };
+        OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
+        // The framework requires the context to stay strongly referenced for
+        // the whole evaluation. The atomic swap reclaims that one strong
+        // reference even if a malformed host ever invoked the reply twice.
+        let context_ptr = context_holder.swap(std::ptr::null_mut(), Ordering::SeqCst);
+        if !context_ptr.is_null() {
+            if let Some(context) = unsafe { Retained::from_raw(context_ptr) } {
+                drop(context);
+            }
+        }
+        let inner_bound = inner_bound.clone();
+        let outcome_origin = reply_origin.clone();
+        let outcome_username = reply_username.clone();
+        DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("main queue");
+            let inner = inner_bound.get(mtm).clone();
+            owner_auth_finished(&inner, id, outcome, outcome_origin, outcome_username);
+        });
+    });
+    let reason = NSString::from_str(&format!("fill a password for {}", origin.canonical()));
+    // SAFETY: the context is kept alive by the raw strong reference reclaimed
+    // in the reply block, the reason is non-empty, and every capture in the
+    // reply is Send (the component state is behind MainThreadBound).
+    unsafe {
+        (&*context_ptr).evaluatePolicy_localizedReason_reply(
+            LAPolicy::DeviceOwnerAuthentication,
+            &reason,
+            &*reply,
+        );
+    }
+}
+
+fn owner_auth_finished(
+    inner: &Rc<VaultInner>,
+    id: u64,
+    outcome: OwnerAuthOutcome,
+    origin: VaultOrigin,
+    username: String,
+) {
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    if !fill_flow_matches(inner, id, FillStage::Authenticating) {
+        return;
+    }
+    if !fill_origin_current(inner, &origin) {
+        clear_fill_flow(inner);
+        emit_fill_failed(inner, Some(&origin), "origin-changed");
+        return;
+    }
+    match outcome {
+        OwnerAuthOutcome::Success => {
+            {
+                let mut slot = inner.fill.borrow_mut();
+                let Some(fill) = slot.as_mut() else {
+                    return;
+                };
+                if fill.id != id || fill.stage != FillStage::Authenticating {
+                    return;
+                }
+                fill.stage = FillStage::Retrieving;
+                fill.owner_auth_context = None;
+            }
+            FillRetrievalJob {
+                id,
+                origin,
+                username,
+            }
+            .start(inner);
+        }
+        OwnerAuthOutcome::Failed(code) => {
+            clear_fill_flow(inner);
+            if code == Some(-2) {
+                emit_fill_cancelled(inner, Some(&origin), "owner-auth");
+            } else {
+                emit_fill_failed(inner, Some(&origin), "owner-auth-failed");
+            }
+        }
+    }
+}
+
+fn complete_fill_retrieval(inner: &Rc<VaultInner>, result: FillRetrievalResult) {
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    if !fill_flow_matches(inner, result.id, FillStage::Retrieving) {
+        return;
+    }
+    let Some(fill) = take_fill_flow(inner, result.id, FillStage::Retrieving) else {
+        return;
+    };
+    if !fill_origin_current(inner, &fill.origin) {
+        emit_fill_failed(inner, Some(&fill.origin), "origin-changed");
+        return;
+    }
+    let Some(web) = fill_web(inner) else {
+        emit_fill_failed(inner, Some(&fill.origin), "webview-unavailable");
+        return;
+    };
+    let secret = match result.secret {
+        Ok(Some(secret)) => secret,
+        Ok(None) => {
+            emit_fill_no_match(inner, Some(&fill.origin), "credential-missing");
+            return;
+        }
+        Err(error) => {
+            emit_error(&inner.cx, "keychain-read", Some(error));
+            return;
+        }
+    };
+    let Some(script) = build_fill_script(&fill.origin, &fill_username(&fill), &secret) else {
+        emit_fill_failed(inner, Some(&fill.origin), "invalid-credential-encoding");
+        return;
+    };
+    // The keychain byte copy has been copied into the single page payload.
+    // Zeroize it before dispatching that payload to WebKit.
+    drop(secret);
+    let weak_inner = Rc::downgrade(inner);
+    let outcome_origin = fill.origin.clone();
+    evaluate_fill_script(&web, &script, move |outcome| {
+        if let Some(inner) = weak_inner.upgrade() {
+            fill_script_finished(&inner, &outcome_origin, outcome);
+        }
+    });
+    // WebKit has accepted the script through the synchronous dispatch call.
+    // It may copy or retain the immutable NSString outside Rust's control;
+    // zeroize the Rust payload copy here, as soon as native ownership ends.
+    drop(script);
+}
+
+fn fill_username(fill: &FillFlow) -> &str {
+    fill.selected
+        .and_then(|selected| fill.accounts.get(selected))
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+#[derive(Serialize)]
+struct FillPayload<'a> {
+    origin: &'a str,
+    username: &'a str,
+    password: &'a str,
+}
+
+fn build_fill_script(
+    origin: &VaultOrigin,
+    username: &str,
+    password: &[u8],
+) -> Option<Zeroizing<String>> {
+    let password = std::str::from_utf8(password).ok()?;
+    let payload = Zeroizing::new(
+        serde_json::to_string(&FillPayload {
+            origin: origin.canonical(),
+            username,
+            password,
+        })
+        .ok()?,
+    );
+    Some(Zeroizing::new(format!(
+        "(() => {{ try {{ const fill = window.__kumikoVaultFill; if (typeof fill !== 'function') return 'missing-shim'; return String(fill({payload})); }} catch (_) {{ return 'fill-error'; }} }})()",
+        payload = payload.as_str()
+    )))
+}
+
+fn evaluate_fill_script(
+    web: &AnyObject,
+    script: &str,
+    completion: impl Fn(Option<String>) + 'static,
+) {
+    let done = RcBlock::new(move |result: *mut AnyObject, error: *mut AnyObject| {
+        if !error.is_null() {
+            completion(None);
+            return;
+        }
+        // SAFETY: WebKit lends its result object for the duration of this
+        // main-thread completion callback.
+        let text = unsafe { result.as_ref() }
+            .and_then(|value| value.downcast_ref::<NSString>())
+            .map(|value| value.to_string());
+        completion(text);
+    });
+    // SAFETY: documented WKWebView evaluateJavaScript:completionHandler:. The
+    // script copy is owned by WebKit after dispatch and the completion block is
+    // copied by WebKit. The result is a small outcome string, never a secret.
+    unsafe {
+        let _: () = msg_send![
+            web,
+            evaluateJavaScript: &*NSString::from_str(script),
+            completionHandler: &*done
+        ];
+    }
+}
+
+fn fill_script_finished(inner: &Rc<VaultInner>, origin: &VaultOrigin, outcome: Option<String>) {
+    if inner.shutdown.get() || inner.incognito.get() {
+        return;
+    }
+    match outcome.as_deref() {
+        Some("filled") => {
+            inner.cx.emit(
+                "vaultState",
+                json!({
+                    "action": "filled",
+                    "origin": origin.canonical(),
+                }),
+            );
+        }
+        Some("origin-mismatch") => emit_fill_failed(inner, Some(origin), "origin-mismatch"),
+        Some("no-fields") => emit_fill_failed(inner, Some(origin), "no-login-fields"),
+        Some("missing-shim") => emit_fill_failed(inner, Some(origin), "fill-shim-missing"),
+        _ => emit_fill_failed(inner, Some(origin), "fill-error"),
     }
 }
 
@@ -727,7 +1504,10 @@ fn emit_error(cx: &ComponentContext, code: &str, error: Option<KeychainError>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_VAULT_MESSAGE_BYTES, display_username, parse_vault_message};
+    use super::{
+        MAX_VAULT_MESSAGE_BYTES, build_fill_script, display_username, parse_vault_message,
+    };
+    use crate::vault::origin_from_url;
 
     #[test]
     fn vault_messages_are_namespaced_and_malformed_ones_are_consumed() {
@@ -795,5 +1575,29 @@ mod tests {
             parse_vault_message(&"x".repeat(MAX_VAULT_MESSAGE_BYTES + 1)),
             None
         );
+    }
+
+    #[test]
+    fn fill_payload_is_json_escaped_inside_the_dispatch_script() {
+        let origin = origin_from_url("https://EXAMPLE.com:443/login?x#y").unwrap();
+        let script = build_fill_script(&origin, "user-\u{96ea}", "p\"\\\npass".as_bytes())
+            .expect("valid UTF-8 credentials produce one payload script");
+        assert!(script.contains("window.__kumikoVaultFill"));
+        let start = script.find("fill(").map(|index| index + "fill(".len());
+        let end = script.rfind("));");
+        let payload = start
+            .zip(end)
+            .and_then(|(start, end)| script.get(start..end))
+            .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
+            .expect("the embedded fill argument remains exactly one JSON object");
+        assert!(payload["origin"] == "https://example.com");
+        assert!(payload["username"] == "user-\u{96ea}");
+        assert!(payload["password"] == "p\"\\\npass");
+    }
+
+    #[test]
+    fn fill_payload_rejects_non_utf8_keychain_bytes() {
+        let origin = origin_from_url("https://example.com").unwrap();
+        assert!(build_fill_script(&origin, "u", &[0xff, 0xfe]).is_none());
     }
 }

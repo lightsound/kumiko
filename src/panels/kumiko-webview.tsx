@@ -100,14 +100,38 @@ export type KumikoWebViewVaultSavePrompt = {
   username: string;
   update: boolean;
 };
+// Fill confirmation is also metadata-only: exact origin plus bounded account
+// names. The selected account is answered natively by button/index state; no
+// password ever enters this channel.
+export type KumikoWebViewVaultFillPrompt = {
+  id: number;
+  origin: string;
+  usernames: string[];
+};
 export type KumikoWebViewVaultState = {
-  action: "status" | "saved" | "updated" | "neverSave" | "notNow" | "reset";
+  action:
+    | "status"
+    | "saved"
+    | "updated"
+    | "neverSave"
+    | "notNow"
+    | "reset"
+    | "fillNoMatch"
+    | "fillAuthStart"
+    | "fillCancelled"
+    | "fillFailed"
+    | "filled";
   origin: string;
   // Existing item count for `status`; deleted item count for `reset`.
   count?: number;
   neverSave?: boolean;
   pending?: boolean;
   update?: boolean;
+  // Machine-readable fill outcome detail for no-match/cancel/failure states.
+  reason?: string;
+  // Debug-harness evidence that the post-preflight owner-auth success was the
+  // documented test double rather than a user-completed system prompt.
+  testDouble?: boolean;
 };
 export type KumikoWebViewVaultError = { code: string; status?: number };
 // The native side adds data-store persistence and prewarm adoption diagnostics;
@@ -138,6 +162,11 @@ export type KumikoWebViewRef = WebViewRef & {
   forgetSitePermissions: (origin: string) => void;
   // Answers the visible native save/update prompt through its real buttons.
   answerVaultSave: (id: number, choice: "accept" | "never" | "notNow") => void;
+  // Starts user-invoked fill. There are deliberately no arguments: native
+  // WebKit URL state alone chooses the exact origin and item.
+  vaultFill: () => void;
+  // Answers the visible native fill picker through its real buttons.
+  answerVaultFill: (id: number, choice: "fill" | "cancel") => void;
   // Emits an attributes-only exact-origin status event asynchronously.
   vaultStatus: (origin: string) => void;
   // Deletes all exact-origin vault items and forgets that exact origin's
@@ -185,6 +214,7 @@ type KumikoWebViewNativeEvents = {
   sitePermission: KumikoWebViewSitePermission;
   closeProbe: KumikoWebViewCloseProbe;
   vaultSavePrompt: KumikoWebViewVaultSavePrompt;
+  vaultFillPrompt: KumikoWebViewVaultFillPrompt;
   vaultState: KumikoWebViewVaultState;
   vaultError: KumikoWebViewVaultError;
 };
@@ -228,6 +258,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "sitePermission",
       "closeProbe",
       "vaultSavePrompt",
+      "vaultFillPrompt",
       "vaultState",
       "vaultError",
     ],
@@ -273,6 +304,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onSitePermission?: (e: KumikoWebViewSitePermission) => void;
     onCloseProbe?: (e: KumikoWebViewCloseProbe) => void;
     onVaultSavePrompt?: (e: KumikoWebViewVaultSavePrompt) => void;
+    onVaultFillPrompt?: (e: KumikoWebViewVaultFillPrompt) => void;
     onVaultState?: (e: KumikoWebViewVaultState) => void;
     onVaultError?: (e: KumikoWebViewVaultError) => void;
     desktop?: DesktopProps & DesktopWebViewHostProps;
@@ -353,6 +385,8 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     acknowledgeWebNotification: (ack) => command("notificationResult", ack),
     forgetSitePermissions: (origin) => command("forgetSitePermissions", { origin }),
     answerVaultSave: (id, choice) => command("vaultSaveResponse", { id, choice }),
+    vaultFill: () => command("vaultFill"),
+    answerVaultFill: (id, choice) => command("vaultFillResponse", { id, choice }),
     vaultStatus: (origin) => command("vaultStatus", { origin }),
     vaultReset: (origin) => command("vaultReset", { origin }),
     beginCloseProbe: (token) => command("beginCloseProbe", { token }),

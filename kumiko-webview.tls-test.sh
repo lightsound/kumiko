@@ -3,6 +3,13 @@
 # The server and certificate are always removed when the command exits.
 set -eu
 
+# Harness-only owner-auth seam: native debug builds still run the real public
+# LAContext.canEvaluatePolicy(deviceOwnerAuthentication) preflight, then skip
+# only the interactive evaluatePolicy prompt and continue on its success path.
+# Release builds ignore this variable. This is evidence of the post-policy
+# fill pipeline, not evidence that a user completed Touch ID.
+export KUMIKO_VAULT_TEST_OWNER_AUTH_ACCEPT=1
+
 PORT=18443
 TMPDIR_TLS=$(mktemp -d /tmp/kumiko-webview-tls.XXXXXX)
 FILE_FIXTURE=/tmp/kumiko-webview-file-test.html
@@ -269,6 +276,7 @@ cat >"$TMPDIR_TLS/tls_server.py" <<'PYTLS'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ssl
 import sys
+import time
 import urllib.parse
 
 vault_login_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko vault TLS login fixture</title></head><body>
@@ -298,7 +306,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path == "/vault-login":
+        if path == "/vault-hanging":
+            time.sleep(8)
+            self.send_bytes(200, ordinary_html)
+        elif path == "/vault-login":
             self.send_bytes(200, vault_login_html)
         else:
             self.send_bytes(200, ordinary_html)

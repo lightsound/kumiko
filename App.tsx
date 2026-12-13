@@ -14,6 +14,7 @@ import { handleQuitRequest, requestCloseTab, requestWindowClose } from "./src/cl
 import { signal as signal2 } from "nsh";
 import { selectedTabIds, selectionAnchor } from "./src/uistate";
 import { claimTabInWindow, ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
+import { isIncognitoTab } from "./src/state";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -178,6 +179,18 @@ function webCommand(cmd: "back" | "forward" | "reload") {
   else w.reload();
 }
 
+function focusedTabIncognito(): boolean {
+  const id = focusedActiveTabId("main");
+  return id ? isIncognitoTab(tabs()[id]) : false;
+}
+
+function fillPasswordFocused() {
+  // Native incognito handling is deliberately redundant with this chrome-side
+  // guard: either layer alone makes fill inert for private tabs.
+  if (focusedTabIncognito()) return;
+  focusedWeb()?.vaultFill();
+}
+
 function zoomFocusedTab(command: PageZoomCommand) {
   const id = focusedActiveTabId("main");
   if (id) zoomTab(id, command);
@@ -250,6 +263,13 @@ function App() {
               const id = key ? tabIdOf(key) : null;
               if (id) findBar.set({ tabId: id, open: true });
             },
+          },
+          { type: "separator" },
+          {
+            label: "Fill Password",
+            shortcut: "mod+shift+p",
+            disabled: !focusedTabKey() || focusedTabIncognito(),
+            onSelect: fillPasswordFocused,
           },
         ],
       },

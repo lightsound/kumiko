@@ -28,6 +28,7 @@ core-foundation-sys = "=0.8.7"
 security-framework-sys = "=2.17.0"
 url = "=2.5.9"
 zeroize = "=1.9.1"
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "block2"] }
 
 [dev-dependencies]
 regex = "1.13.2"

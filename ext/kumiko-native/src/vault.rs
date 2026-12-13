@@ -476,7 +476,7 @@ pub struct VaultItemMetadata {
 }
 
 impl VaultItemMetadata {
-    fn matches_origin(&self, origin: &VaultOrigin) -> bool {
+    pub(crate) fn matches_origin(&self, origin: &VaultOrigin) -> bool {
         self.server == origin.keychain_server()
             && self.security_domain == KEYCHAIN_SECURITY_DOMAIN
             && self.path == KEYCHAIN_PATH

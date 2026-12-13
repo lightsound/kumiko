@@ -176,6 +176,93 @@ export function installVaultCaptureBridge(win: any): void {
         submitCapture(closestForm(target));
       } catch (e) {}
     };
+    var canonicalPageOrigin = function() {
+      try {
+        var protocol = lower(win.location && win.location.protocol).replace(/:$/, "");
+        var host = lower(win.location && win.location.hostname);
+        if (!protocol || !host) return "";
+        if (host.length > 1 && host.charAt(host.length - 1) === ".") host = host.slice(0, -1);
+        if (host.indexOf(":") !== -1 && host.charAt(0) !== "[") host = "[" + host + "]";
+        var port = String((win.location && win.location.port) || "");
+        return protocol + "://" + host + (port ? ":" + port : "");
+      } catch (e) {
+        return "";
+      }
+    };
+    var fillPasswordInput = function() {
+      var current: any[] = [];
+      var ordinary: any[] = [];
+      var inputs = passwordInputs(win.document);
+      for (var index = 0; index < inputs.length; index += 1) {
+        var input = inputs[index];
+        if (input.readOnly || autocompleteHas(input, "new-password")) continue;
+        if (autocompleteHas(input, "current-password")) current.push(input);
+        else ordinary.push(input);
+      }
+      if (current.length === 1) return current[0];
+      if (current.length === 0 && ordinary.length === 1) return ordinary[0];
+      return null;
+    };
+    var fillUsernameInput = function(password: any) {
+      var inputs = usernameInputs(closestForm(password) || win.document);
+      var hinted: any[] = [];
+      var strong: any[] = [];
+      var ordinary: any[] = [];
+      for (var index = 0; index < inputs.length; index += 1) {
+        var input = inputs[index];
+        if (autocompleteHas(input, "username")) hinted.push(input);
+        var text = identityText(input);
+        if (/otp|2fa|pass|search|query|captcha|token|code/.test(text)) continue;
+        if (/user|login|email|e-mail|mail|account/.test(text) || lower(input.getAttribute && input.getAttribute("type")) === "email") strong.push(input);
+        else ordinary.push(input);
+      }
+      if (hinted.length) return hinted[0];
+      if (strong.length) return strong[0];
+      if (ordinary.length === 1) return ordinary[0];
+      return null;
+    };
+    var writeInput = function(input: any, value: string) {
+      var prototype = win.HTMLInputElement && win.HTMLInputElement.prototype;
+      var descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, "value");
+      if (!descriptor || !descriptor.set) throw new Error("native input setter unavailable");
+      descriptor.set.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    };
+    var fillPayload = function(payload: any) {
+      try {
+        if (!payload || typeof payload !== "object") return "fill-error";
+        var expectedOrigin = typeof payload.origin === "string" ? lower(payload.origin) : "";
+        if (!expectedOrigin || canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
+        if (typeof payload.password !== "string" || !payload.password) return "fill-error";
+        var password = fillPasswordInput();
+        if (!password) return "no-fields";
+        var username = typeof payload.username === "string" ? payload.username : "";
+        var user = null;
+        if (username) {
+          user = fillUsernameInput(password);
+          if (!user) return "no-fields";
+        }
+        // The native side re-checks WebKit's committed URL before dispatch;
+        // this is the final in-page exact-origin check immediately before
+        // writing. A mismatch fails closed without touching either field.
+        if (canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
+        if (user) writeInput(user, username);
+        writeInput(password, payload.password);
+        return "filled";
+      } catch (e) {
+        return "fill-error";
+      }
+    };
+    try {
+      Object.defineProperty(win, "__kumikoVaultFill", {
+        value: fillPayload,
+        configurable: false,
+        writable: false,
+      });
+    } catch (e) {
+      try { win.__kumikoVaultFill = fillPayload; } catch (e2) {}
+    }
     win.addEventListener("submit", onSubmit, true);
     win.addEventListener("click", onClick, true);
     win.addEventListener("keydown", onKeyDown, true);

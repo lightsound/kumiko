@@ -955,6 +955,14 @@ define_class!(
             self.emit_navigation_state(web, true);
         }
 
+        /// The only public committed-navigation boundary. `WKWebView.URL` may
+        /// already contain a provisional target before this callback, so the
+        /// vault samples it here and stores exact-origin identity itself.
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, web: &AnyObject, _navigation: Option<&AnyObject>) {
+            self.ivars().vault.note_committed_url(&web_url(web));
+        }
+
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_terminated(&self, _web: &AnyObject) {
             self.ivars().evaluations.process_terminated();
@@ -975,7 +983,6 @@ define_class!(
             if let Some(navigation) = navigation {
                 self.ivars().downloading.borrow_mut().remove(&download_key(navigation));
             }
-            self.ivars().vault.note_committed_url(&web_url(web));
             self.ivars().cx.emit("load", navigation_state(web, false, self.ivars().prewarm_adopted.get()));
             self.emit_navigation_state(web, false);
         }
@@ -1612,6 +1619,7 @@ impl WebState {
     fn load_html(&mut self, html: &str) {
         let Some(web) = &self.web else { return };
         self.evaluations.navigated();
+        self.handler.ivars().vault.note_html_load();
         let base_url = self
             .props
             .base_url
@@ -1644,6 +1652,26 @@ impl WebState {
                 }
             } else {
                 log::warn!("kumiko/webview: ignored invalid vaultSaveResponse command");
+            }
+            return;
+        }
+        if name == "vaultFill" {
+            if let Some(web) = &self.web {
+                self.handler.ivars().vault.fill(web);
+            }
+            return;
+        }
+        if name == "vaultFillResponse" {
+            let id = args.get("id").and_then(|id| id.as_u64());
+            let choice = args.get("choice").and_then(|choice| choice.as_str());
+            if let (Some(id), Some(choice)) = (id, choice) {
+                if !self.handler.ivars().vault.answer_fill_response(id, choice) {
+                    log::warn!(
+                        "kumiko/webview: ignored vaultFillResponse without a matching prompt"
+                    );
+                }
+            } else {
+                log::warn!("kumiko/webview: ignored invalid vaultFillResponse command");
             }
             return;
         }
