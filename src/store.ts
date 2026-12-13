@@ -21,6 +21,7 @@ import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searcheng
 import { contentBlockingEnabled } from "./contentblocking";
 import { canonicalSiteKey, siteZoomAtBirth, siteZoomForUrl, rememberSiteZoom } from "./sitesettings";
 import { nextPageZoom, pageZoomOf, type PageZoomCommand } from "./zoom";
+import { webRefs } from "./webrefs";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -372,6 +373,18 @@ function rememberClosedTab(t: TabEntity) {
   closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
 }
 
+// synchronous commit signal for the extension-facing tab model. reactive
+// unmount is too late: JS/native ownership can keep the removed component
+// alive, while deleting its row also prevents a final prop update from landing.
+function signalBrowserClose(id: string) {
+  try {
+    webRefs.get(id)?.browserClose();
+  } catch {
+    // a dead or already-unmounted webview cannot carry the signal; native Drop
+    // remains the backstop and close bookkeeping must never throw because of it
+  }
+}
+
 // entity teardown once a closing normal tab's panel is already out of the
 // layout: closeTab removes the panel itself, the dock UI's remove path has
 // DockArea do it — both end here so the closed stack and the runtime
@@ -379,6 +392,7 @@ function rememberClosedTab(t: TabEntity) {
 export function finalizeClosedTab(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "normal") return;
+  signalBrowserClose(id);
   forgetTabMru(id);
   clearTabMedia(id);
   clearTabLoadError(id);
@@ -393,6 +407,7 @@ export function finalizeClosedTab(id: string) {
 export function closeTab(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "normal") return; // pinned/favorites cannot close
+  signalBrowserClose(id);
   const key = panelKey(id);
   const ownerWindow = windowOfTabOrNull(id);
   const panelHost = windowIdHostingPanel(id);
@@ -442,6 +457,7 @@ export function togglePin(id: string) {
 export function sleepTab(id: string) {
   const t = tabs()[id];
   if (!t || t.sleeping) return;
+  signalBrowserClose(id);
   removePanelFromWindowLayouts(panelKey(id));
   releaseTabOwnership(id);
   clearTabMedia(id);

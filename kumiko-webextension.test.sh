@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the focused real-macOS WKWebExtension milestone-0 harness with a
+# Run the focused real-macOS WKWebExtension milestone-1 harness with a
 # throwaway loopback fixture server and the test-only fixture path exported.
 set -eu
 
@@ -20,9 +20,16 @@ trap cleanup EXIT INT TERM
 cat >"$TMPDIR_WEBEXT/server.py" <<'PYSERVER'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.parse
+import time
 
 PORT = 18081
-page = b"""<!doctype html><html><head><meta charset="utf-8"><title>PAGE</title></head><body>extension fixture probe</body></html>"""
+pages = {
+    "/extension": ("PAGE", "extension fixture probe"),
+    "/extension/a": ("ALPHA", "extension fixture probe A"),
+    "/extension/b": ("BETA", "extension fixture probe B"),
+    "/extension/b2": ("BETA-TWO", "extension fixture probe B two"),
+    "/extension/c": ("GAMMA", "extension fixture probe C"),
+}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -32,8 +39,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path == "/extension":
-            body = page
+        if path in pages:
+            # b2 stays in loading long enough for WebKit/service-worker event
+            # delivery to expose the loading transition instead of coalescing
+            # an instant loopback navigation into only its completion event.
+            if path == "/extension/b2":
+                time.sleep(0.35)
+            title, label = pages[path]
+            body = f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title></head><body>{label}</body></html>""".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
         else:
@@ -75,4 +88,8 @@ fi
 
 export KUMIKO_WEBEXTENSION_TEST_FIXTURE="$ROOT/ext/kumiko-native/test-fixtures/webextension-mv3"
 cd "$ROOT"
+# The fixture module's describe-time visibility is fixed by the development
+# host build. An env-less `nsh test`/`nsh build` can otherwise leave a host
+# that makes this harness take its skip branch and prove nothing.
+touch "$ROOT/ext/kumiko-native/src/lib.rs"
 nsh test --target macos kumiko-webextension.test.tsx

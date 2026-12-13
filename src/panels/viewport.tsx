@@ -8,6 +8,7 @@ import {
   setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce, type TabLoadError,
   layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
   moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
+  focusedActiveTabId,
 } from "../store";
 import { isIncognitoTab } from "../state";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
@@ -796,6 +797,8 @@ export function ViewportPanel(props: { tabId: string }) {
           incognito={isIncognitoTab(t0)}
           contentBlocking={contentBlockingEnabled()}
           sitePermissions={permissionSnapshotForTab(isIncognitoTab(t0))}
+          browserActive={focusedActiveTabId("main") === tabId}
+          browserOrder={tab()?.order ?? Number.MAX_SAFE_INTEGER}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);

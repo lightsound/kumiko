@@ -244,6 +244,28 @@ fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: bool) -> Js
     })
 }
 
+/// Extension property bits for one deduplicated navigation-state transition.
+/// `canGoBack`, persistence and prewarm diagnostics are webview-chrome state,
+/// not extension tab properties, so they deliberately produce no bits.
+fn extension_property_bits(previous: Option<&JsonValue>, current: &JsonValue) -> usize {
+    let Some(previous) = previous else {
+        return extensions::TAB_CHANGED_LOADING
+            | extensions::TAB_CHANGED_TITLE
+            | extensions::TAB_CHANGED_URL;
+    };
+    let mut bits = 0;
+    if previous.get("loading") != current.get("loading") {
+        bits |= extensions::TAB_CHANGED_LOADING;
+    }
+    if previous.get("title") != current.get("title") {
+        bits |= extensions::TAB_CHANGED_TITLE;
+    }
+    if previous.get("url") != current.get("url") {
+        bits |= extensions::TAB_CHANGED_URL;
+    }
+    bits
+}
+
 struct KumikoWebIvars {
     cx: ComponentContext,
     evaluations: Rc<Evaluations>,
@@ -1021,9 +1043,10 @@ impl KumikoWebHandler {
         if last.as_ref() == Some(&state) {
             return;
         }
+        let property_bits = extension_property_bits(last.as_ref(), &state);
         *last = Some(state.clone());
         drop(last);
-        extensions::note_navigation_state(web);
+        extensions::note_navigation_state(web, property_bits);
         self.ivars().cx.emit("navigationStateChange", state);
     }
 
@@ -1318,6 +1341,8 @@ struct Props {
     download_directory: Option<String>,
     incognito: bool,
     content_blocking: bool,
+    browser_active: bool,
+    browser_order: f64,
 }
 
 impl Default for Props {
@@ -1335,6 +1360,8 @@ impl Default for Props {
             download_directory: None,
             incognito: false,
             content_blocking: true,
+            browser_active: false,
+            browser_order: f64::INFINITY,
         }
     }
 }
@@ -1350,6 +1377,7 @@ struct WebState {
     config: Option<Retained<AnyObject>>,
     web: Option<Retained<AnyObject>>,
     extension_tab: Option<Retained<extensions::KumikoExtensionTab>>,
+    browser_closed: bool,
     props: Props,
     init_started: bool,
     unavailable: bool,
@@ -1386,13 +1414,33 @@ impl WebState {
             self.container.addSubview(view);
         }
         self.evaluations.set_web(Some(&web));
-        self.extension_tab = extensions::register_tab(&web, self.props.incognito);
+        self.extension_tab = (!self.browser_closed)
+            .then(|| {
+                extensions::register_tab(
+                    &web,
+                    self.props.incognito,
+                    self.props.browser_order,
+                    self.props.browser_active,
+                )
+            })
+            .flatten();
         self.config = Some(config);
         self.web = Some(web);
         self.apply_all();
         let pending = std::mem::take(&mut self.pending_commands);
         for (name, args) in pending {
             self.run_command(&name, &args);
+        }
+    }
+
+    /// Applies the browser shell's committed close independently of native
+    /// view destruction. JS/native ownership can keep a removed webview object
+    /// alive after its row leaves the window, but the extension-facing tab
+    /// must close exactly when the browser model says it closed.
+    fn close_browser_tab(&mut self) {
+        self.browser_closed = true;
+        if let Some(tab) = self.extension_tab.take() {
+            extensions::unregister_tab(&tab);
         }
     }
 
@@ -2157,6 +2205,21 @@ pub struct KumikoWebView {
     state: Rc<RefCell<WebState>>,
 }
 
+impl Drop for KumikoWebView {
+    fn drop(&mut self) {
+        // `WebState` is shared through `Rc` with asynchronous initialization
+        // and WebKit-owned helper objects, so neither this component drop nor
+        // `WebState::drop` is a reliable browser-close boundary; the browserClose
+        // command is authoritative. This is only a backstop against leaking a registration
+        // if native ownership eventually does destroy the component first.
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            if let Some(tab) = state.extension_tab.take() {
+                extensions::unregister_tab(&tab);
+            }
+        }
+    }
+}
+
 impl KumikoWebView {
     pub fn new(cx: ComponentContext) -> Self {
         let mtm =
@@ -2177,6 +2240,7 @@ impl KumikoWebView {
             config: None,
             web: None,
             extension_tab: None,
+            browser_closed: false,
             props: Props::default(),
             init_started: false,
             unavailable: false,
@@ -2332,6 +2396,20 @@ impl NativeComponent for KumikoWebView {
                 state.props.content_blocking = prop_bool(value, true);
                 state.apply_content_blocking();
             }
+            "browserActive" => {
+                let active = prop_bool(value, false);
+                state.props.browser_active = active;
+                if let Some(tab) = state.extension_tab.clone() {
+                    extensions::set_tab_active(&tab, active);
+                }
+            }
+            "browserOrder" => {
+                let order = prop_f64(value, f64::INFINITY);
+                state.props.browser_order = order;
+                if let Some(tab) = state.extension_tab.clone() {
+                    extensions::set_tab_order(&tab, order);
+                }
+            }
             "html" => {
                 state.props.html = prop_string(value);
                 // Setting HTML loads it immediately. Removing it intentionally
@@ -2360,6 +2438,10 @@ impl NativeComponent for KumikoWebView {
 
     fn command(&mut self, name: &str, args: &JsonValue) {
         let mut state = self.state.borrow_mut();
+        if name == "browserClose" {
+            state.close_browser_tab();
+            return;
+        }
         if state.web.is_none() && !state.unavailable {
             state.pending_commands.push((name.to_owned(), args.clone()));
             return;

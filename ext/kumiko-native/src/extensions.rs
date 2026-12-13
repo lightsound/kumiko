@@ -1,12 +1,12 @@
 //! Process-wide WKWebExtension wiring for kumiko.
 //!
-//! This milestone-0 slice deliberately exposes only a test hook: the focused
+//! This milestone-1 slice deliberately exposes only a test hook: the focused
 //! real-macOS harness points `KUMIKO_WEBEXTENSION_TEST_FIXTURE` at a tiny MV3
 //! package before native component registration. Production package
-//! management, consent, enablement, and UI state are milestone-1+ work.
+//! management, consent, enablement, and UI state are milestone-2+ work.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::{CStr, c_char},
     path::Path,
     rc::Rc,
@@ -32,9 +32,9 @@ const TEST_CONTROLLER_IDENTIFIER: &str = "76B6C24E-5F5E-4D64-9E4F-3357511221DB";
 const TEST_EXTENSION_IDENTIFIER: &str = "B81D9F22-F1B8-4CC6-9C79-A1AE9F3B2410";
 const TEST_EXTENSION_ORIGIN: &str = "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/";
 const GRANTED_EXPLICITLY: isize = 3;
-const TAB_CHANGED_LOADING: usize = 1 << 1;
-const TAB_CHANGED_TITLE: usize = 1 << 7;
-const TAB_CHANGED_URL: usize = 1 << 8;
+pub(crate) const TAB_CHANGED_LOADING: usize = 1 << 1;
+pub(crate) const TAB_CHANGED_TITLE: usize = 1 << 7;
+pub(crate) const TAB_CHANGED_URL: usize = 1 << 8;
 
 fn web_extension_available() -> bool {
     webkit()
@@ -51,6 +51,7 @@ fn web_extension_available() -> bool {
 struct TabRegistry {
     tabs: RefCell<Vec<Weak<KumikoExtensionTab>>>,
     active: RefCell<Weak<KumikoExtensionTab>>,
+    next_sequence: Cell<u64>,
 }
 
 impl TabRegistry {
@@ -58,6 +59,7 @@ impl TabRegistry {
         Self {
             tabs: RefCell::new(Vec::new()),
             active: RefCell::new(Weak::default()),
+            next_sequence: Cell::new(0),
         }
     }
 
@@ -67,37 +69,57 @@ impl TabRegistry {
         tabs.iter().filter_map(Weak::load).collect()
     }
 
+    /// Live tabs in browser-model order. `order_key` is the browser shell's
+    /// ordering input (kumiko's vertical-list order); registration order is
+    /// only the deterministic fallback for components that did not supply one.
+    fn ordered_tabs(&self) -> Vec<Retained<KumikoExtensionTab>> {
+        let mut tabs = self.live_tabs();
+        tabs.sort_by(|left, right| {
+            left.ivars()
+                .order_key
+                .get()
+                .total_cmp(&right.ivars().order_key.get())
+                .then_with(|| {
+                    left.ivars()
+                        .registration_sequence
+                        .get()
+                        .cmp(&right.ivars().registration_sequence.get())
+                })
+        });
+        tabs
+    }
+
     fn active_tab(&self) -> Option<Retained<KumikoExtensionTab>> {
         self.active.borrow().load()
     }
 
-    fn activate_first_if_none(&self, tab: &Retained<KumikoExtensionTab>) -> bool {
-        if self.active.borrow().load().is_some() {
-            return false;
-        }
-        *self.active.borrow_mut() = Weak::from(tab);
-        true
-    }
-
-    fn clear_active(&self, tab: &Retained<KumikoExtensionTab>) {
-        let is_active = self
-            .active
+    fn is_active(&self, tab: &KumikoExtensionTab) -> bool {
+        self.active
             .borrow()
             .load()
-            .is_some_and(|active| std::ptr::eq(&*active, &**tab));
+            .is_some_and(|active| std::ptr::eq(&*active, tab))
+    }
+
+    /// Clears `tab` as the active adapter, returning whether it was active.
+    fn clear_active(&self, tab: &Retained<KumikoExtensionTab>) -> bool {
+        let is_active = self.is_active(tab);
         if is_active {
             *self.active.borrow_mut() = Weak::default();
         }
+        is_active
     }
 
     fn position(&self, needle: &KumikoExtensionTab) -> usize {
-        self.live_tabs()
+        self.ordered_tabs()
             .iter()
             .position(|tab| std::ptr::eq(&**tab, needle))
             .unwrap_or(usize::MAX)
     }
 
     fn register(&self, tab: &Retained<KumikoExtensionTab>) {
+        let sequence = self.next_sequence.get() + 1;
+        self.next_sequence.set(sequence);
+        tab.ivars().registration_sequence.set(sequence);
         self.tabs.borrow_mut().push(Weak::from(tab));
     }
 
@@ -131,7 +153,7 @@ define_class!(
             &self,
             _context: &AnyObject,
         ) -> Retained<NSArray<KumikoExtensionTab>> {
-            let tabs = self.ivars().registry.live_tabs();
+            let tabs = self.ivars().registry.ordered_tabs();
             NSArray::from_retained_slice(&tabs)
         }
 
@@ -173,6 +195,9 @@ pub struct KumikoExtensionTabIvars {
     window: Retained<KumikoExtensionWindow>,
     registry: Rc<TabRegistry>,
     controller: Retained<AnyObject>,
+    order_key: Cell<f64>,
+    browser_active: Cell<bool>,
+    registration_sequence: Cell<u64>,
 }
 
 define_class!(
@@ -250,12 +275,17 @@ impl KumikoExtensionTab {
         window: &Retained<KumikoExtensionWindow>,
         registry: Rc<TabRegistry>,
         controller: &Retained<AnyObject>,
+        order_key: f64,
+        browser_active: bool,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(KumikoExtensionTabIvars {
             web: Weak::new(web),
             window: window.clone(),
             registry,
             controller: controller.clone(),
+            order_key: Cell::new(order_key),
+            browser_active: Cell::new(browser_active),
+            registration_sequence: Cell::new(0),
         });
         // SAFETY: NSObject's designated initializer on a newly allocated object.
         unsafe { msg_send![super(this), init] }
@@ -654,11 +684,12 @@ unsafe fn sync_context_tab_state(
 ) {
     // SAFETY: documented per-context lifecycle methods from
     // WKWebExtensionContext.h. Window registration precedes tab registration,
-    // and activation/selection are replayed only for the active tab.
+    // and activation is replayed only for the active tab; WebKit derives
+    // selection/highlighting from that activation and the adapter state.
     unsafe {
         let _: () = msg_send![context, didOpenWindow: &**window];
         let _: () = msg_send![context, didFocusWindow: &**window];
-        let tabs = registry.live_tabs();
+        let tabs = registry.ordered_tabs();
         for tab in &tabs {
             let _: () = msg_send![context, didOpenTab: &**tab];
             let _: () = msg_send![
@@ -673,8 +704,6 @@ unsafe fn sync_context_tab_state(
                 didActivateTab: &*active,
                 previousActiveTab: std::ptr::null::<AnyObject>()
             ];
-            let selected = NSArray::from_slice(&[&*active]);
-            let _: () = msg_send![context, didSelectTabs: &*selected];
         }
     }
 }
@@ -820,7 +849,7 @@ pub(crate) fn test_fixture_configured() -> bool {
     std::env::var(TEST_FIXTURE_ENV).is_ok_and(|path| !path.trim().is_empty())
 }
 
-/// Initializes the milestone-0 fixture before the webview prewarm chain when
+/// Initializes the milestone fixture before the webview prewarm chain when
 /// the focused harness exported its path. Production extension loading is
 /// intentionally not triggered without that test-only variable.
 pub(crate) fn initialize_test_fixture_from_environment() {
@@ -874,11 +903,47 @@ pub(crate) fn configuration_matches_controller(config: &AnyObject) -> bool {
     }
 }
 
+/// Marks `tab` active because the browser shell said so. Activation is never
+/// inferred from registration order: the native component receives kumiko's
+/// selection as a prop, and this is the only path that emits activation.
+fn activate_tab(runtime: &ExtensionRuntime, tab: &Retained<KumikoExtensionTab>) {
+    let previous = runtime.registry.active_tab();
+    if previous
+        .as_ref()
+        .is_some_and(|previous| std::ptr::eq(&**previous, &**tab))
+    {
+        return;
+    }
+    *runtime.registry.active.borrow_mut() = Weak::from(tab);
+
+    // SAFETY: documented controller lifecycle method. WebKit's activation
+    // path itself reevaluates selection/highlighting from the tab adapter;
+    // with kumiko's single logical window a separate select/deselect pair
+    // would only duplicate those events.
+    unsafe {
+        if let Some(previous_tab) = previous.as_ref() {
+            let _: () = msg_send![
+                &runtime.controller,
+                didActivateTab: &**tab,
+                previousActiveTab: &**previous_tab
+            ];
+        } else {
+            let _: () = msg_send![
+                &runtime.controller,
+                didActivateTab: &**tab,
+                previousActiveTab: std::ptr::null::<AnyObject>()
+            ];
+        }
+    }
+}
+
 /// Registers a normal-browser webview as one extension tab. Incognito views
 /// intentionally never register, even in later milestone iterations.
 pub(crate) fn register_tab(
     web: &AnyObject,
     incognito: bool,
+    order_key: f64,
+    browser_active: bool,
 ) -> Option<Retained<KumikoExtensionTab>> {
     if incognito {
         return None;
@@ -893,22 +958,18 @@ pub(crate) fn register_tab(
             &runtime.window,
             runtime.registry.clone(),
             &runtime.controller,
+            order_key,
+            browser_active,
         );
         runtime.registry.register(&tab);
-        // SAFETY: documented controller lifecycle methods. The webview exists
+        // SAFETY: documented controller lifecycle method. The webview exists
         // and its configuration already carries this controller; registering
         // a nil/unassociated view would poison extension messaging state.
         unsafe {
             let _: () = msg_send![&runtime.controller, didOpenTab: &*tab];
-            if runtime.registry.activate_first_if_none(&tab) {
-                let _: () = msg_send![
-                    &runtime.controller,
-                    didActivateTab: &*tab,
-                    previousActiveTab: std::ptr::null::<AnyObject>()
-                ];
-                let selected = NSArray::from_slice(&[&*tab]);
-                let _: () = msg_send![&runtime.controller, didSelectTabs: &*selected];
-            }
+        }
+        if browser_active {
+            activate_tab(runtime, &tab);
         }
         Some(tab)
     })
@@ -939,8 +1000,12 @@ pub(crate) fn unregister_tab(tab: &Retained<KumikoExtensionTab>) {
     });
 }
 
-/// Reports deduplicated URL/title/loading transitions for a webview's tab.
-pub(crate) fn note_navigation_state(web: &AnyObject) {
+/// Applies the browser shell's active-tab signal to one registered adapter.
+/// Activation is transition-based: a false edge never clears the old tab by
+/// itself, because per-component delivery can otherwise invent a no-active-tab
+/// state in the middle of one selection change. The old activation ends when
+/// another true edge activates its replacement or when close unregisters it.
+pub(crate) fn set_tab_active(tab: &Retained<KumikoExtensionTab>, active: bool) {
     if MainThreadMarker::new().is_none() {
         return;
     }
@@ -949,6 +1014,58 @@ pub(crate) fn note_navigation_state(web: &AnyObject) {
         let Some(runtime) = borrowed.as_ref() else {
             return;
         };
+        tab.ivars().browser_active.set(active);
+        if active {
+            activate_tab(runtime, tab);
+        }
+    });
+}
+
+/// Applies the browser shell's ordering key and emits the documented move
+/// lifecycle message when it changes the live extension-visible position.
+pub(crate) fn set_tab_order(tab: &Retained<KumikoExtensionTab>, order_key: f64) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let Some(runtime) = borrowed.as_ref() else {
+            return;
+        };
+        let old_position = runtime.registry.position(tab);
+        tab.ivars().order_key.set(order_key);
+        let new_position = runtime.registry.position(tab);
+        if old_position == usize::MAX || new_position == usize::MAX || old_position == new_position
+        {
+            return;
+        }
+        // SAFETY: documented controller lifecycle method. The tab remains in
+        // the same one logical window; `old_position` is the API's expected
+        // pre-move index.
+        unsafe {
+            let _: () = msg_send![
+                &runtime.controller,
+                didMoveTab: &**tab,
+                fromIndex: old_position,
+                inWindow: &*runtime.window
+            ];
+        }
+    });
+}
+
+/// Reports deduplicated URL/title/loading transitions for a webview's tab.
+pub(crate) fn note_navigation_state(web: &AnyObject, properties: usize) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let Some(runtime) = borrowed.as_ref() else {
+            return;
+        };
+        if properties == 0 {
+            return;
+        }
         let Some(tab) = runtime.registry.live_tabs().into_iter().find(|tab| {
             tab.ivars()
                 .web
@@ -962,7 +1079,7 @@ pub(crate) fn note_navigation_state(web: &AnyObject) {
         unsafe {
             let _: () = msg_send![
                 &runtime.controller,
-                didChangeTabProperties: TAB_CHANGED_LOADING | TAB_CHANGED_TITLE | TAB_CHANGED_URL,
+                didChangeTabProperties: properties,
                 forTab: &*tab
             ];
         }
@@ -1140,6 +1257,28 @@ fn signature_report() -> Vec<String> {
     ]
 }
 
+fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
+    let active = registry.active_tab();
+    registry
+        .ordered_tabs()
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let order_key = tab.ivars().order_key.get();
+            json!({
+                "index": index,
+                "orderKey": order_key.is_finite().then_some(order_key),
+                "registrationSequence": tab.ivars().registration_sequence.get(),
+                "browserActive": tab.ivars().browser_active.get(),
+                "active": active
+                    .as_ref()
+                    .is_some_and(|active| std::ptr::eq(&**active, &**tab)),
+                "webAlive": tab.ivars().web.load().is_some(),
+            })
+        })
+        .collect()
+}
+
 fn status_json() -> String {
     let available = web_extension_available();
     EXTENSION_RUNTIME.with(|slot| {
@@ -1153,6 +1292,10 @@ fn status_json() -> String {
             .to_string();
         };
         let persistent: Bool = unsafe { msg_send![&runtime.configuration, isPersistent] };
+        let active_tab = runtime.registry.active_tab();
+        let active_tab_index = active_tab
+            .as_ref()
+            .map(|tab| runtime.registry.position(tab));
         json!({
             "available": available,
             "phase": runtime.fixture.phase,
@@ -1166,7 +1309,9 @@ fn status_json() -> String {
             "injectedContentForLoopback": runtime.fixture.injected_content,
             "contextErrors": runtime.fixture.errors,
             "tabCount": runtime.registry.live_tabs().len(),
-            "activeTabCount": usize::from(runtime.registry.active_tab().is_some()),
+            "activeTabCount": usize::from(active_tab.is_some()),
+            "activeTabIndex": active_tab_index,
+            "tabs": tab_diagnostics(&runtime.registry),
             "windowPresent": true,
             "delegateWindowAlive": runtime.delegate.ivars().window.load().is_some(),
             "tabProtocolConforms": AnyProtocol::get(c"WKWebExtensionTab")

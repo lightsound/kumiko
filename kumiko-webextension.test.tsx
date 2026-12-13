@@ -3,7 +3,7 @@ import * as KumikoNative from "kumiko-native";
 
 const Extensions = (KumikoNative as unknown as { Extensions?: { testStatus(): Promise<string> } }).Extensions;
 
-test("WKWebExtension milestone-0 adapter spike", async () => {
+test("WKWebExtension milestone-1 tab-model integration", async () => {
   if (!Extensions) {
     // The fixture module is intentionally registered only when the wrapper
     // shell script exports KUMIKO_WEBEXTENSION_TEST_FIXTURE.

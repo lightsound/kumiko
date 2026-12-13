@@ -30,6 +30,8 @@ type KumikoWebViewNativeProps = {
   incognito?: boolean;
   contentBlocking?: boolean;
   sitePermissions?: SitePermissionSnapshot;
+  browserActive?: boolean;
+  browserOrder?: number;
 };
 
 export type KumikoWebViewOpenInNewTab = {
@@ -142,6 +144,9 @@ export type KumikoWebViewRef = WebViewRef & {
   // non-secret never-save marker. Scoped resets keep tests hermetic without a
   // dangerous unscoped wipe primitive.
   vaultReset: (origin: string) => void;
+  // Tells the native browser tab model that the shell has committed to
+  // destroying this live document (close, or sleep as extension-visible close).
+  browserClose: () => void;
   // Starts a best-effort close probe: sets the tokened close guard and runs
   // the synthetic beforeunload dispatch in the client content world.
   beginCloseProbe: (token: number) => void;
@@ -201,6 +206,8 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "incognito",
       "contentBlocking",
       "sitePermissions",
+      "browserActive",
+      "browserOrder",
     ],
     events: [
       "load",
@@ -246,6 +253,11 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     incognito?: boolean;
     contentBlocking?: boolean;
     sitePermissions?: SitePermissionSnapshot;
+    // browser-shell metadata for the extension tab model: the active tab of
+    // the single logical browser window and the tab's ordering key within it.
+    // they do not affect rendering or ordinary webview behavior.
+    browserActive?: boolean;
+    browserOrder?: number;
     onNavigationStateChange?: (e: KumikoWebViewNavigation) => void;
     onError?: (e: KumikoWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
@@ -345,6 +357,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     vaultReset: (origin) => command("vaultReset", { origin }),
     beginCloseProbe: (token) => command("beginCloseProbe", { token }),
     endCloseProbe: (token) => command("endCloseProbe", { token }),
+    browserClose: () => command("browserClose"),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {
