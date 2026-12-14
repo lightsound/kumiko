@@ -15,6 +15,7 @@ import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, pan
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadSiteSettings, rememberSitePermission, rememberSiteZoom, sitePermissionSnapshot, siteSettings } from "./src/sitesettings";
 import { webRefs } from "./src/webrefs";
+import { ensureMainBrowserWindow } from "./src/windows";
 import { handleCloseProbeResult, handleQuitRequest, invalidateCloseProbe, requestWindowClose, resetCloseFlowStateForTests, setCloseFlowHooksForTests } from "./src/closeflow";
 import { updateContentBlockingRules, type UpdateOutcome } from "./src/contentblocking-update";
 import type { KumikoWebViewVaultError, KumikoWebViewVaultFillPrompt, KumikoWebViewVaultSavePrompt, KumikoWebViewVaultState } from "./src/panels/kumiko-webview";
@@ -423,6 +424,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function seedIntegrationStore() {
+  ensureMainBrowserWindow();
   tabLoadErrors.set({});
   tabs.set({
     [SOURCE_TAB_ID]: {
@@ -1932,7 +1934,7 @@ async function closeFlowIntegrationProbes() {
     let closes = 0;
     let confirms = 0;
     setCloseFlowHooksForTests({ confirm: async () => { confirms += 1; return true; } });
-    requestWindowClose(() => { closes += 1; });
+    requestWindowClose("main", () => { closes += 1; });
     await until(() => closes === 1, "unprotected window close final action", 4000);
     assert(confirms === 0, `unprotected window close still confirmed ${confirms}x`);
     note("closeflow unprotected window close resolved without confirmation");
@@ -1942,7 +1944,7 @@ async function closeFlowIntegrationProbes() {
     closes = 0;
     let confirmCounts: number[] = [];
     setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return true; } });
-    requestWindowClose(() => { closes += 1; });
+    requestWindowClose("main", () => { closes += 1; });
     await until(() => closes === 1, "protected window close final action after Leave", 4000);
     assert(confirmCounts.length === 1 && confirmCounts[0] === 1, `window close confirmations ${JSON.stringify(confirmCounts)}`);
     note("closeflow protected window close confirmed once and closed after Leave");
@@ -1952,22 +1954,28 @@ async function closeFlowIntegrationProbes() {
     closes = 0;
     confirmCounts = [];
     setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return false; } });
-    requestWindowClose(() => { closes += 1; });
+    requestWindowClose("main", () => { closes += 1; });
     await until(() => confirmCounts.length === 1, "window close confirmation shown", 4000);
     await sleep(400);
     assert(closes === 0, "window close final action fired despite Stay");
     const alive = await evaluate<string>("typeof window.addEventListener");
     assert(alive === "function", "document did not survive Stay");
-    // repeated mass-close requests coalesce while a decision is pending
+    // repeated same-window close requests coalesce while a decision is
+    // pending; a quit requested during that close is deferred until the
+    // window operation settles, because quitting is broader than closing one
+    // window and must not silently disappear.
     confirmCounts = [];
     let altCloses = 0;
+    let deferredQuits = 0;
     setCloseFlowHooksForTests({ confirm: async () => true });
-    requestWindowClose(() => { closes += 1; });
-    requestWindowClose(() => { altCloses += 1; });
-    handleQuitRequest(() => { altCloses += 1; }, () => {});
+    requestWindowClose("main", () => { closes += 1; });
+    requestWindowClose("main", () => { altCloses += 1; });
+    handleQuitRequest(() => { deferredQuits += 1; }, () => { altCloses += 1; });
     await until(() => closes === 1, "coalesced window close final action", 4000);
-    assert(altCloses === 0, `coalesced requests ran extra final actions ${altCloses}`);
-    note("closeflow Stay survived; repeated window/quit requests coalesced");
+    assert(altCloses === 0, `coalesced same-window close ran extra final actions ${altCloses}`);
+    await until(() => deferredQuits === 1, "deferred quit final action", 4000);
+    assert(altCloses === 0, `deferred quit ran cancellation or an extra close ${altCloses}`);
+    note("closeflow Stay survived; same-window closes coalesced and quit deferred");
 
     // navigation invalidation: a navigation landing mid-probe fails the close
     // open rather than asking about a document already leaving. the handler
@@ -1977,7 +1985,7 @@ async function closeFlowIntegrationProbes() {
     closes = 0;
     confirmCounts = [];
     setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return false; } });
-    requestWindowClose(() => { closes += 1; });
+    requestWindowClose("main", () => { closes += 1; });
     await sleep(150); // mid-probe: the busy handler still owns the evaluation
     invalidateCloseProbe(SOURCE_TAB_ID, "navigation");
     await until(() => closes === 1, "invalidated window close final action", 4000);

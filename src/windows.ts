@@ -1,10 +1,13 @@
 import { signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
-import { Window } from "nsh/desktop";
+import { Window, type WindowRef } from "nsh/desktop";
 import {
   activeSpaceId, arrangementsBySpaceFromSpaces, focusedGroupId, forgetTabMru, isIncognitoTab, layout, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
+  type TabEntity, type TabLoadError,
 } from "./state";
 import { walkNodes } from "./tree";
+import { clearTabMedia } from "./media";
+import { signalBrowserClose, webRefs } from "./webrefs";
 
 export { tabOwners } from "./state";
 
@@ -12,6 +15,7 @@ export type WindowId = string;
 
 export interface BrowserWindowModel {
   id: WindowId;
+  ref: WindowRef | null;
   layout: Signal<DockAreaLayout | null>;
   activeSpaceId: Signal<string>;
   arrangementsBySpace: Signal<Record<string, string[][]>>;
@@ -25,7 +29,7 @@ export interface BrowserWindowModel {
   closing?: boolean;
 }
 
-export type BrowserWindowModelSignals = Partial<Omit<BrowserWindowModel, "id" | "closing">>;
+export type BrowserWindowModelSignals = Partial<Omit<BrowserWindowModel, "id" | "ref" | "closing">>;
 
 function modelSignal<T>(existing: Signal<T> | undefined, initial: T): Signal<T> {
   return existing ?? signal(initial);
@@ -34,6 +38,7 @@ function modelSignal<T>(existing: Signal<T> | undefined, initial: T): Signal<T> 
 export function createBrowserWindowModel(id: WindowId, signals: BrowserWindowModelSignals = {}): BrowserWindowModel {
   return {
     id,
+    ref: null,
     layout: modelSignal(signals.layout, null),
     activeSpaceId: modelSignal(signals.activeSpaceId, ""),
     arrangementsBySpace: modelSignal(signals.arrangementsBySpace, {}),
@@ -50,6 +55,17 @@ export function createBrowserWindowModel(id: WindowId, signals: BrowserWindowMod
 export const windowModels = signal<Record<WindowId, BrowserWindowModel>>({});
 export const windowOrder = signal<WindowId[]>([]);
 export const lastFocusedBrowserWindowId = signal<WindowId>("main");
+const incognitoWindowResidence = new Map<string, WindowId>();
+
+export function forgetIncognitoWindowResidence(tabId: string) {
+  incognitoWindowResidence.delete(tabId);
+}
+
+let mainBrowserWindowSuppressedState = false;
+
+export function mainBrowserWindowSuppressed(): boolean {
+  return mainBrowserWindowSuppressedState;
+}
 
 export function registerBrowserWindow(model: BrowserWindowModel): BrowserWindowModel {
   const existing = windowModels()[model.id];
@@ -59,7 +75,27 @@ export function registerBrowserWindow(model: BrowserWindowModel): BrowserWindowM
   }
   windowModels.set({ ...windowModels(), [model.id]: model });
   if (!windowOrder().includes(model.id)) windowOrder.set([...windowOrder(), model.id]);
+  if (model.id === "main") mainBrowserWindowSuppressedState = false;
   return model;
+}
+
+export function unregisterBrowserWindow(windowId: WindowId): BrowserWindowModel | null {
+  const existing = windowModels()[windowId];
+  if (!existing) return null;
+  if (windowId === "main") mainBrowserWindowSuppressedState = true;
+  const nextModels = { ...windowModels() };
+  delete nextModels[windowId];
+  windowModels.set(nextModels);
+  windowOrder.set(windowOrder().filter((id) => id !== windowId));
+  if (lastFocusedBrowserWindowId() === windowId) {
+    lastFocusedBrowserWindowId.set(windowOrder()[windowOrder().length - 1] ?? "main");
+  }
+  return existing;
+}
+
+export function setBrowserWindowRef(windowId: WindowId, ref: WindowRef | null) {
+  const model = windowModels()[windowId];
+  if (model) model.ref = ref;
 }
 
 function legacyArrangementsBySpace(): Record<string, string[][]> {
@@ -82,11 +118,17 @@ export function noteBrowserWindowFocused(windowId: WindowId) {
   if (windowModels()[windowId]) lastFocusedBrowserWindowId.set(windowId);
 }
 
+export function suppressImplicitMainBrowserWindow() {
+  mainBrowserWindowSuppressedState = true;
+}
+
 export function resetWindowRegistryForTests() {
   windowModels.set({});
   windowOrder.set([]);
   tabOwners.set({});
   lastFocusedBrowserWindowId.set("main");
+  mainBrowserWindowSuppressedState = false;
+  incognitoWindowResidence.clear();
 }
 
 function eachLayoutNode(current: DockAreaLayout | null, fn: (node: any) => void) {
@@ -382,14 +424,17 @@ export function isTabOwnedElsewhere(tabId: string, windowId: WindowId): boolean 
 }
 
 export function claimTabInWindow(tabId: string, windowId: WindowId): boolean {
-  if (!tabs()[tabId] || !windowModels()[windowId] || isTabOwnedElsewhere(tabId, windowId)) return false;
+  const entity = tabs()[tabId];
+  if (!entity || !windowModels()[windowId] || isTabOwnedElsewhere(tabId, windowId)) return false;
   if (ownerOfTab(tabId) !== windowId) tabOwners.set({ ...tabOwners(), [tabId]: windowId });
+  if (isIncognitoTab(entity)) incognitoWindowResidence.set(tabId, windowId);
   return true;
 }
 
 export function releaseTabOwnership(tabId: string, expectedWindowId?: WindowId): boolean {
   const owner = ownerOfTab(tabId);
   if (!owner || (expectedWindowId != null && owner !== expectedWindowId)) return false;
+  if (isIncognitoTab(tabs()[tabId])) incognitoWindowResidence.set(tabId, owner);
   const next = { ...tabOwners() };
   delete next[tabId];
   tabOwners.set(next);
@@ -401,30 +446,63 @@ export interface ReleasedWindowTabs {
   destroyed: string[];
 }
 
+type WindowReleaseState = {
+  owners: Record<string, WindowId>;
+  entities: Record<string, TabEntity>;
+  errors: Record<string, TabLoadError>;
+};
+
+function teardownWindowCloseTab(tabId: string, state: WindowReleaseState) {
+  delete state.owners[tabId];
+  signalBrowserClose(tabId);
+  webRefs.delete(tabId);
+  clearTabMedia(tabId);
+}
+
+function destroyWindowCloseIncognito(tabId: string, state: WindowReleaseState, destroyed: string[]) {
+  teardownWindowCloseTab(tabId, state);
+  delete state.entities[tabId];
+  delete state.errors[tabId];
+  forgetTabMru(tabId);
+  incognitoWindowResidence.delete(tabId);
+  destroyed.push(tabId);
+}
+
+function releaseOwnedWindowTabs(windowId: WindowId, state: WindowReleaseState, released: string[], destroyed: string[]) {
+  for (const [tabId, owner] of Object.entries(tabOwners())) {
+    if (owner !== windowId) continue;
+    const entity = state.entities[tabId];
+    if (entity && isIncognitoTab(entity)) {
+      destroyWindowCloseIncognito(tabId, state, destroyed);
+      continue;
+    }
+    teardownWindowCloseTab(tabId, state);
+    if (entity) released.push(tabId);
+  }
+}
+
+function destroyResidentIncognitoTabs(windowId: WindowId, state: WindowReleaseState, destroyed: string[]) {
+  for (const [tabId, entity] of Object.entries(tabs())) {
+    if (!isIncognitoTab(entity) || incognitoWindowResidence.get(tabId) !== windowId) continue;
+    if (!state.entities[tabId]) continue;
+    destroyWindowCloseIncognito(tabId, state, destroyed);
+  }
+}
+
 export function releaseTabsOfWindow(windowId: WindowId): ReleasedWindowTabs {
   const released: string[] = [];
   const destroyed: string[] = [];
-  const nextOwners = { ...tabOwners() };
-  const nextTabs = { ...tabs() };
-  const nextErrors = { ...tabLoadErrors() };
-  for (const [tabId, owner] of Object.entries(tabOwners())) {
-    if (owner !== windowId) continue;
-    delete nextOwners[tabId];
-    const entity = nextTabs[tabId];
-    if (!entity) continue;
-    if (!isIncognitoTab(entity)) {
-      released.push(tabId);
-      continue;
-    }
-    delete nextTabs[tabId];
-    delete nextErrors[tabId];
-    forgetTabMru(tabId);
-    destroyed.push(tabId);
-  }
-  tabOwners.set(nextOwners);
+  const state: WindowReleaseState = {
+    owners: { ...tabOwners() },
+    entities: { ...tabs() },
+    errors: { ...tabLoadErrors() },
+  };
+  releaseOwnedWindowTabs(windowId, state, released, destroyed);
+  destroyResidentIncognitoTabs(windowId, state, destroyed);
+  tabOwners.set(state.owners);
   if (destroyed.length) {
-    tabs.set(nextTabs);
-    tabLoadErrors.set(nextErrors);
+    tabs.set(state.entities);
+    tabLoadErrors.set(state.errors);
   }
   return { released, destroyed };
 }

@@ -2,6 +2,7 @@ import { test, expect } from "nsh/test";
 import {
   activeSpaceId, closedStack, focusedGroupId, layout, tabLoadErrors, tabMru, tabs, type TabEntity,
 } from "./src/state";
+import { webRefs } from "./src/webrefs";
 import {
   allLiveBrowserPanelKeys, browserPanelKeysInLayout, browserPanelPlacements, claimTabInWindow,
   createBrowserWindowModel, duplicateBrowserPanels, ensureMainBrowserWindow, focusOwningWindow,
@@ -30,6 +31,7 @@ function reset() {
   focusedGroupId.set(null);
   closedStack.set([]);
   tabMru.set([]);
+  webRefs.clear();
   resetWindowRegistryForTests();
 }
 
@@ -93,10 +95,18 @@ test("releaseTabsOfWindow releases non-private ownership without deleting entiti
   registerBrowserWindow(createBrowserWindowModel("main"));
   registerBrowserWindow(createBrowserWindowModel("win2"));
   tabOwners.set({ n1: "main", n2: "main", elsewhere: "win2" });
+  const closeCalls: string[] = [];
+  for (const id of ["n1", "n2", "elsewhere"]) {
+    webRefs.set(id, { browserClose: () => closeCalls.push(id) } as any);
+  }
 
   const result = releaseTabsOfWindow("main");
 
   expect(result).toEqual({ released: ["n1", "n2"], destroyed: [] });
+  expect(closeCalls).toEqual(["n1", "n2"]);
+  expect(webRefs.has("n1")).toBe(false);
+  expect(webRefs.has("n2")).toBe(false);
+  expect(webRefs.has("elsewhere")).toBe(true);
   expect(tabOwners()).toEqual({ elsewhere: "win2" });
   expect(Object.keys(tabs()).sort()).toEqual(["elsewhere", "n1", "n2"]);
 });
@@ -118,6 +128,40 @@ test("releaseTabsOfWindow destroys private tabs without closed-stack entries", (
   expect(tabMru()).toEqual(["n1"]);
   expect(closedStack()).toEqual([]);
   expect(tabOwners()).toEqual({});
+});
+
+test("releaseTabsOfWindow destroys sleeping private tabs resident in that window", () => {
+  reset();
+  tabs.set({
+    p1: ent("p1", { incognito: true, sleeping: true }),
+    p2: ent("p2", { incognito: true, sleeping: true }),
+  });
+  tabOwners.set({ p1: "main", p2: "win2" });
+  expect(releaseTabOwnership("p1", "main")).toBe(true);
+  expect(releaseTabOwnership("p2", "win2")).toBe(true);
+
+  const result = releaseTabsOfWindow("main");
+
+  expect(result.destroyed).toEqual(["p1"]);
+  expect(tabs().p1).toBeUndefined();
+  expect(tabs().p2).toBeDefined();
+  expect(tabOwners()).toEqual({});
+});
+
+test("a sleeping private tab claimed by another window changes residence", () => {
+  reset();
+  registerBrowserWindow(createBrowserWindowModel("main"));
+  registerBrowserWindow(createBrowserWindowModel("win2"));
+  tabs.set({ p1: ent("p1", { incognito: true, sleeping: true }) });
+  tabOwners.set({ p1: "main" });
+  expect(releaseTabOwnership("p1", "main")).toBe(true);
+  expect(claimTabInWindow("p1", "win2")).toBe(true);
+  expect(releaseTabOwnership("p1", "win2")).toBe(true);
+
+  expect(releaseTabsOfWindow("main").destroyed).toEqual([]);
+  expect(tabs().p1).toBeDefined();
+  expect(releaseTabsOfWindow("win2").destroyed).toEqual(["p1"]);
+  expect(tabs().p1).toBeUndefined();
 });
 
 test("duplicate browser panels normalize deterministically to the first window", () => {

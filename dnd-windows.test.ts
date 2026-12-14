@@ -4,7 +4,7 @@ import {
   activeSpaceId, focusedGroupId, layout, spaces, tabs, type TabEntity,
 } from "./src/state";
 import {
-  dragRegistryForWindow, hitTestSpaceReorder, hitTestTabDrag, measureSpaceDragGeometry, measureTabDragGeometry,
+  cleanupWindowDragState, dragRegistryForWindow, hitTestSpaceReorder, hitTestTabDrag, measureSpaceDragGeometry, measureTabDragGeometry,
   previewOrder, spaceDrag, tabDrag, tabDragForWindow, windowDragRegistries,
 } from "./src/dnd";
 import {
@@ -171,4 +171,22 @@ test("drag state and reorder previews are filtered to their owning window", () =
   expect(tabDragForWindow("win2")?.tabId).toBe("a");
   expect(previewOrder(rows, "normal", "main")).toBe(rows);
   expect(previewOrder(rows, "normal", "win2").map((row) => row.id)).toEqual(["b", "a"]);
+});
+
+test("closing a window removes only that window's drag registry and active drag", () => {
+  twoWindowFixture();
+  tabDrag.set({
+    windowId: "win2",
+    tabId: "a",
+    title: "a",
+    target: null,
+    reorder: null,
+    selectedTabIds: new Set(),
+  });
+
+  cleanupWindowDragState("win2");
+
+  expect(windowDragRegistries.has("win2")).toBe(false);
+  expect(windowDragRegistries.has("main")).toBe(true);
+  expect(tabDrag()).toBe(null);
 });

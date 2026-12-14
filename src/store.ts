@@ -8,8 +8,8 @@ import {
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
 import {
-  browserPanelKeysInLayout, claimTabInWindow, ensureMainBrowserWindow, focusOwningWindow, isTabOwnedElsewhere,
-  lastFocusedBrowserWindowId, orderedWindowModels, ownerOfTab, releaseTabOwnership, sanitizeLayoutForWindow, windowModels, windowOfTabOrNull, windowOrder,
+  browserPanelKeysInLayout, claimTabInWindow, ensureMainBrowserWindow, focusOwningWindow, forgetIncognitoWindowResidence, isTabOwnedElsewhere,
+  lastFocusedBrowserWindowId, mainBrowserWindowSuppressed, orderedWindowModels, ownerOfTab, releaseTabOwnership, sanitizeLayoutForWindow, windowModels, windowOfTabOrNull, windowOrder,
   type BrowserWindowModel, type WindowId,
 } from "./windows";
 import { scheduleSave, bootstrap } from "./persist";
@@ -21,7 +21,7 @@ import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searcheng
 import { contentBlockingEnabled } from "./contentblocking";
 import { canonicalSiteKey, siteZoomAtBirth, siteZoomForUrl, rememberSiteZoom } from "./sitesettings";
 import { nextPageZoom, pageZoomOf, type PageZoomCommand } from "./zoom";
-import { webRefs } from "./webrefs";
+import { signalBrowserClose, webRefs } from "./webrefs";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -143,12 +143,12 @@ export function updateTab(id: string, patch: Partial<Omit<TabEntity, "id" | "inc
 function operationWindow(windowId: WindowId): BrowserWindowModel | null {
   const existing = windowModels()[windowId];
   if (existing) return existing;
-  return windowId === "main" ? ensureMainBrowserWindow() : null;
+  return windowId === "main" && !mainBrowserWindowSuppressed() ? ensureMainBrowserWindow() : null;
 }
 
 function operationWindows(): BrowserWindowModel[] {
   const models = orderedWindowModels();
-  if (models.length) return models;
+  if (models.length || mainBrowserWindowSuppressed()) return models;
   return [ensureMainBrowserWindow()];
 }
 
@@ -252,7 +252,7 @@ export function targetGroupId(windowId: WindowId): number | null {
 // active browser tab id of the focused viewport group, shared by keyboard
 // commands and command-palette actions
 export function focusedActiveTabId(windowId: WindowId): string | null {
-  const win = operationWindow(windowId);
+  const win = windowModels()[windowId] ?? null;
   const l = win?.layout();
   if (!win || !l) return null;
   const groups = allGroupsInCenter(l);
@@ -373,18 +373,6 @@ function rememberClosedTab(t: TabEntity) {
   closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
 }
 
-// synchronous commit signal for the extension-facing tab model. reactive
-// unmount is too late: JS/native ownership can keep the removed component
-// alive, while deleting its row also prevents a final prop update from landing.
-function signalBrowserClose(id: string) {
-  try {
-    webRefs.get(id)?.browserClose();
-  } catch {
-    // a dead or already-unmounted webview cannot carry the signal; native Drop
-    // remains the backstop and close bookkeeping must never throw because of it
-  }
-}
-
 // entity teardown once a closing normal tab's panel is already out of the
 // layout: closeTab removes the panel itself, the dock UI's remove path has
 // DockArea do it — both end here so the closed stack and the runtime
@@ -400,6 +388,7 @@ export function finalizeClosedTab(id: string) {
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
+  forgetIncognitoWindowResidence(id);
   rememberClosedTab(t);
   scheduleSave();
 }
@@ -1096,6 +1085,7 @@ export function convertToFavorite(id: string) {
     const m = { ...tabs() };
     delete m[id];
     tabs.set(m);
+    forgetIncognitoWindowResidence(id);
   } else {
     updateTab(id, { kind: "favorite", sleeping: true } as any);
   }
@@ -1126,6 +1116,7 @@ export function removeFavorite(id: string) {
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
+  forgetIncognitoWindowResidence(id);
   scheduleSave();
 }
 

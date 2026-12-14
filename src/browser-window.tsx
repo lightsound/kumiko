@@ -37,7 +37,7 @@ function focusAddressBar(tabId: string) {
   try { r?.focus?.(); } catch {}
 }
 
-function defaultLayout(firstPanelKey: string | null): DockAreaLayout {
+export function defaultBrowserWindowLayout(firstPanelKey: string | null): DockAreaLayout {
   const group = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
   return {
     center: { type: "split", id: newNodeId(), axis: "horizontal", children: [group], sizes: [null] },
@@ -69,12 +69,12 @@ function ensureDefaultBrowserWindowLayout(win: BrowserWindowModel): boolean {
   const hasNormal = Object.values(tabs()).some((t) => t.kind !== "favorite");
   if (!hasNormal) {
     const id = createTab("", { activate: false }, win.id);
-    const firstLayout = defaultLayout(panelKey(id));
+    const firstLayout = defaultBrowserWindowLayout(panelKey(id));
     claimTabInWindow(id, win.id);
     win.layout.set(firstLayout);
     updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
   } else {
-    win.layout.set(defaultLayout(null));
+    win.layout.set(defaultBrowserWindowLayout(null));
   }
   return true;
 }
@@ -276,7 +276,7 @@ export function BrowserWindow(props: { windowId: WindowId }) {
   });
 
   effect(() => {
-    if (!booted()) return;
+    if (!booted() || ctx.model.closing || windowModels()[ctx.id] !== ctx.model) return;
     ensureDefaultBrowserWindowLayout(ctx.model);
     scheduleSave();
   });

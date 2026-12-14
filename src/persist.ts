@@ -8,7 +8,11 @@ import {
   newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners, arrangementsBySpaceFromSpaces,
 } from "./state";
 import { walkNodes } from "./tree";
-import { browserPanelKeysInLayout, ensureMainBrowserWindow, normalizeOwnershipState, orderedWindowModels } from "./windows";
+import {
+  browserPanelKeysInLayout, createBrowserWindowModel, ensureMainBrowserWindow, normalizeOwnershipState,
+  orderedWindowModels, registerBrowserWindow, suppressImplicitMainBrowserWindow, unregisterBrowserWindow, windowModels,
+  windowOrder,
+} from "./windows";
 import { loadHistory } from "./history";
 import { loadDownloadRecords } from "./downloads";
 import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
@@ -172,8 +176,7 @@ export function sessionSnapshot(
 }
 
 function currentSessionSnapshot(): PersistedV5 {
-  const models = orderedWindowModels();
-  const windows = (models.length ? models : [ensureMainBrowserWindow()]).map((model) => ({
+  const windows = orderedWindowModels().map((model) => ({
     id: model.id,
     activeSpaceId: model.activeSpaceId(),
     layout: model.layout(),
@@ -190,12 +193,27 @@ function currentSessionSnapshot(): PersistedV5 {
 }
 
 let saveTimer: any = null;
+
+function writeSessionSave() {
+  Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
+  Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
+}
+
+export function saveNow() {
+  if (!booted()) return;
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  writeSessionSave();
+}
+
 export function scheduleSave() {
   if (!booted()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
-    Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
+    saveTimer = null;
+    writeSessionSave();
   }, 400);
 }
 
@@ -455,8 +473,13 @@ function runtimeSpacesOf(persistedSpaces: PersistedSpace[], window: PersistedWin
   }));
 }
 
-function restoreWindowOf(state: PersistedV5): PersistedWindow {
-  return state.windows.find((window) => window.id === "main") ?? state.windows[0];
+function primaryRestoredWindowOf(state: PersistedV5): PersistedWindow {
+  return state.windows.find((window) => window.id === "main") ?? state.windows[0] ?? {
+    id: "main",
+    activeSpaceId: state.spaces[0].id,
+    layout: null,
+    arrangementsBySpace: {},
+  };
 }
 
 function normalizeRestoredTabOrders(loaded: Record<string, TabEntity>) {
@@ -468,18 +491,42 @@ function normalizeRestoredTabOrders(loaded: Record<string, TabEntity>) {
   for (const t of entries) t.order = i++;
 }
 
-function restoreRuntimeSession(clean: PersistedV5) {
-  const restoreWindow = restoreWindowOf(clean);
+function registerRestoredBrowserWindow(window: PersistedWindow) {
+  if (window.layout) ensureNodeIds(window.layout);
+  const model = createBrowserWindowModel(window.id);
+  model.activeSpaceId.set(window.activeSpaceId);
+  model.layout.set(window.layout ?? null);
+  model.arrangementsBySpace.set(window.arrangementsBySpace);
+  registerBrowserWindow(model);
+}
+
+function restoreMainWindowState(restoredMain: PersistedWindow | null) {
+  if (!restoredMain) {
+    layout.set(null);
+    if (windowModels().main) unregisterBrowserWindow("main");
+    suppressImplicitMainBrowserWindow();
+    return;
+  }
+  if (restoredMain.layout) ensureNodeIds(restoredMain.layout);
+  layout.set(restoredMain.layout ?? null);
+  ensureMainBrowserWindow().arrangementsBySpace.set(restoredMain.arrangementsBySpace);
+}
+
+function restoreRuntimeSession(clean: PersistedV5): PersistedWindow[] {
+  const primaryWindow = primaryRestoredWindowOf(clean);
   const loaded = clean.tabs;
   normalizeRestoredTabOrders(loaded);
   tabs.set(loaded);
   seedOrderSeq();
-  spaces.set(runtimeSpacesOf(clean.spaces, restoreWindow));
-  activeSpaceId.set(restoreWindow.activeSpaceId || clean.spaces[0].id);
-  if (restoreWindow.layout) ensureNodeIds(restoreWindow.layout);
-  layout.set(restoreWindow.layout ?? null);
+  spaces.set(runtimeSpacesOf(clean.spaces, primaryWindow));
+  activeSpaceId.set(primaryWindow.activeSpaceId || clean.spaces[0].id);
+  restoreMainWindowState(clean.windows.find((window) => window.id === "main") ?? null);
   tabOwners.set(clean.tabOwners);
-  ensureMainBrowserWindow().arrangementsBySpace.set(restoreWindow.arrangementsBySpace);
+  for (const window of clean.windows) {
+    if (window.id !== "main") registerRestoredBrowserWindow(window);
+  }
+  windowOrder.set(clean.windows.map((window) => window.id));
+  return clean.windows;
 }
 
 export async function bootstrap() {
@@ -495,8 +542,9 @@ export async function bootstrap() {
   // update persisted. Awaiting it before `booted` keeps the first webview's
   // protection deterministic because no tab component exists yet.
   await activateCachedContentBlockingRules();
+  let restoredWindows: PersistedWindow[];
   if (saved && saved.state.spaces.length) {
-    restoreRuntimeSession(saved.state);
+    restoredWindows = restoreRuntimeSession(saved.state);
     if (saved.migrated) Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
   } else {
     const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
@@ -506,9 +554,11 @@ export async function bootstrap() {
     layout.set(null); // App builds the default layout
     tabOwners.set({});
     ensureMainBrowserWindow().arrangementsBySpace.set({});
+    restoredWindows = [{ id: "main", activeSpaceId: sp.id, layout: null, arrangementsBySpace: {} }];
   }
   booted.set(true);
   console.log("bootstrap: booted");
+  return restoredWindows;
 }
 
 function seedFavorites(spaceId: string) {

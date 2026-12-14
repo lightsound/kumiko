@@ -239,7 +239,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       ref={registerRef(dragRegistryForWindow(win.id).rowRefs, props.tabId)}
     >
       <RowIcon tab={tt} />
-      <View class="flex-1" onPress={(e) => pressRowTitle(win, props.tabId, e)}>
+      <View class="flex-1" testID={`win:${win.id}:tab-row:${props.tabId}`} onPress={(e) => pressRowTitle(win, props.tabId, e)}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
           {incognitoPrefix(tt)}
           {tt.sleeping ? "💤 " : ""}

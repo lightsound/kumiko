@@ -11,8 +11,9 @@
 // untrusted, pages can evade or abuse it, and final teardown still does not
 // deliver a real unload pipeline. see AGENTS.md for the exact non-claims.
 import { AlertDialog } from "nsh/base";
-import { tabs, closeTab } from "./store";
+import { tabs, closeTab, tabIdOf } from "./store";
 import { webRefs } from "./webrefs";
+import { browserPanelKeysInLayout, tabOwners, windowModels, type WindowId } from "./windows";
 import type { KumikoWebViewRef } from "./panels/kumiko-webview";
 
 export type CloseSource =
@@ -46,8 +47,10 @@ type Batch = {
   kind: BatchKind;
   probing: Set<string>;
   protectedIds: Set<string>;
+  deferredIds: Set<string>;
   confirmShown: boolean;
   settled: boolean;
+  windowId?: WindowId;
   // mass-close final actions; absent for independent tab batches
   leave?: () => void;
   stay?: () => void;
@@ -57,9 +60,12 @@ const pending = new Map<string, PendingEntry>();
 const batches = new Map<number, Batch>();
 let nextToken = 1;
 let nextBatchId = 1;
-// one mass close (window close or quit) at a time: both destroy every live
-// document, so a second request coalesces into the operation already asking.
-let massCloseActive = false;
+// independent window closes may probe in parallel; the same window coalesces
+// while its own request is unresolved. quit remains exclusive because it must
+// account for every awake document in one global operation.
+const activeWindowCloses = new Set<WindowId>();
+let quitCloseActive = false;
+let deferredQuitRequest: { quit: () => void; cancel: () => void } | null = null;
 
 // test seam, mirroring webnav's deps injection: production uses the real
 // AlertDialog and the standard timeout; tests inject both.
@@ -79,7 +85,9 @@ export function resetCloseFlowStateForTests() {
   }
   pending.clear();
   batches.clear();
-  massCloseActive = false;
+  activeWindowCloses.clear();
+  quitCloseActive = false;
+  deferredQuitRequest = null;
   hooks = {};
 }
 
@@ -139,9 +147,11 @@ function finishBatch(batch: Batch, approved: boolean) {
   if (batch.settled) return;
   batch.settled = true;
   batches.delete(batch.id);
-  if (batch.kind !== "tabs") massCloseActive = false;
+  if (batch.kind === "window" && batch.windowId) activeWindowCloses.delete(batch.windowId);
+  if (batch.kind === "quit") quitCloseActive = false;
   if (approved) batch.leave?.();
   else batch.stay?.();
+  startDeferredQuitIfReady();
 }
 
 async function confirmSafely(confirm: (count: number) => Promise<boolean>, count: number): Promise<boolean> {
@@ -167,13 +177,26 @@ async function confirmBatch(batch: Batch) {
 }
 
 function checkBatchDone(batch: Batch) {
-  if (batch.settled || batch.confirmShown || batch.probing.size > 0) return;
+  if (batch.settled || batch.confirmShown || batch.probing.size > 0 || batch.deferredIds.size > 0) return;
   if (batch.protectedIds.size === 0) {
     finishBatch(batch, true);
     return;
   }
   batch.confirmShown = true;
   void confirmBatch(batch);
+}
+
+function resolveDeferredCloseTarget(tabId: string) {
+  for (const batch of [...batches.values()]) {
+    if (!batch.deferredIds.delete(tabId) || batch.settled) continue;
+    const entity = tabs()[tabId];
+    const ref = webRefs.get(tabId) ?? null;
+    if (entity && !entity.sleeping && ref) {
+      if (pending.has(tabId)) batch.deferredIds.add(tabId);
+      else startProbe(tabId, ref, batch);
+    }
+    checkBatchDone(batch);
+  }
 }
 
 // fail toward close: the probe proved nothing protective, or the document is
@@ -183,6 +206,7 @@ function settleUnprotected(entry: PendingEntry) {
   endGuardOnce(entry);
   const batch = removeEntry(entry);
   if (batch?.kind === "tabs") commitClose(entry.tabId);
+  resolveDeferredCloseTarget(entry.tabId);
   if (batch) checkBatchDone(batch);
 }
 
@@ -191,6 +215,7 @@ function settleUnprotected(entry: PendingEntry) {
 function abandonEntry(entry: PendingEntry) {
   endGuardOnce(entry);
   removeEntry(entry);
+  resolveDeferredCloseTarget(entry.tabId);
 }
 
 function settleProtected(entry: PendingEntry) {
@@ -231,14 +256,16 @@ function startProbe(tabId: string, ref: KumikoWebViewRef, batch: Batch) {
   }
 }
 
-function newBatch(kind: BatchKind, leave?: () => void, stay?: () => void): Batch {
+function newBatch(kind: BatchKind, leave?: () => void, stay?: () => void, windowId?: WindowId): Batch {
   const batch: Batch = {
     id: nextBatchId++,
     kind,
     probing: new Set(),
     protectedIds: new Set(),
+    deferredIds: new Set(),
     confirmShown: false,
     settled: false,
+    windowId,
     leave,
     stay,
   };
@@ -250,7 +277,12 @@ function newBatch(kind: BatchKind, leave?: () => void, stay?: () => void): Batch
 // tab batches. returns the batch so callers can finish empty batches.
 function probeTargets(ids: string[], batch: Batch): Batch {
   for (const tabId of ids) {
-    if (pending.has(tabId)) continue; // repeated close coalesces into the live probe
+    if (pending.has(tabId)) {
+      // repeated closes wait for the live probe; a mass close then measures
+      // any survivor for its own broader teardown decision
+      if (batch.kind !== "tabs") batch.deferredIds.add(tabId);
+      continue;
+    }
     const ref = webRefs.get(tabId) ?? null;
     if (!ref) {
       if (batch.kind === "tabs") commitClose(tabId);
@@ -290,37 +322,67 @@ export function closeOthers(keepIds: Set<string>, source: CloseSource, spaceId: 
   if (ids.length) requestCloseTabs(ids, source);
 }
 
-// every awake live document of any tab kind: window and quit teardown kill
-// pinned and favorite webviews exactly like normal ones
-function massCloseTargets(): string[] {
+function windowCloseTargetIds(windowId: WindowId): Set<string> {
+  const ids = new Set<string>();
+  for (const [tabId, owner] of Object.entries(tabOwners())) {
+    if (owner === windowId) ids.add(tabId);
+  }
+  const win = windowModels()[windowId];
+  for (const key of browserPanelKeysInLayout(win?.layout() ?? null)) {
+    const tabId = tabIdOf(key);
+    if (tabId) ids.add(tabId);
+  }
+  return ids;
+}
+
+// every awake live document in scope, of any tab kind: window and quit
+// teardown kill pinned and favorite webviews exactly like normal ones
+function massCloseTargets(windowId?: WindowId): string[] {
+  const scoped = windowId ? windowCloseTargetIds(windowId) : null;
   return Object.values(tabs())
-    .filter((t) => !t.sleeping && webRefs.has(t.id))
+    .filter((t) => (!scoped || scoped.has(t.id)) && !t.sleeping && webRefs.has(t.id))
     .map((t) => t.id);
 }
 
-function requestMassClose(kind: BatchKind, leave: () => void, stay?: () => void) {
-  if (massCloseActive) return; // repeated window-close/quit requests coalesce
-  massCloseActive = true;
-  const ids = massCloseTargets();
+function startDeferredQuitIfReady() {
+  if (!deferredQuitRequest || quitCloseActive || activeWindowCloses.size) return;
+  const request = deferredQuitRequest;
+  deferredQuitRequest = null;
+  requestMassClose("quit", request.quit, request.cancel);
+}
+
+function requestMassClose(kind: BatchKind, leave: () => void, stay?: () => void, windowId?: WindowId) {
+  if (quitCloseActive) return;
+  if (kind === "quit" && activeWindowCloses.size) return;
+  if (kind === "window" && windowId && activeWindowCloses.has(windowId)) return;
+  if (kind === "quit") quitCloseActive = true;
+  if (kind === "window" && windowId) activeWindowCloses.add(windowId);
+  const ids = massCloseTargets(windowId);
   if (ids.length === 0) {
-    massCloseActive = false;
+    if (kind === "quit") quitCloseActive = false;
+    if (kind === "window" && windowId) activeWindowCloses.delete(windowId);
     leave();
     return;
   }
-  probeTargets(ids, newBatch(kind, leave, stay));
+  probeTargets(ids, newBatch(kind, leave, stay, windowId));
 }
 
-// the main window's close button: probe everything awake, then either close
-// for real or leave the window untouched. `close` is the window ref's close,
-// which bypasses closeOnPress by design.
-export function requestWindowClose(close: () => void) {
-  requestMassClose("window", close);
+// a browser window's close button: probe the awake documents that window
+// hosts, then either close for real or leave the window untouched. `close` is
+// the window ref's close, which bypasses closeOnPress by design.
+export function requestWindowClose(windowId: WindowId, close: () => void) {
+  requestMassClose("window", close, undefined, windowId);
 }
 
 // a quit request the app intercepted: probe everything awake, then either
 // really quit or cancel the request. both callbacks come from the Application
 // wiring in App.tsx so this module stays testable headless.
 export function handleQuitRequest(quit: () => void, cancel: () => void) {
+  if (quitCloseActive || deferredQuitRequest) return;
+  if (activeWindowCloses.size) {
+    deferredQuitRequest = { quit, cancel };
+    return;
+  }
   requestMassClose("quit", quit, cancel);
 }
 

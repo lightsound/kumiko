@@ -780,3 +780,13 @@ export function previewOrderSpaces(list: Space[], windowId: WindowId): Space[] {
   const idx = Math.max(0, Math.min(stationary.length, d.index));
   return [...stationary.slice(0, idx), mover, ...stationary.slice(idx)];
 }
+
+export function cleanupWindowDragState(windowId: WindowId) {
+  windowDragRegistries.delete(windowId);
+  cancelTabDrag(windowId);
+  cancelSpaceDrag(windowId);
+  if (rowDragSource.current?.windowId === windowId) rowDragSource.current = null;
+  if (spaceDragSource.current?.windowId === windowId) spaceDragSource.current = null;
+  tabDragGenerations.delete(windowId);
+  spaceDragGenerations.delete(windowId);
+}

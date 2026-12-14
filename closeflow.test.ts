@@ -5,6 +5,9 @@ import { test, expect } from "nsh/test";
 import { tabs, activeSpaceId, layout } from "./src/state";
 import { webRefs } from "./src/webrefs";
 import {
+  createBrowserWindowModel, ensureMainBrowserWindow, registerBrowserWindow, resetWindowRegistryForTests, tabOwners,
+} from "./src/windows";
+import {
   requestCloseTab,
   requestCloseTabs,
   closeOthers,
@@ -43,6 +46,7 @@ function fakeRef(tabId: string): FakeRef {
 }
 
 function installTabs(ids: string[], spaceId = "s1") {
+  ensureMainBrowserWindow();
   const map: Record<string, unknown> = {};
   for (const id of ids) map[id] = tab(id, spaceId);
   tabs.set(map as any);
@@ -68,6 +72,7 @@ async function flush(times = 6) {
 
 function teardown() {
   resetCloseFlowStateForTests();
+  resetWindowRegistryForTests();
   webRefs.clear();
   tabs.set({} as any);
   layout.set(null);
@@ -293,7 +298,7 @@ test("incognito tabs get the same in-memory protection and nothing persists", as
   teardown();
 });
 
-test("window close probes every awake live document and closes exactly once", async () => {
+test("window close probes every awake live document hosted by that window", async () => {
   teardown();
   installTabs(["a", "b"]);
   tabs.set({
@@ -301,13 +306,15 @@ test("window close probes every awake live document and closes exactly once", as
     pin: tab("pin", "s1", { kind: "pinned" }),
     asleep: tab("asleep", "s1", { sleeping: true }),
   } as any);
+  layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:pin"], 0)]) as any);
   const refA = fakeRef("a");
   const refB = fakeRef("b");
   const refPin = fakeRef("pin");
   // sleeping tab has no live ref by construction
   let closes = 0;
-  setCloseFlowHooksForTests({ confirm: async () => true });
-  requestWindowClose(() => { closes += 1; });
+  const confirmCounts: number[] = [];
+  setCloseFlowHooksForTests({ confirm: async (count) => { confirmCounts.push(count); return true; } });
+  requestWindowClose("main", () => { closes += 1; });
   expect(refA.began.length).toBe(1);
   expect(refB.began.length).toBe(1);
   expect(refPin.began.length).toBe(1); // pinned documents die with the window too
@@ -316,8 +323,194 @@ test("window close probes every awake live document and closes exactly once", as
   answerProbe("pin", refPin, false);
   await flush();
   expect(closes).toBe(1);
+  expect(confirmCounts).toEqual([1]);
   // window close does not commit individual entities; the window dying does that
   expect(tabs()["b"]).toBeTruthy();
+  teardown();
+});
+
+test("window close does not probe documents hosted by another window", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.activeSpaceId.set("s1");
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  tabOwners.set({ a: "main", b: "win2" });
+  const refA = fakeRef("a");
+  const refB = fakeRef("b");
+  let closes = 0;
+  requestWindowClose("win2", () => { closes += 1; });
+  expect(refA.began.length).toBe(0);
+  expect(refB.began.length).toBe(1);
+  answerProbe("b", refB, false);
+  await flush();
+  expect(closes).toBe(1);
+  expect(tabs()["a"]).toBeTruthy();
+  expect(tabs()["b"]).toBeTruthy();
+  teardown();
+});
+
+test("independent window closes probe in parallel without merging", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  tabOwners.set({ a: "main", b: "win2" });
+  const refA = fakeRef("a");
+  const refB = fakeRef("b");
+  let mainCloses = 0;
+  let win2Closes = 0;
+  requestWindowClose("main", () => { mainCloses += 1; });
+  requestWindowClose("win2", () => { win2Closes += 1; });
+  expect(refA.began.length).toBe(1);
+  expect(refB.began.length).toBe(1);
+  answerProbe("a", refA, false);
+  answerProbe("b", refB, false);
+  await flush();
+  expect(mainCloses).toBe(1);
+  expect(win2Closes).toBe(1);
+  teardown();
+});
+
+test("overlapping window closes re-probe one shared survivor one at a time", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabOwners.set({ a: "main" });
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:a"], 0)]) as any);
+  const ref = fakeRef("a");
+  const decisions: ((leave: boolean) => void)[] = [];
+  setCloseFlowHooksForTests({
+    confirm: () => new Promise<boolean>((resolve) => { decisions.push(resolve); }),
+  });
+  requestCloseTab("a", "tab-button");
+  answerProbe("a", ref, true);
+  await flush();
+  expect(decisions.length).toBe(1);
+
+  let mainCloses = 0;
+  let win2Closes = 0;
+  requestWindowClose("main", () => { mainCloses += 1; });
+  requestWindowClose("win2", () => { win2Closes += 1; });
+  expect(ref.began.length).toBe(1);
+
+  decisions[0](false);
+  await flush();
+  expect(ref.began.length).toBe(2);
+  answerProbe("a", ref, false);
+  await flush();
+  expect(ref.began.length).toBe(3);
+  answerProbe("a", ref, false);
+  await flush();
+  expect(mainCloses).toBe(1);
+  expect(win2Closes).toBe(1);
+  expect(closeFlowPendingCount()).toBe(0);
+  teardown();
+});
+
+test("quit requested during a window close starts after that close settles", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  tabOwners.set({ a: "main", b: "win2" });
+  const refA = fakeRef("a");
+  const refB = fakeRef("b");
+  let closes = 0;
+  let quits = 0;
+  let cancels = 0;
+  requestWindowClose("main", () => { closes += 1; });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  expect(refA.began.length).toBe(1);
+  expect(refB.began.length).toBe(0);
+  answerProbe("a", refA, false);
+  await flush();
+  expect(closes).toBe(1);
+  expect(refA.began.length).toBe(2);
+  expect(refB.began.length).toBe(1);
+  answerProbe("a", refA, false);
+  answerProbe("b", refB, false);
+  await flush();
+  expect(quits).toBe(1);
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("quit still probes awake documents across every window", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  tabOwners.set({ a: "main", b: "win2" });
+  const refA = fakeRef("a");
+  const refB = fakeRef("b");
+  let quits = 0;
+  handleQuitRequest(() => { quits += 1; }, () => {});
+  expect(refA.began.length).toBe(1);
+  expect(refB.began.length).toBe(1);
+  answerProbe("a", refA, false);
+  answerProbe("b", refB, false);
+  await flush();
+  expect(quits).toBe(1);
+  teardown();
+});
+
+test("window close re-probes a protected tab that survived an overlapping tab close", async () => {
+  teardown();
+  installTabs(["a"]);
+  const ref = fakeRef("a");
+  const decisions: ((leave: boolean) => void)[] = [];
+  setCloseFlowHooksForTests({
+    confirm: () => new Promise<boolean>((resolve) => { decisions.push(resolve); }),
+  });
+  requestCloseTab("a", "tab-button");
+  answerProbe("a", ref, true);
+  await flush();
+  expect(decisions.length).toBe(1);
+
+  let closes = 0;
+  requestWindowClose("main", () => { closes += 1; });
+  expect(ref.began.length).toBe(1);
+  decisions[0](false);
+  await flush();
+
+  expect(tabs()["a"]).toBeTruthy();
+  expect(ref.began.length).toBe(2);
+  answerProbe("a", ref, true);
+  await flush();
+  expect(decisions.length).toBe(2);
+  decisions[1](false);
+  await flush();
+  expect(closes).toBe(0);
+  expect(tabs()["a"]).toBeTruthy();
+  expect(ref.ended).toEqual(ref.began);
+  teardown();
+});
+
+test("window close does not re-probe a tab closed by its overlapping tab close", async () => {
+  teardown();
+  installTabs(["a"]);
+  const ref = fakeRef("a");
+  const decisions: ((leave: boolean) => void)[] = [];
+  setCloseFlowHooksForTests({
+    confirm: () => new Promise<boolean>((resolve) => { decisions.push(resolve); }),
+  });
+  requestCloseTab("a", "tab-button");
+  answerProbe("a", ref, true);
+  await flush();
+
+  let closes = 0;
+  requestWindowClose("main", () => { closes += 1; });
+  decisions[0](true);
+  await flush();
+
+  expect(tabs()["a"]).toBeUndefined();
+  expect(ref.began.length).toBe(1);
+  expect(closes).toBe(1);
   teardown();
 });
 
@@ -327,13 +520,13 @@ test("window close with one protected tab and Stay leaves the window open", asyn
   const ref = fakeRef("a");
   let closes = 0;
   setCloseFlowHooksForTests({ confirm: async () => false });
-  requestWindowClose(() => { closes += 1; });
+  requestWindowClose("main", () => { closes += 1; });
   answerProbe("a", ref, true);
   await flush();
   expect(closes).toBe(0);
   expect(ref.ended).toEqual(ref.began);
   // and a later close request starts fresh rather than staying wedged
-  requestWindowClose(() => { closes += 1; });
+  requestWindowClose("main", () => { closes += 1; });
   expect(ref.began.length).toBe(2);
   answerProbe("a", ref, false);
   await flush();
@@ -369,10 +562,9 @@ test("repeated window close requests coalesce while a decision is pending", asyn
   const ref = fakeRef("a");
   let closes = 0;
   setCloseFlowHooksForTests({ confirm: async () => true });
-  requestWindowClose(() => { closes += 1; });
-  requestWindowClose(() => { closes += 1; });
-  handleQuitRequest(() => { closes += 1; }, () => {});
-  expect(ref.began.length).toBe(1); // exactly one probe despite three requests
+  requestWindowClose("main", () => { closes += 1; });
+  requestWindowClose("main", () => { closes += 1; });
+  expect(ref.began.length).toBe(1); // exactly one probe despite two requests
   answerProbe("a", ref, false);
   await flush();
   expect(closes).toBe(1); // only the first request's action runs
@@ -384,7 +576,7 @@ test("window close with no live documents closes immediately", () => {
   installTabs([]);
   tabs.set({ asleep: tab("asleep", "s1", { sleeping: true }) } as any);
   let closes = 0;
-  requestWindowClose(() => { closes += 1; });
+  requestWindowClose("main", () => { closes += 1; });
   expect(closes).toBe(1);
   teardown();
 });

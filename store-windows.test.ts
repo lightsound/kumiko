@@ -3,12 +3,12 @@ import {
   activeSpaceId, focusedGroupId, layout, spaces, tabMru, tabs, type TabEntity,
 } from "./src/state";
 import {
-  activateTab, allGroupsInCenter, autoSleepDue, closeTab, focusedActiveTabId, moveTabToGroup, openUrlInNewTab, panelKey,
+  activateTab, allGroupsInCenter, autoSleepDue, closeTab, createTab, focusedActiveTabId, moveTabToGroup, openUrlInNewTab, panelKey,
   sleepTab, switchSpace, targetGroupId,
 } from "./src/store";
 import {
   browserPanelKeysInLayout, createBrowserWindowModel, ownerOfTab, registerBrowserWindow,
-  resetWindowRegistryForTests, tabOwners, windowModels,
+  resetWindowRegistryForTests, tabOwners, unregisterBrowserWindow, windowModels,
 } from "./src/windows";
 
 const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
@@ -45,6 +45,17 @@ function reset() {
   tabMru.set([]);
   resetWindowRegistryForTests();
 }
+
+test("a closed main window is not implicitly resurrected by store operations", () => {
+  reset();
+  registerBrowserWindow(createBrowserWindowModel("main"));
+  unregisterBrowserWindow("main");
+
+  createTab("", { activate: false }, "main");
+  expect(windowModels().main).toBeUndefined();
+  expect(autoSleepDue()).toEqual([]);
+  expect(windowModels().main).toBeUndefined();
+});
 
 test("one-window target and focused-active tab follow the tracked group before falling back", () => {
   reset();

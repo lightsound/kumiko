@@ -1,6 +1,6 @@
 // kumiko — a malleable browser. Root composition: bootstrap, application menu, window registry.
 import { mount, effect } from "nsh";
-import { Window, Menu, Application, type WindowRef } from "nsh/desktop";
+import { Window, Menu, Application } from "nsh/desktop";
 import {
   booted, bootstrap, closedStack, focusedActiveTabId, reopenClosedTab, startAutoSleep, tabIdOf,
 } from "./src/store";
@@ -8,14 +8,18 @@ import { findBar, openCommandBar } from "./src/ui";
 import {
   BrowserWindow, closeActiveOrSleep, fillPasswordFocused, focusAddressBarActive, focusedTabIncognito, focusedTabKey, webCommand, zoomFocusedTab,
 } from "./src/browser-window";
-import { handleQuitRequest, requestWindowClose } from "./src/closeflow";
-import { ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
+import { handleQuitRequest } from "./src/closeflow";
+import { saveNow } from "./src/persist";
+import { noteBrowserWindowFocused, reconcileTabOwners, setBrowserWindowRef, suppressImplicitMainBrowserWindow } from "./src/windows";
+import {
+  closeBrowserWindow, handleApplicationReopen, mainBrowserWindowOpen, openNewBrowserWindow,
+  openRestoredBrowserWindows,
+} from "./src/window-lifecycle";
 
 const MAIN_WINDOW_ID = "main";
 
-// the main window's ref, captured when it opens: close arbitration vetoes
-// the close button (closeOnPress false) and closes imperatively on approval
-let mainWindowRef: WindowRef | null = null;
+Application.setQuitMode("explicit");
+suppressImplicitMainBrowserWindow();
 
 function App() {
   // application menu: the macOS menu bar, whose shortcuts work app-wide.
@@ -25,6 +29,7 @@ function App() {
       {
         label: "File",
         submenu: [
+          { label: "New Window", shortcut: "mod+n", disabled: !booted(), onSelect: () => openNewBrowserWindow() },
           { label: "New Tab", shortcut: "mod+t", onSelect: () => openCommandBar(MAIN_WINDOW_ID) },
           { label: "New Private Tab", shortcut: "mod+shift+n", onSelect: () => openCommandBar(MAIN_WINDOW_ID, { incognito: true }) },
           { type: "separator" },
@@ -105,10 +110,21 @@ function App() {
   effect(() => {
     return Application.on("quitRequest", () => {
       handleQuitRequest(
-        () => Application.quit(),
+        () => {
+          saveNow();
+          Application.quit();
+        },
         () => Application.cancelQuitRequest(),
       );
     });
+  });
+
+  effect(() => {
+    return Application.on("quit", () => saveNow());
+  });
+
+  effect(() => {
+    return Application.on("reopen", () => handleApplicationReopen());
   });
 
   // ownership is a registry-wide invariant spanning every browser window model.
@@ -121,23 +137,23 @@ function App() {
     <Window
       id="main"
       title="kumiko"
+      open={mainBrowserWindowOpen()}
       defaultSize={{ width: 1680, height: 1050 }}
       titleBar={{ style: "hidden" }}
+      restoreBounds
       closeOnPress={false}
-      onClosePress={() => requestWindowClose(() => mainWindowRef?.close())}
-      ref={(ref) => {
-        mainWindowRef = ref;
-      }}
+      onOpenChange={(event) => { if (!event.open) mainBrowserWindowOpen.set(false); }}
+      onClosePress={() => closeBrowserWindow(MAIN_WINDOW_ID)}
+      ref={(ref) => setBrowserWindowRef(MAIN_WINDOW_ID, ref)}
       onFocusChange={(event) => { if (event.focused) noteBrowserWindowFocused(MAIN_WINDOW_ID); }}
     >
-      <BrowserWindow windowId={MAIN_WINDOW_ID} />
+      {mainBrowserWindowOpen() ? <BrowserWindow windowId={MAIN_WINDOW_ID} /> : null}
     </Window>
   );
 }
 
-ensureMainBrowserWindow();
-
-bootstrap().then(() => {
+bootstrap().then((restoredWindows) => {
+  openRestoredBrowserWindows(restoredWindows);
   startAutoSleep();
 });
 
