@@ -33,15 +33,23 @@ function RowIcon(props: { tab: any }) {
   const letter = () => {
     try { return new URL(props.tab?.url ?? "").hostname.replace(/^www\./, "").charAt(0).toUpperCase() || ""; } catch { return ""; }
   };
-  if (!src()) {
-    if (!letter()) return <View style={{ width: 14, height: 14 }} />;
-    return (
-      <View class="items-center justify-center bg-muted" style={{ width: 14, height: 14, borderRadius: 2 }}>
-        <Text style={{ fontSize: 9 }} class="text-muted-foreground">{letter()}</Text>
-      </View>
-    );
-  }
-  return <Image src={src()} style={{ width: 14, height: 14, borderRadius: 2 }} />;
+  return (
+    <If
+      when={!!src()}
+      else={(
+        <If
+          when={!!letter()}
+          else={<View style={{ width: 14, height: 14 }} />}
+        >
+          <View class="items-center justify-center bg-muted" style={{ width: 14, height: 14, borderRadius: 2 }}>
+            <Text style={{ fontSize: 9 }} class="text-muted-foreground">{letter()}</Text>
+          </View>
+        </If>
+      )}
+    >
+      <Image src={src()} style={{ width: 14, height: 14, borderRadius: 2 }} />
+    </If>
+  );
 }
 
 // become: icon and title, ghosted — no refs, no gestures
@@ -51,13 +59,14 @@ function PhantomRow(props: { sourceId?: string; window: BrowserWindowModel }) {
     const d = tabDragForWindow(props.window.id);
     return d ? tabs()[d.tabId] : null;
   };
-  const tt = dt();
-  if (!tt) return <View />;
+  const initial = dt();
+  if (!initial) return <View />;
+  const tt = () => dt() ?? initial;
   return (
     <View class="flex-row items-center gap-1.5 px-2 py-1 rounded bg-primary/10 opacity-50">
-      <RowIcon tab={tt} />
+      <RowIcon tab={tt()} />
       <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-        {tt.title || tt.url || "New tab"}
+        {tt().title || tt().url || "New tab"}
       </Text>
     </View>
   );
@@ -177,8 +186,9 @@ function pressRowTitle(win: BrowserWindowModel, tabId: string, e: any) {
 function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const t = () => tabs()[props.tabId];
-  const tt = t();
-  if (!tt) return <View />;
+  const initial = t();
+  if (!initial) return <View />;
+  const tt = () => t() ?? initial;
   const sel = () => win.selectedTabIds().has(props.tabId);
   const ownedElsewhere = () => tabRowOwnershipState(props.tabId, win.id) === "owned-elsewhere";
   // rows the drag would move render dimmed in the preview: they stay in the
@@ -229,7 +239,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       class={
         "flex-row items-center gap-1.5 px-2 py-1 rounded " +
         (sel() ? "bg-primary/20 " : onScreen() ? "bg-primary/10 " : "hover:bg-muted ") +
-        (dimmed() ? "opacity-30 " : tt.sleeping ? "opacity-50" : "")
+        (dimmed() ? "opacity-30 " : tt().sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}
       {...rowDragTouchHandlers(win.id, props.tabId)}
@@ -238,20 +248,20 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       onMouseLeave={() => hovered.set(false)}
       ref={registerRef(dragRegistryForWindow(win.id).rowRefs, props.tabId)}
     >
-      <RowIcon tab={tt} />
+      <RowIcon tab={tt()} />
       <View class="flex-1" testID={`win:${win.id}:tab-row:${props.tabId}`} onPress={(e) => pressRowTitle(win, props.tabId, e)}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-          {incognitoPrefix(tt)}
-          {tt.sleeping ? "💤 " : ""}
+          {incognitoPrefix(tt())}
+          {tt().sleeping ? "💤 " : ""}
           {mediaPlayingTabs().has(props.tabId) ? "▶ " : ""}
           {mutedTabs().has(props.tabId) ? "🔇 " : ""}
-          {tt.title || tt.url || "New tab"}
+          {tt().title || tt().url || "New tab"}
         </Text>
       </View>
       <If when={ownedElsewhere()}>
         <Text class="text-xs text-muted-foreground" testID="owned-elsewhere-indicator">⇥</Text>
       </If>
-      {tt.kind === "normal" && hovered() && (
+      {tt().kind === "normal" && hovered() && (
         <Button
           onPress={() => sleepTab(props.tabId)}
           class="px-1 rounded hover:bg-background"
@@ -260,7 +270,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
           <Text class="text-xs text-muted-foreground">💤</Text>
         </Button>
       )}
-      {tt.kind === "normal" && hovered() && (
+      {tt().kind === "normal" && hovered() && (
         <Button
           onPress={() => requestCloseTab(props.tabId, "tab-button")}
           class="px-1 rounded hover:bg-background"
@@ -271,6 +281,15 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       )}
     </View>
   );
+}
+
+function tabListRowKey(t: any): string {
+  return t.__phantom ? `phantom:${t.sourceId}` : t.id;
+}
+
+function tabListRow(t: () => any, win: BrowserWindowModel) {
+  const row = t();
+  return row.__phantom ? <PhantomRow sourceId={row.sourceId} window={win} /> : <TabRow tabId={row.id} window={win} />;
 }
 
 // spaces row tile: same tile language as the favorites grid — the active
@@ -379,9 +398,9 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
         ref={(r) => { dragRegistryForWindow(win.id).spacesGridRootRef.current = r; }}
         testID="spaces-grid"
       >
-        {previewOrderSpaces(spaces(), win.id).map((s) => (
-          <SpaceTile spaceId={s.id} window={win} />
-        ))}
+        <Each of={previewOrderSpaces(spaces(), win.id)} key={(s) => s.id}>
+          {(s) => <SpaceTile spaceId={s().id} window={win} />}
+        </Each>
         <Button
           onPress={() => createSpace(`Space ${spaces().length + 1}`, "✨")}
           class="flex-col items-center justify-center rounded-xl hover:bg-muted"
@@ -420,15 +439,15 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
-              {previewOrder(pinned(), "pinned", win.id).map((t) => (
-                t.__phantom ? <PhantomRow sourceId={t.sourceId} window={win} /> : <TabRow tabId={t.id} window={win} />
-              ))}
+              <Each of={previewOrder(pinned(), "pinned", win.id)} key={tabListRowKey}>
+                {(t) => tabListRow(t, win)}
+              </Each>
               <View class="h-px bg-border my-1" />
             </View>
           )}
-          {previewOrder(normals(), "normal", win.id).map((t) => (
-            t.__phantom ? <PhantomRow sourceId={t.sourceId} window={win} /> : <TabRow tabId={t.id} window={win} />
-          ))}
+          <Each of={previewOrder(normals(), "normal", win.id)} key={tabListRowKey}>
+            {(t) => tabListRow(t, win)}
+          </Each>
         </View>
       </Scroll>
     </View>

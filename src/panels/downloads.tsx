@@ -48,46 +48,51 @@ function errorText(error: unknown): string {
 }
 
 function DownloadRow(props: { record: DownloadRecord; reportError: (message: string) => void; clearError: () => void }) {
-  const record = props.record;
-  const active = record.state === "started";
-  const hasFile = !!record.path && !active && record.state === "finished";
+  const record = () => props.record;
+  const active = () => record().state === "started";
+  const hasFile = () => !!record().path && !active() && record().state === "finished";
   const runFileAction = async (action: "open" | "reveal") => {
+    const current = record();
     try {
       props.clearError();
-      if (action === "open") await Files.open(record.path);
-      else await Files.reveal(record.path);
+      if (action === "open") await Files.open(current.path);
+      else await Files.reveal(current.path);
     } catch (error) {
       props.reportError(errorText(error));
     }
   };
   const cancel = () => {
     props.clearError();
-    const web = webRefs.get(record.tabId);
+    const current = record();
+    const web = webRefs.get(current.tabId);
     if (!web) {
       props.reportError("This download is no longer attached to a running tab.");
       return;
     }
-    web.cancelDownload(record.id);
+    web.cancelDownload(current.id);
   };
   const openMenu = (e: any) => {
-    const items: MenuItem[] = active
+    const current = record();
+    const isActive = active();
+    const file = hasFile();
+    const items: MenuItem[] = isActive
       ? [{ label: "Cancel Download", destructive: true, onSelect: cancel }]
       : [
-          { label: "Open", disabled: !hasFile, onSelect: () => void runFileAction("open") },
-          { label: "Reveal in Finder", disabled: !record.path, onSelect: () => void runFileAction("reveal") },
+          { label: "Open", disabled: !file, onSelect: () => void runFileAction("open") },
+          { label: "Reveal in Finder", disabled: !current.path, onSelect: () => void runFileAction("reveal") },
         ];
     items.push(
-      { label: "Copy URL", disabled: !record.url, onSelect: () => void Clipboard.writeText(record.url) },
-      { label: "Copy Path", disabled: !record.path, onSelect: () => void Clipboard.writeText(record.path) },
+      { label: "Copy URL", disabled: !current.url, onSelect: () => void Clipboard.writeText(current.url) },
+      { label: "Copy Path", disabled: !current.path, onSelect: () => void Clipboard.writeText(current.path) },
     );
-    if (!active) {
+    if (!isActive) {
       items.push(
         { type: "separator" },
         {
           label: "Remove Record",
           destructive: true,
           onSelect: () => {
-            if (!removeDownloadRecord(record.id)) props.reportError("Only inactive download records can be removed.");
+            if (!removeDownloadRecord(current.id)) props.reportError("Only inactive download records can be removed.");
           },
         },
         { label: "Clear Finished Records…", destructive: true, onSelect: () => void confirmClearFinished() },
@@ -96,20 +101,20 @@ function DownloadRow(props: { record: DownloadRecord; reportError: (message: str
     Menu.popup(items, e?.pagePosition);
   };
   return (
-    <View onContextMenu={openMenu} testID={`download-row-${record.id}`}>
+    <View onContextMenu={openMenu} testID={`download-row-${record().id}`}>
       <Button
         class="w-full flex-col items-start gap-0.5 px-2 py-1.5 rounded hover:bg-muted disabled:opacity-70"
-        disabled={!hasFile}
+        disabled={!hasFile()}
         onPress={() => void runFileAction("open")}
-        accessibilityLabel={hasFile ? `Open ${record.filename}` : record.filename}
+        accessibilityLabel={hasFile() ? `Open ${record().filename}` : record().filename}
       >
-        <Text class="w-full text-sm text-foreground" style={{ numberOfLines: 1 }}>{record.filename || "file"}</Text>
-        <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}>{recordMeta(record)}</Text>
-        {!!record.path && (
-          <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{record.path}</Text>
+        <Text class="w-full text-sm text-foreground" style={{ numberOfLines: 1 }}>{record().filename || "file"}</Text>
+        <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}>{recordMeta(record())}</Text>
+        {!!record().path && (
+          <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{record().path}</Text>
         )}
-        {!!record.message && (
-          <Text class="w-full text-xs text-destructive" style={{ numberOfLines: 1 }}>{record.message}</Text>
+        {!!record().message && (
+          <Text class="w-full text-xs text-destructive" style={{ numberOfLines: 1 }}>{record().message}</Text>
         )}
       </Button>
     </View>
@@ -134,9 +139,11 @@ export function DownloadsPanel(props: { window: BrowserWindowModel }) {
       />
       <Scroll class="flex-1">
         <View class="gap-0.5 px-1 py-1">
-          {filtered().map((record) => (
-            <DownloadRow record={record} reportError={(message) => fileActionError.set(message)} clearError={() => fileActionError.set("")} />
-          ))}
+          <Each of={filtered()} key={(record) => record.id}>
+            {(record) => (
+              <DownloadRow record={record()} reportError={(message) => fileActionError.set(message)} clearError={() => fileActionError.set("")} />
+            )}
+          </Each>
           {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No downloads yet" noMatchMessage="No matching downloads" onClearQuery={() => query.set("")} />}
         </View>
       </Scroll>

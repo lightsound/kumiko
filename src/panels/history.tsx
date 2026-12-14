@@ -18,27 +18,28 @@ async function confirmClearHistory() {
 }
 
 function HistoryRow(props: { entry: HistoryEntry; window: BrowserWindowModel }) {
-  const entry = props.entry;
-  const title = entry.title || entry.url;
-  const meta = [hostOf(entry.url), compactTimestamp(entry.visitedAt)].filter(Boolean).join(" · ");
+  const entry = () => props.entry;
+  const title = () => entry().title || entry().url;
+  const meta = () => [hostOf(entry().url), compactTimestamp(entry().visitedAt)].filter(Boolean).join(" · ");
   const openMenu = (e: any) => {
+    const current = entry();
     Menu.popup([
-      { label: "Open", onSelect: () => openHistoryEntryById(entry.id, props.window.id) },
-      { label: "Copy URL", onSelect: () => void Clipboard.writeText(entry.url) },
+      { label: "Open", onSelect: () => openHistoryEntryById(current.id, props.window.id) },
+      { label: "Copy URL", onSelect: () => void Clipboard.writeText(current.url) },
       { type: "separator" },
-      { label: "Delete Entry", destructive: true, onSelect: () => deleteHistoryEntry(entry.id) },
+      { label: "Delete Entry", destructive: true, onSelect: () => deleteHistoryEntry(current.id) },
       { label: "Clear History…", destructive: true, onSelect: () => void confirmClearHistory() },
     ], e?.pagePosition);
   };
   return (
-    <View onContextMenu={openMenu} testID={`history-row-${entry.id}`}>
+    <View onContextMenu={openMenu} testID={`history-row-${entry().id}`}>
       <Button
         class="w-full flex-col items-start gap-0.5 px-2 py-1.5 rounded hover:bg-muted"
-        onPress={() => openHistoryEntryById(entry.id, props.window.id)}
-        accessibilityLabel={`Open ${title}`}
+        onPress={() => openHistoryEntryById(entry().id, props.window.id)}
+        accessibilityLabel={`Open ${title()}`}
       >
-        <Text class="w-full text-sm text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
-        <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}>{meta}</Text>
+        <Text class="w-full text-sm text-foreground" style={{ numberOfLines: 1 }}>{title()}</Text>
+        <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}>{meta()}</Text>
       </Button>
     </View>
   );
@@ -60,7 +61,9 @@ export function HistoryPanel(props: { window: BrowserWindowModel }) {
       />
       <Scroll class="flex-1">
         <View class="gap-0.5 px-1 py-1">
-          {filtered().map((entry) => <HistoryRow entry={entry} window={props.window} />)}
+          <Each of={filtered()} key={(entry) => entry.id}>
+            {(entry) => <HistoryRow entry={entry()} window={props.window} />}
+          </Each>
           {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No history yet" noMatchMessage="No matching history" onClearQuery={() => query.set("")} />}
         </View>
       </Scroll>

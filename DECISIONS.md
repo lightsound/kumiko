@@ -74,7 +74,7 @@ sleep直前にJS注入で取得する方式は、injectJavaScriptの戻り値を
 
 - **コンポーネント本体のJS分岐（三項演算子/if）はリアクティブではない**。初回評価のみ。構造の切り替えは必ず`<If when={...}>`を使う
 - JSX内の`{expr}`とprops（`layout={layout()}`等）はリアクティブに再評価される
-- `key`プロパティは存在しない。リストは`.map`でそのまま描画できる（状態はデータ側に持つ設計と相性が良い）
+- `<Each of={items} key={...}>`には`key`がある（任意のJSX要素にあるReact式の`key`プロパティではない）。行はkeyで保持され、`key="index"`は位置で保持、関数`(item, index)=>unknown`はその値で保持する。子の`(item, index)`は値ではなくaccessorなので、行の現在値は`item()`/`index()`で読む。2026-12-15にNSH 0.9.0 (24aaed6)の`.nsh/types/nsh/globals.d.ts`とR1の`<Each>`移行・`nsh test --trace`で再検証。旧ルール「keyプロパティは存在しない」は陳腐化していた — 「検証済み」ルールもNSHバージョンと日付を記して再検証する
 - signal writeは即座にreadに反映される（batchingで遅延しない）
 
 ## D12. DockAreaレイアウトの制約（検証済み）

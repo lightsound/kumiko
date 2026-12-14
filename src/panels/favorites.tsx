@@ -18,22 +18,27 @@ const TILE_CLASS = "flex-col items-center justify-center rounded-xl";
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
   const src = () => {
-    if (props.tab.favicon) return props.tab.favicon;
-    try { return new URL(props.tab.url).origin + "/favicon.ico"; } catch { return ""; }
+    const x = props.tab;
+    if (!x) return "";
+    if (x.favicon) return x.favicon;
+    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
   };
-  if (failed() || !src()) {
-    return (
-      <View class="items-center justify-center bg-muted" style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}>
-        <Text class="text-xs text-muted-foreground">{(hostOf(props.tab.url) || "?").replace(/^www\./, "").charAt(0).toUpperCase()}</Text>
-      </View>
-    );
-  }
+  const letter = () => (hostOf(props.tab?.url ?? "") || "?").replace(/^www\./, "").charAt(0).toUpperCase();
   return (
-    <Image
-      src={src()}
-      style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}
-      onError={() => failed.set(true)}
-    />
+    <If
+      when={!failed() && !!src()}
+      else={(
+        <View class="items-center justify-center bg-muted" style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}>
+          <Text class="text-xs text-muted-foreground">{letter()}</Text>
+        </View>
+      )}
+    >
+      <Image
+        src={src()}
+        style={{ width: ICON_SIZE, height: ICON_SIZE, borderRadius: 4 }}
+        onError={() => failed.set(true)}
+      />
+    </If>
   );
 }
 
@@ -83,6 +88,10 @@ function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   );
 }
 
+function favoriteRowKey(t: any): string {
+  return t.__phantom ? `phantom:${t.sourceId}` : t.id;
+}
+
 function FavCell(props: { entry: any; window: BrowserWindowModel }) {
   const e = props.entry;
   if (e.__phantom) {
@@ -114,7 +123,9 @@ export function FavoritesPanel(props: { window: BrowserWindowModel }) {
           {...gridDragHandlers}
           testID="favorites-grid"
         >
-          {favs().map((t) => <FavCell entry={t} window={props.window} />)}
+          <Each of={favs()} key={favoriteRowKey}>
+            {(t) => <FavCell entry={t()} window={props.window} />}
+          </Each>
         </View>
       </Scroll>
       {/* islands: this panel is a rounded surface over the window canvas */}
