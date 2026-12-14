@@ -10,8 +10,9 @@ import {
 } from "../store";
 import { closeOthers, requestCloseTab } from "../closeflow";
 import {
-  rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs, registerRef,
-  spaceDrag, spaceRefs, spacesGridRootRef, spacesGridProbeRef, spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
+  rowDragHandlers, rowDragTouchHandlers, dragMovers, previewOrder, registerRef,
+  spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
+  dragRegistryForWindow, tabDragForWindow, spaceDragForWindow,
 } from "../dnd";
 import { selectRangeTo, tabRowOwnershipState } from "../uistate";
 import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
@@ -44,10 +45,10 @@ function RowIcon(props: { tab: any }) {
 }
 
 // become: icon and title, ghosted — no refs, no gestures
-function PhantomRow(props: { sourceId?: string }) {
+function PhantomRow(props: { sourceId?: string; window: BrowserWindowModel }) {
   const dt = () => {
     if (props.sourceId) return tabs()[props.sourceId];
-    const d = tabDrag();
+    const d = tabDragForWindow(props.window.id);
     return d ? tabs()[d.tabId] : null;
   };
   const tt = dt();
@@ -183,7 +184,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   // rows the drag would move render dimmed in the preview: they stay in the
   // list as the placeholder gap, the floating overlay carries the real one
   const dimmed = () => {
-    const d = tabDrag();
+    const d = tabDragForWindow(win.id);
     if (!d) return false;
     return dragMovers(d).has(props.tabId);
   };
@@ -231,11 +232,11 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
         (dimmed() ? "opacity-30 " : tt.sleeping ? "opacity-50" : "")
       }
       style={{ cursor: "default" }}
-      {...rowDragTouchHandlers(props.tabId)}
+      {...rowDragTouchHandlers(win.id, props.tabId)}
       onContextMenu={openMenu}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
-      ref={registerRef(rowRefs, props.tabId)}
+      ref={registerRef(dragRegistryForWindow(win.id).rowRefs, props.tabId)}
     >
       <RowIcon tab={tt} />
       <View class="flex-1" onPress={(e) => pressRowTitle(win, props.tabId, e)}>
@@ -314,7 +315,7 @@ async function confirmDeleteSpace(space: { id: string; name: string }) {
 function SpaceTile(props: { spaceId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const s = () => spaces().find((x) => x.id === props.spaceId);
-  const dimmed = () => spaceDrag()?.spaceId === props.spaceId;
+  const dimmed = () => spaceDragForWindow(win.id)?.spaceId === props.spaceId;
   const openMenu = (e: any) => {
     const sp = s();
     if (!sp) return;
@@ -333,8 +334,8 @@ function SpaceTile(props: { spaceId: string; window: BrowserWindowModel }) {
   };
   return (
     <View
-      ref={registerRef(spaceRefs, props.spaceId)}
-      {...spaceDragTouchHandlers(props.spaceId)}
+      ref={registerRef(dragRegistryForWindow(win.id).spaceRefs, props.spaceId)}
+      {...spaceDragTouchHandlers(win.id, props.spaceId)}
       onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
@@ -356,8 +357,8 @@ function SpaceTile(props: { spaceId: string; window: BrowserWindowModel }) {
 
 export function TabsPanel(props: { window: BrowserWindowModel }) {
   const win = props.window;
-  const listDragHandlers = rowDragHandlers(() => win.selectedTabIds());
-  const spacesDragHandlers = spaceGridDragHandlers();
+  const listDragHandlers = rowDragHandlers(win.id, () => win.selectedTabIds());
+  const spacesDragHandlers = spaceGridDragHandlers(win.id);
   const pinned = () =>
     Object.values(tabs())
       .filter((t) => t.kind === "pinned" && t.spaceId === win.activeSpaceId())
@@ -375,10 +376,10 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
         style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(44px, 1fr))", position: "relative" }}
         panActivation={{ activeOffsetX: 4, activeOffsetY: 4 }}
         {...spacesDragHandlers}
-        ref={(r) => { spacesGridRootRef.current = r; }}
+        ref={(r) => { dragRegistryForWindow(win.id).spacesGridRootRef.current = r; }}
         testID="spaces-grid"
       >
-        {previewOrderSpaces(spaces()).map((s) => (
+        {previewOrderSpaces(spaces(), win.id).map((s) => (
           <SpaceTile spaceId={s.id} window={win} />
         ))}
         <Button
@@ -393,7 +394,7 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
         {/* probe for the drag territory measurement: sizes come out NaN from
             measure(), so the grid rect is (probe position - root position) */}
         <View
-          ref={(r) => { spacesGridProbeRef.current = r; }}
+          ref={(r) => { dragRegistryForWindow(win.id).spacesGridProbeRef.current = r; }}
           class="absolute"
           style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
         />
@@ -419,14 +420,14 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
-              {previewOrder(pinned(), "pinned").map((t) => (
-                t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} window={win} />
+              {previewOrder(pinned(), "pinned", win.id).map((t) => (
+                t.__phantom ? <PhantomRow sourceId={t.sourceId} window={win} /> : <TabRow tabId={t.id} window={win} />
               ))}
               <View class="h-px bg-border my-1" />
             </View>
           )}
-          {previewOrder(normals(), "normal").map((t) => (
-            t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} window={win} />
+          {previewOrder(normals(), "normal", win.id).map((t) => (
+            t.__phantom ? <PhantomRow sourceId={t.sourceId} window={win} /> : <TabRow tabId={t.id} window={win} />
           ))}
         </View>
       </Scroll>

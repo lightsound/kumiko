@@ -4,7 +4,10 @@ import { signal, View, Text, Scroll, Image } from "nsh";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
-import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef, registerRef } from "../dnd";
+import {
+  rowDragHandlers, rowDragTouchHandlers, dragMovers, previewOrder, registerRef,
+  dragRegistryForWindow, tabDragForWindow,
+} from "../dnd";
 import type { BrowserWindowModel } from "../windows";
 
 const ICON_SIZE = 22;
@@ -57,7 +60,7 @@ function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => voi
 function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => {
-    const d = tabDrag();
+    const d = tabDragForWindow(props.window.id);
     if (!d) return false;
     return dragMovers(d).has(props.tabId);
   };
@@ -68,8 +71,8 @@ function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   };
   return (
     <View
-      ref={registerRef(favRefs, props.tabId)}
-      {...rowDragTouchHandlers(props.tabId)}
+      ref={registerRef(dragRegistryForWindow(props.window.id).favRefs, props.tabId)}
+      {...rowDragTouchHandlers(props.window.id, props.tabId)}
       onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
@@ -93,14 +96,14 @@ function FavCell(props: { entry: any; window: BrowserWindowModel }) {
 }
 
 export function FavoritesPanel(props: { window: BrowserWindowModel }) {
-  const gridDragHandlers = rowDragHandlers(() => props.window.selectedTabIds());
+  const gridDragHandlers = rowDragHandlers(props.window.id, () => props.window.selectedTabIds());
 
-  const favs = () => previewOrder(Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order), "favorite");
+  const favs = () => previewOrder(Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order), "favorite", props.window.id);
   return (
     <View
       class="flex-1 flex-col bg-background"
       style={{ position: "relative", overflow: "hidden" }}
-      ref={(r) => { favoritesRootRef.current = r; }}
+      ref={(r) => { dragRegistryForWindow(props.window.id).favoritesRootRef.current = r; }}
       testID="favorites-panel"
     >
       <Scroll class="flex-1">
@@ -116,7 +119,7 @@ export function FavoritesPanel(props: { window: BrowserWindowModel }) {
       </Scroll>
       {/* islands: this panel is a rounded surface over the window canvas */}
       <View
-        ref={(r) => { favoritesProbeRef.current = r; }}
+        ref={(r) => { dragRegistryForWindow(props.window.id).favoritesProbeRef.current = r; }}
         class="absolute"
         style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
       />

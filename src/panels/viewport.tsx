@@ -10,7 +10,7 @@ import {
   splitViewportWithNewTab, tabOnScreen, focusedActiveTabId,
 } from "../store";
 import { isIncognitoTab } from "../state";
-import { viewportRootRefs, viewportProbeRefs } from "../dnd";
+import { dragRegistryForWindow } from "../dnd";
 import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
@@ -700,8 +700,9 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     <View
       ref={(r) => {
         rootRef = r;
-        if (r) viewportRootRefs.set(tabId, r);
-        else if (viewportRootRefs.get(tabId) === rootRef) viewportRootRefs.delete(tabId);
+        const registry = dragRegistryForWindow(win.id);
+        if (r) registry.viewportRootRefs.set(tabId, r);
+        else if (registry.viewportRootRefs.get(tabId) === rootRef) registry.viewportRootRefs.delete(tabId);
       }}
       class="flex-1 flex-col bg-background relative"
       style={{ flex: 1, overflow: "hidden" }}
@@ -889,8 +890,9 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
       <View
         ref={(r) => {
-          if (r) viewportProbeRefs.set(tabId, r);
-          else viewportProbeRefs.delete(tabId);
+          const registry = dragRegistryForWindow(win.id);
+          if (r) registry.viewportProbeRefs.set(tabId, r);
+          else registry.viewportProbeRefs.delete(tabId);
         }}
         class="absolute"
         style={{ right: 0, bottom: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}

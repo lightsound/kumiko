@@ -16,7 +16,7 @@ export { FavoritesPanel } from "./panels/favorites";
 export { HistoryPanel } from "./panels/history";
 export { DownloadsPanel } from "./panels/downloads";
 import { IconBtn, savePdfForTab, webRefs } from "./panels/viewport";
-export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
+export { tabDragPos, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
 
