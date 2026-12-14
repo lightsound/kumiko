@@ -843,7 +843,7 @@ define_class!(
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
-            _web: &AnyObject,
+            web: &AnyObject,
             config: &AnyObject,
             action: &AnyObject,
             features: &AnyObject,
@@ -861,6 +861,7 @@ define_class!(
                 features,
                 self.ivars().cx.clone(),
                 self.ivars().window_creations.clone(),
+                unsafe { as_view(web).window() },
             ) {
                 return Retained::autorelease_return(popup);
             }

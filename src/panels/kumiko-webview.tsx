@@ -46,13 +46,21 @@ export type KumikoWebViewPopup = { url: string };
 export type KumikoWebViewPopupWindow = {
   id: number;
   // closeprobe/closeconfirm are the native best-effort close protection
-  // phases of a user close; they exist so the harness can drive the flow.
-  phase: "open" | "title" | "close" | "closeprobe" | "closeconfirm";
-  url: string;
+  // phases of a user close; focusrestore reports the committed-close opener
+  // key handoff. They exist so the harness can drive and verify the flow.
+  phase: "open" | "title" | "close" | "closeprobe" | "closeconfirm" | "focusrestore";
+  url?: string;
   count: number;
   title?: string;
   width?: number;
   height?: number;
+  key?: boolean;
+  appActive?: boolean;
+  restoreOpener?: boolean;
+  openerCaptured?: boolean;
+  openerVisible?: boolean;
+  openerKeyBefore?: boolean;
+  openerKey?: boolean;
 };
 export type KumikoWebViewExternalNavigation = { url: string; origin?: string };
 export type KumikoWebViewDownload = WebViewDownload;

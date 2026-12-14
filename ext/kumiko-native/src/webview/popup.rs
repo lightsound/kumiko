@@ -22,8 +22,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAutoresizingMaskOptions, NSBackingStoreType, NSView,
-    NSWindow, NSWindowStyleMask,
+    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSKeyValueObservingOptions, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -58,6 +58,10 @@ fn next_close_token() -> u64 {
 struct PopupState {
     url: String,
     window: Retained<NSWindow>,
+    /// The window hosting the opener webview. Popups remain independent
+    /// native windows; this weak edge exists only to return keyboard focus
+    /// when the key popup is closed.
+    opener_window: Option<Weak<NSWindow>>,
     web: Retained<AnyObject>,
     handler: Retained<KumikoPopupHandler>,
     observer: Retained<KumikoPopupObserver>,
@@ -152,6 +156,10 @@ struct KumikoPopupIvars {
     /// The presented close confirmation, kept so browser chrome can answer it
     /// through its real buttons in harness runs.
     close_alert: RefCell<Option<Retained<NSAlert>>>,
+    /// The user began closing while this popup was key. This survives the
+    /// close-confirmation alert (which can itself take key focus), but is
+    /// cleared if an unconfirmed close loses key focus before approval.
+    restore_opener_on_close: Cell<bool>,
 }
 
 define_class!(
@@ -274,7 +282,7 @@ define_class!(
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
-            _web: &AnyObject,
+            web: &AnyObject,
             config: &AnyObject,
             action: &AnyObject,
             features: &AnyObject,
@@ -292,6 +300,7 @@ define_class!(
                 features,
                 self.ivars().events.clone(),
                 self.ivars().window_creations.clone(),
+                unsafe { as_view(web).window() },
             ) {
                 return Retained::autorelease_return(popup);
             }
@@ -305,6 +314,8 @@ define_class!(
         /// reports that here; close the AppKit window and tear down the graph.
         #[unsafe(method(webViewDidClose:))]
         fn web_view_did_close(&self, _web: &AnyObject) {
+            let restore = opener_restore_parts(self.ivars().id);
+            restore_opener_before_close(&self.ivars().events, self.ivars().id, restore);
             teardown(self.ivars().id, true);
         }
 
@@ -370,12 +381,25 @@ define_class!(
         /// this method — so no reentrancy flag is needed. Repeated presses
         /// coalesce into the pending decision.
         #[unsafe(method(windowShouldClose:))]
-        fn window_should_close(&self, _window: &NSWindow) -> Bool {
+        fn window_should_close(&self, window: &NSWindow) -> Bool {
             if self.ivars().close_token.get().is_some() || self.ivars().close_confirming.get() {
                 return Bool::NO;
             }
+            self.ivars().restore_opener_on_close.set(window.isKeyWindow());
             request_close(self.ivars().id);
             Bool::NO
+        }
+
+        /// Losing key focus before an unconfirmed probe resolves means the
+        /// user or the window server has moved focus elsewhere. The pending
+        /// close must not later steal it back. Confirmation sheets are the
+        /// exception: they can take key focus themselves while still being
+        /// part of the popup's close interaction.
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &AnyObject) {
+            if self.ivars().close_token.get().is_some() && !self.ivars().close_confirming.get() {
+                self.ivars().restore_opener_on_close.set(false);
+            }
         }
 
         /// The red close button arrives here through NSWindow's delegate.
@@ -407,6 +431,7 @@ impl KumikoPopupHandler {
             close_token: Cell::new(None),
             close_confirming: Cell::new(false),
             close_alert: RefCell::new(None),
+            restore_opener_on_close: Cell::new(false),
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
@@ -473,6 +498,18 @@ fn emit_popup_event(
     if let Some((width, height)) = size {
         payload["width"] = json!(width);
         payload["height"] = json!(height);
+    }
+    let key = POPUPS.with(|popups| {
+        popups
+            .borrow()
+            .get(&id)
+            .map(|state| state.window.isKeyWindow())
+    });
+    if let Some(key) = key {
+        payload["key"] = json!(key);
+    }
+    if let Some(mtm) = MainThreadMarker::new() {
+        payload["appActive"] = json!(NSApplication::sharedApplication(mtm).isActive());
     }
     events.emit("popupWindow", payload);
 }
@@ -555,6 +592,7 @@ pub(super) fn create(
     features: &AnyObject,
     events: ComponentContext,
     window_creations: Rc<RefCell<VecDeque<Instant>>>,
+    opener_window: Option<Retained<NSWindow>>,
 ) -> Option<Retained<AnyObject>> {
     if !webkit() {
         return None;
@@ -637,6 +675,7 @@ pub(super) fn create(
     let state = PopupState {
         url: url.clone(),
         window,
+        opener_window: opener_window.as_ref().map(Weak::from),
         web: web.clone(),
         handler,
         observer,
@@ -778,6 +817,64 @@ fn close_timed_out(id: usize, token: u64) {
     approve_close(id, token);
 }
 
+/// The opener-focus decision for a close that is about to be committed.
+/// A popup that is key now owns the keyboard focus being returned; one that
+/// was key when its user close began keeps that ownership through its own
+/// close-confirmation alert. Closing a background popup must not reorder
+/// browser windows or reactivate the app.
+fn opener_restore_parts(id: usize) -> (bool, Option<Retained<NSWindow>>) {
+    POPUPS.with(|popups| {
+        let states = popups.borrow();
+        let Some(state) = states.get(&id) else {
+            return (false, None);
+        };
+        (
+            state.window.isKeyWindow() || state.handler.ivars().restore_opener_on_close.get(),
+            state
+                .opener_window
+                .as_ref()
+                .and_then(|opener| opener.load()),
+        )
+    })
+}
+
+/// Move keyboard focus back just before the committed close. Doing it in this
+/// order means AppKit never closes the key window, so it does not get a chance
+/// to pick an arbitrary remaining window after the popup disappears. The close
+/// is already approved at this point, so a close probe cannot be vetoed after
+/// the focus handoff.
+fn restore_opener_before_close(
+    events: &ComponentContext,
+    id: usize,
+    parts: (bool, Option<Retained<NSWindow>>),
+) {
+    let (restore, opener) = parts;
+    let visible = opener.as_ref().is_some_and(|opener| opener.isVisible());
+    let key_before = opener.as_ref().is_some_and(|opener| opener.isKeyWindow());
+    if restore && visible {
+        if let Some(opener) = opener.as_ref() {
+            opener.makeKeyAndOrderFront(None);
+        }
+    }
+    let key_after = opener.as_ref().is_some_and(|opener| opener.isKeyWindow());
+    let app_active =
+        MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive());
+    events.emit(
+        "popupWindow",
+        json!({
+            "id": id,
+            "phase": "focusrestore",
+            "count": popup_count(),
+            "restoreOpener": restore,
+            "openerCaptured": opener.is_some(),
+            "openerVisible": visible,
+            "openerKeyBefore": key_before,
+            "openerKey": key_after,
+            "appActive": app_active,
+        }),
+    );
+}
+
 /// Ends the guard and closes through plain `close()`: documented to skip
 /// `windowShouldClose:`, so approval cannot veto itself. `windowWillClose:`
 /// then runs the ordinary teardown.
@@ -789,6 +886,8 @@ fn approve_close(id: usize, token: u64) {
         return;
     }
     handler.ivars().close_token.set(None);
+    let restore = opener_restore_parts(id);
+    restore_opener_before_close(&handler.ivars().events, id, restore);
     window.close();
 }
 

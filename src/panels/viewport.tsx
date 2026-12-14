@@ -27,7 +27,7 @@ import { contentBlockingEnabled } from "../contentblocking";
 import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettings";
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 import { handleCloseProbeResult, invalidateCloseProbe } from "../closeflow";
-import { webRefs } from "../webrefs";
+import { reportPopupWindowDiagnostic, webRefs } from "../webrefs";
 import type { BrowserWindowModel, WindowId } from "../windows";
 
 function permissionSnapshotForTab(incognito: boolean) {
@@ -869,6 +869,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           onProgress={(e) => loadProgress.set(e.progress)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
+          onPopupWindow={(event) => reportPopupWindowDiagnostic(tabId, event)}
           onExternalNavigation={nativeExternalNavigation(tabId)}
           onWebNotification={(event) => handleWebNotification(event, (ack) => web?.acknowledgeWebNotification(ack))}
           onSitePermission={(event) => handleSitePermissionEvent(event, isIncognitoTab(tab()))}
