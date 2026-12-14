@@ -200,20 +200,25 @@ function removePanelFromWindowLayouts(key: string): WindowId | null {
   return host;
 }
 
+function awakeTabIdOfKey(key: string): string | null {
+  const tabId = tabIdOf(key);
+  const entity = tabId ? tabs()[tabId] : null;
+  if (!tabId || !entity || entity.sleeping) return null;
+  return tabId;
+}
+
 function claimHostedUnownedTabs(win: BrowserWindowModel) {
   for (const key of browserPanelKeysInLayout(win.layout())) {
-    const tabId = tabIdOf(key);
-    const entity = tabId ? tabs()[tabId] : null;
-    if (!tabId || !entity || entity.sleeping) continue;
+    const tabId = awakeTabIdOfKey(key);
+    if (!tabId) continue;
     if (ownerOfTab(tabId) !== win.id && !isTabOwnedElsewhere(tabId, win.id)) claimTabInWindow(tabId, win.id);
   }
 }
 
 function claimKeysInWindow(keys: Iterable<string>, windowId: WindowId) {
   for (const key of keys) {
-    const tabId = tabIdOf(key);
-    const entity = tabId ? tabs()[tabId] : null;
-    if (!tabId || !entity || entity.sleeping || ownerOfTab(tabId) === windowId) continue;
+    const tabId = awakeTabIdOfKey(key);
+    if (!tabId || ownerOfTab(tabId) === windowId) continue;
     claimTabInWindow(tabId, windowId);
   }
 }
@@ -222,13 +227,19 @@ function canHostTabInWindow(tabId: string, windowId: WindowId): boolean {
   return !!tabs()[tabId] && !isTabOwnedElsewhere(tabId, windowId);
 }
 
-// on screen in some viewport of this window right now (each split group has one active panel)
-export function tabOnScreen(tabId: string, windowId: WindowId): boolean {
+function operationWindowLayout(windowId: WindowId): { win: BrowserWindowModel; l: DockAreaLayout } | null {
   const win = operationWindow(windowId);
   const l = win?.layout();
-  if (!win || !l) return false;
+  if (!win || !l) return null;
+  return { win, l };
+}
+
+// on screen in some viewport of this window right now (each split group has one active panel)
+export function tabOnScreen(tabId: string, windowId: WindowId): boolean {
+  const wl = operationWindowLayout(windowId);
+  if (!wl) return false;
   const key = panelKey(tabId);
-  return allGroupsInCenter(l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
+  return allGroupsInCenter(wl.l).some((g) => (g.panels ?? [])[(g.activeIndex ?? 0)] === key);
 }
 
 // focused viewport group: tracked group id if it still exists in center, else first visible browser group in center
@@ -264,6 +275,14 @@ export function focusedActiveTabId(windowId: WindowId): string | null {
   return keys[idx] ? tabIdOf(keys[idx]) : null;
 }
 
+function activateTabAfterLayoutChange(win: BrowserWindowModel, id: string, next: DockAreaLayout, groupId: number | null = null) {
+  win.layout.set(next);
+  if (groupId != null) win.focusedGroupId.set(groupId);
+  touchTabMru(id);
+  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+  scheduleSave();
+}
+
 function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | null) {
   const win = operationWindow(windowId);
   const l = win?.layout();
@@ -285,11 +304,7 @@ function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | nul
     next = copy;
   }
   if (!claimTabInWindow(tabId, windowId)) return;
-  win.layout.set(next);
-  if (groupId != null) win.focusedGroupId.set(groupId);
-  touchTabMru(tabId);
-  updateTab(tabId, { sleeping: false, lastActiveAt: Date.now() });
-  scheduleSave();
+  activateTabAfterLayoutChange(win, tabId, next, groupId);
 }
 
 function appendTabInGroup(tabId: string, windowId: WindowId, groupId: number): boolean {
@@ -373,30 +388,39 @@ function rememberClosedTab(t: TabEntity) {
   closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
 }
 
+function closeableNormalTab(id: string): TabEntity | null {
+  const t = tabs()[id];
+  if (!t || t.kind !== "normal") return null;
+  signalBrowserClose(id);
+  return t;
+}
+
+function deleteTabEntity(id: string) {
+  const m = { ...tabs() };
+  delete m[id];
+  tabs.set(m);
+  forgetIncognitoWindowResidence(id);
+}
+
 // entity teardown once a closing normal tab's panel is already out of the
 // layout: closeTab removes the panel itself, the dock UI's remove path has
 // DockArea do it — both end here so the closed stack and the runtime
 // bookkeeping never diverge
 export function finalizeClosedTab(id: string) {
-  const t = tabs()[id];
-  if (!t || t.kind !== "normal") return;
-  signalBrowserClose(id);
+  const t = closeableNormalTab(id);
+  if (!t) return;
   forgetTabMru(id);
   clearTabMedia(id);
   clearTabLoadError(id);
   releaseTabOwnership(id);
-  const m = { ...tabs() };
-  delete m[id];
-  tabs.set(m);
-  forgetIncognitoWindowResidence(id);
+  deleteTabEntity(id);
   rememberClosedTab(t);
   scheduleSave();
 }
 
 export function closeTab(id: string) {
-  const t = tabs()[id];
-  if (!t || t.kind !== "normal") return; // pinned/favorites cannot close
-  signalBrowserClose(id);
+  const t = closeableNormalTab(id);
+  if (!t) return; // pinned/favorites cannot close
   const key = panelKey(id);
   const ownerWindow = windowOfTabOrNull(id);
   const panelHost = windowIdHostingPanel(id);
@@ -590,9 +614,9 @@ export function reorderRowsWithinSection(moverIds: string[], insertIndex: number
 // merge every panel of `sourceId` into the first other center group, then
 // collapse the emptied group out of the tree — the inverse of splitting.
 export function unsplitGroup(windowId: WindowId, sourceId: number): boolean {
-  const win = operationWindow(windowId);
-  const l = win?.layout();
-  if (!win || !l) return false;
+  const wl = operationWindowLayout(windowId);
+  if (!wl) return false;
+  const l = wl.l;
   const groups = allGroupsInCenter(l);
   const source = groups.find((g) => g.id === sourceId);
   const target = groups.find((g) => g.id !== sourceId);
@@ -604,31 +628,54 @@ export function unsplitGroup(windowId: WindowId, sourceId: number): boolean {
   }
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(next));
   (copy as any).center = pruneTree((copy as any).center);
-  win.layout.set(copy);
-  win.focusedGroupId.set(target.id as number);
+  wl.win.layout.set(copy);
+  wl.win.focusedGroupId.set(target.id as number);
   scheduleSave();
   return true;
 }
 
-export function moveTabToSplit(id: string, windowId: WindowId, groupId: number, side: "left" | "right" | "top" | "bottom") {
+type MovableTabPlacement = {
+  win: BrowserWindowModel;
+  key: string;
+  l: DockAreaLayout;
+  cur: Tree | null;
+};
+
+function movableTabPlacement(id: string, windowId: WindowId): MovableTabPlacement | null {
   const t = tabs()[id];
   const win = operationWindow(windowId);
-  if (!t || !win || isTabOwnedElsewhere(id, windowId)) return;
+  if (!t || !win || isTabOwnedElsewhere(id, windowId)) return null;
   const key = panelKey(id);
-  let l = win.layout();
-  if (!l) return;
+  const l = win.layout();
+  if (!l) return null;
   const cur = findGroupOfPanel(centerOf(l), key);
-  // meaningless when the tab is alone in the target group already
-  if (cur && cur.id === groupId && (cur.panels ?? []).filter((p: string) => p !== key).length === 0) return;
-  if (cur) l = withPanelRemoved(l, key);
+  return { win, key, l, cur };
+}
+
+function tabMovePlacement(id: string, windowId: WindowId, groupId: number, currentTargetBehavior: "activate" | "split"): MovableTabPlacement | null {
+  const placement = movableTabPlacement(id, windowId);
+  if (!placement) return null;
+  if (placement.cur && placement.cur.id === groupId) {
+    // already active in that group: nothing to do
+    if (currentTargetBehavior === "activate") {
+      activateTab(id, windowId);
+      return null;
+    }
+    // meaningless when the tab is alone in the target group already
+    if ((placement.cur.panels ?? []).filter((p: string) => p !== placement.key).length === 0) return null;
+  }
+  if (placement.cur) placement.l = withPanelRemoved(placement.l, placement.key);
+  return placement;
+}
+
+export function moveTabToSplit(id: string, windowId: WindowId, groupId: number, side: "left" | "right" | "top" | "bottom") {
+  const placement = tabMovePlacement(id, windowId, groupId, "split");
+  if (!placement) return;
   const axis = side === "left" || side === "right" ? "horizontal" : "vertical";
   const after = side === "right" || side === "bottom";
-  const next = withGroupSplitBeside(l, groupId, key, axis, after);
+  const next = withGroupSplitBeside(placement.l, groupId, placement.key, axis, after);
   if (!next || !claimTabInWindow(id, windowId)) return;
-  win.layout.set(next);
-  touchTabMru(id);
-  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
-  scheduleSave();
+  activateTabAfterLayoutChange(placement.win, id, next);
 }
 
 // split the viewport showing `tabId`: a fresh empty tab opens in a new group beside it.
@@ -643,34 +690,16 @@ export function splitViewportWithNewTab(tabId: string, axis: "horizontal" | "ver
   const id = createTab("", { activate: false, incognito: isIncognitoTab(tabs()[tabId]) }, windowId);
   const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
   if (!next || !claimTabInWindow(id, windowId)) return null;
-  win.layout.set(next);
-  touchTabMru(id);
-  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
-  scheduleSave();
+  activateTabAfterLayoutChange(win, id, next);
   return id;
 }
 
 // move a tab into the given group (from another group, or wake+place when sleeping/unplaced), and activate it there.
 export function moveTabToGroup(id: string, windowId: WindowId, groupId: number) {
-  const t = tabs()[id];
-  const win = operationWindow(windowId);
-  if (!t || !win || isTabOwnedElsewhere(id, windowId)) return;
-  const key = panelKey(id);
-  let l = win.layout();
-  if (!l) return;
-  // already active in that group: nothing to do
-  const cur = findGroupOfPanel(centerOf(l), key);
-  if (cur && cur.id === groupId) {
-    activateTab(id, windowId);
-    return;
-  }
-  if (cur) l = withPanelRemoved(l, key);
+  const placement = tabMovePlacement(id, windowId, groupId, "activate");
+  if (!placement) return;
   if (!claimTabInWindow(id, windowId)) return;
-  win.layout.set(withPanelInserted(l, groupId, key));
-  win.focusedGroupId.set(groupId);
-  touchTabMru(id);
-  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
-  scheduleSave();
+  activateTabAfterLayoutChange(placement.win, id, withPanelInserted(placement.l, groupId, placement.key), groupId);
 }
 
 function activatePlacedTabInWindow(id: string, win: BrowserWindowModel, groupId: number, key: string): boolean {
@@ -972,14 +1001,17 @@ function patchSpace(spaceId: string, patch: Partial<Pick<Space, "name" | "icon">
   scheduleSave();
 }
 
+function patchSpaceIfTrimmed(spaceId: string, key: "name" | "icon", value: string) {
+  const trimmed = value.trim();
+  if (trimmed) patchSpace(spaceId, { [key]: trimmed });
+}
+
 export function renameSpace(spaceId: string, name: string) {
-  const trimmed = name.trim();
-  if (trimmed) patchSpace(spaceId, { name: trimmed });
+  patchSpaceIfTrimmed(spaceId, "name", name);
 }
 
 export function setSpaceIcon(spaceId: string, icon: string) {
-  const trimmed = icon.trim();
-  if (trimmed) patchSpace(spaceId, { icon: trimmed });
+  patchSpaceIfTrimmed(spaceId, "icon", icon);
 }
 
 function deleteTargetOf(sps: Space[], index: number): { remaining: Space[]; target: Space } {
@@ -1082,10 +1114,7 @@ export function convertToFavorite(id: string) {
   releaseTabOwnership(id);
   clearTabMedia(id);
   if (dup) {
-    const m = { ...tabs() };
-    delete m[id];
-    tabs.set(m);
-    forgetIncognitoWindowResidence(id);
+    deleteTabEntity(id);
   } else {
     updateTab(id, { kind: "favorite", sleeping: true } as any);
   }
@@ -1113,10 +1142,7 @@ export function removeFavorite(id: string) {
   removePanelFromWindowLayouts(panelKey(id));
   releaseTabOwnership(id);
   clearTabMedia(id);
-  const m = { ...tabs() };
-  delete m[id];
-  tabs.set(m);
-  forgetIncognitoWindowResidence(id);
+  deleteTabEntity(id);
   scheduleSave();
 }
 

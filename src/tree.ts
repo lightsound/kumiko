@@ -32,30 +32,27 @@ export function allGroupsInCenter(l: DockAreaLayout | null): Tree[] {
   return out;
 }
 
-// insert panel key into group (by group id), activating it. Returns new layout (immutable copy).
-export function withPanelInserted(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
+function withPanelInGroup(l: DockAreaLayout, groupId: number, key: string, activate: boolean): DockAreaLayout {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   walkNodes((copy as any).center, (n) => {
     if (n.type === "tabs" && n.id === groupId) {
       n.panels = (n.panels ?? []).filter((p: string) => p !== key);
       n.panels.push(key);
-      n.activeIndex = n.panels.length - 1;
+      if (activate) n.activeIndex = n.panels.length - 1;
     }
   });
   return copy;
 }
 
+// insert panel key into group (by group id), activating it. Returns new layout (immutable copy).
+export function withPanelInserted(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
+  return withPanelInGroup(l, groupId, key, true);
+}
+
 // insert panel key into group (by group id) without activating it: appended
 // last, the active index keeps pointing at the same panel
 export function withPanelAppended(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
-  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  walkNodes((copy as any).center, (n) => {
-    if (n.type === "tabs" && n.id === groupId) {
-      n.panels = (n.panels ?? []).filter((p: string) => p !== key);
-      n.panels.push(key);
-    }
-  });
-  return copy;
+  return withPanelInGroup(l, groupId, key, false);
 }
 
 export function withPanelRemoved(l: DockAreaLayout, key: string): DockAreaLayout {
