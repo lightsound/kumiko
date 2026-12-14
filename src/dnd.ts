@@ -2,7 +2,7 @@
 // hit-testing, and the shifting-placeholder reorder model. rows never move with
 // the pointer — the list renders in its would-be order and the overlay carries
 // the dragged row, so nothing can ghost.
-import { signal, type GestureResponderEvent, type ResponderGestureState, type TouchProps, type ViewRef } from "nsh";
+import { signal, type GestureResponderEvent, type ResponderGestureState, type Signal, type TouchProps, type ViewRef } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   tabs, spaces, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
@@ -461,67 +461,120 @@ function eventPoint(e: GestureResponderEvent): DragPoint {
 
 // measurement is async, so a quick release/terminate can happen before the
 // drag state exists; each window's generation invalidates only its own start
-const tabDragGenerations = new Map<WindowId, number>();
-let dragGeometry: TabDragGeometry | null = null;
-
 function nextDragGeneration(generations: Map<WindowId, number>, windowId: WindowId): number {
   const next = (generations.get(windowId) ?? 0) + 1;
   generations.set(windowId, next);
   return next;
 }
 
-function nextTabDragGeneration(windowId: WindowId): number {
-  return nextDragGeneration(tabDragGenerations, windowId);
+// the lifecycle every entity drag shares: measure read-only geometry in
+// parallel, commit it atomically unless the generation was invalidated while
+// awaiting, stream positions through the same hit test, and apply only the
+// entity-specific drop mutation. what differs lives in this config; the
+// generation, ownership, cancellation and commit ordering do not.
+interface DragSessionConfig<D extends { windowId: WindowId }, G extends { windowId: WindowId }, H, C> {
+  state: Signal<D | null>;
+  position: Signal<DragPoint>;
+  measure: (windowId: WindowId, id: string) => Promise<G>;
+  idOf: (drag: D) => string;
+  captureStart?: (selection?: DragSelection) => C;
+  createState: (windowId: WindowId, id: string, captured: C) => D;
+  hitTest: (geometry: G, point: DragPoint, id: string) => H;
+  updateState: (drag: D, hit: H) => D | null;
+  drop: (windowId: WindowId, id: string, hit: H) => void;
 }
 
-function clearOwnedTabDrag(windowId: WindowId) {
-  if (dragGeometry?.windowId === windowId) dragGeometry = null;
-  if (tabDrag()?.windowId === windowId) tabDrag.set(null);
+interface DragSession {
+  start: (windowId: WindowId, id: string, point: DragPoint, selection?: DragSelection) => Promise<void>;
+  currentId: (windowId: WindowId) => string | null;
+  update: (windowId: WindowId, id: string, point: DragPoint) => void;
+  finish: (windowId: WindowId, id: string) => void;
+  cancel: (windowId: WindowId) => void;
+  retire: (windowId: WindowId) => void;
 }
 
-async function startTabDrag(windowId: WindowId, tabId: string, point: DragPoint, selection?: DragSelection) {
-  const selectedTabIds = new Set(selection?.() ?? []);
-  const generation = nextTabDragGeneration(windowId);
-  // measure read-only geometry in parallel, then commit it atomically: a
-  // stale start invalidated while awaiting must not overwrite a newer drag
-  const geometry = await measureTabDragGeometry(windowId, tabId);
-  if (generation !== tabDragGenerations.get(windowId)) return;
-  dragGeometry = geometry;
-  const t = tabs()[tabId];
-  tabDragPos.set(point);
-  tabDrag.set({
-    windowId,
-    tabId,
-    title: t ? t.title || t.url || "New tab" : "?",
-    target: null,
-    reorder: null,
-    selectedTabIds,
-  });
+function createDragSession<D extends { windowId: WindowId }, G extends { windowId: WindowId }, H, C>(
+  config: DragSessionConfig<D, G, H, C>,
+): DragSession {
+  let geometry: G | null = null;
+  const generations = new Map<WindowId, number>();
+  const nextGeneration = (windowId: WindowId) => nextDragGeneration(generations, windowId);
+
+  function clearOwned(windowId: WindowId) {
+    if (geometry?.windowId === windowId) geometry = null;
+    if (config.state()?.windowId === windowId) config.state.set(null);
+  }
+
+  async function start(windowId: WindowId, id: string, point: DragPoint, selection?: DragSelection) {
+    const captured = config.captureStart?.(selection) as C;
+    const generation = nextGeneration(windowId);
+    const measured = await config.measure(windowId, id);
+    if (generation !== generations.get(windowId)) return;
+    geometry = measured;
+    config.position.set(point);
+    config.state.set(config.createState(windowId, id, captured));
+  }
+
+  function update(windowId: WindowId, id: string, point: DragPoint) {
+    const context = dragContext(config.state(), geometry, windowId);
+    if (!context || config.idOf(context.drag) !== id) return;
+    config.position.set({ x: point.x, y: point.y });
+    const hit = config.hitTest(context.geometry, point, id);
+    const next = config.updateState(context.drag, hit);
+    if (next) config.state.set(next);
+  }
+
+  function finish(windowId: WindowId, id: string) {
+    nextGeneration(windowId);
+    const context = dragContext(config.state(), geometry, windowId);
+    if (context && config.idOf(context.drag) === id) {
+      config.drop(windowId, id, config.hitTest(context.geometry, config.position(), id));
+    }
+    clearOwned(windowId);
+  }
+
+  function cancel(windowId: WindowId) {
+    nextGeneration(windowId);
+    clearOwned(windowId);
+  }
+
+  function currentId(windowId: WindowId): string | null {
+    const drag = ownedByWindow(config.state(), windowId);
+    return drag ? config.idOf(drag) : null;
+  }
+
+  function retire(windowId: WindowId) {
+    cancel(windowId);
+    generations.delete(windowId);
+  }
+
+  return { start, currentId, update, finish, cancel, retire };
 }
 
-function updateTabDrag(windowId: WindowId, tabId: string, point: DragPoint) {
-  const cur = tabDrag();
-  const geometry = dragGeometry;
-  const context = dragContext(cur, geometry, windowId);
-  if (!context || context.drag.tabId !== tabId) return;
-  const x = point.x;
-  const y = point.y;
-  tabDragPos.set({ x, y });
-  const { target, reorder } = hitTestTabDrag(context.geometry, x, y, tabId);
-  const sameTarget = (context.drag.target?.kind ?? null) === (target?.kind ?? null) && (context.drag.target?.groupId ?? null) === (target?.groupId ?? null);
-  const sameReorder = (context.drag.reorder?.section ?? null) === (reorder?.section ?? null) && (context.drag.reorder?.index ?? null) === (reorder?.index ?? null);
-  if (!sameTarget || !sameReorder) tabDrag.set({ ...context.drag, target, reorder });
-}
-
-function finishTabDrag(windowId: WindowId, tabId: string) {
-  nextTabDragGeneration(windowId);
-  const d = tabDrag();
-  const geometry = dragGeometry;
-  const context = dragContext(d, geometry, windowId);
-  if (context?.drag.tabId === tabId) {
-    const x = tabDragPos().x;
-    const y = tabDragPos().y;
-    const { target, reorder } = hitTestTabDrag(context.geometry, x, y, tabId);
+const tabDragSession = createDragSession<TabDragState, TabDragGeometry, TabDragHit, Set<string>>({
+  state: tabDrag,
+  position: tabDragPos,
+  measure: measureTabDragGeometry,
+  idOf: (drag) => drag.tabId,
+  captureStart: (selection) => new Set(selection?.() ?? []),
+  createState: (windowId, tabId, selectedTabIds) => {
+    const t = tabs()[tabId];
+    return {
+      windowId,
+      tabId,
+      title: t ? t.title || t.url || "New tab" : "?",
+      target: null,
+      reorder: null,
+      selectedTabIds,
+    };
+  },
+  hitTest: (geometry, point, tabId) => hitTestTabDrag(geometry, point.x, point.y, tabId),
+  updateState: (drag, { target, reorder }) => {
+    const sameTarget = (drag.target?.kind ?? null) === (target?.kind ?? null) && (drag.target?.groupId ?? null) === (target?.groupId ?? null);
+    const sameReorder = (drag.reorder?.section ?? null) === (reorder?.section ?? null) && (drag.reorder?.index ?? null) === (reorder?.index ?? null);
+    return sameTarget && sameReorder ? null : { ...drag, target, reorder };
+  },
+  drop: (windowId, tabId, { target, reorder }) => {
     if (target) {
       if (target.kind === "favorite") { for (const id of currentDragMovers(tabId)) convertToFavorite(id); }
       else if (target.kind === "join") moveTabToGroup(tabId, windowId, target.groupId);
@@ -543,14 +596,8 @@ function finishTabDrag(windowId: WindowId, tabId: string) {
         );
       }
     }
-  }
-  clearOwnedTabDrag(windowId);
-}
-
-function cancelTabDrag(windowId: WindowId) {
-  nextTabDragGeneration(windowId);
-  clearOwnedTabDrag(windowId);
-}
+  },
+});
 
 const DRAG_ACTIVATION_DISTANCE = 3;
 const dragClaimed = (g: ResponderGestureState) => Math.abs(g.dx) > DRAG_ACTIVATION_DISTANCE || Math.abs(g.dy) > DRAG_ACTIVATION_DISTANCE;
@@ -562,10 +609,10 @@ const dragClaimed = (g: ResponderGestureState) => Math.abs(g.dx) > DRAG_ACTIVATI
 export function viewportHandleDragHandlers(windowId: WindowId, tabId: string, selection?: DragSelection): TouchProps {
   return {
     onMoveShouldSetResponder: (_e, g) => dragClaimed(g),
-    onResponderGrant: (e) => { void startTabDrag(windowId, tabId, eventPoint(e), selection); return true; },
-    onResponderMove: (e) => { updateTabDrag(windowId, tabId, eventPoint(e)); },
-    onResponderRelease: () => { finishTabDrag(windowId, tabId); },
-    onResponderTerminate: () => { cancelTabDrag(windowId); },
+    onResponderGrant: (e) => { void tabDragSession.start(windowId, tabId, eventPoint(e), selection); return true; },
+    onResponderMove: (e) => { tabDragSession.update(windowId, tabId, eventPoint(e)); },
+    onResponderRelease: () => { tabDragSession.finish(windowId, tabId); },
+    onResponderTerminate: () => { tabDragSession.cancel(windowId); },
   };
 }
 
@@ -639,18 +686,18 @@ export function rowDragTouchHandlers(windowId: WindowId, tabId: string): TouchPr
   return dragSourceTouchHandlers(rowDragSource, windowId, tabId);
 }
 
-function tabDragLifecycle(windowId: WindowId): DragLifecycle {
+function sessionDragLifecycle(windowId: WindowId, session: DragSession): DragLifecycle {
   return {
-    start: (id, p, selection) => void startTabDrag(windowId, id, p, selection),
-    currentId: () => tabDragForWindow(windowId)?.tabId ?? null,
-    update: (id, p) => updateTabDrag(windowId, id, p),
-    finish: (id) => finishTabDrag(windowId, id),
-    cancel: () => cancelTabDrag(windowId),
+    start: (id, p, selection) => void session.start(windowId, id, p, selection),
+    currentId: () => session.currentId(windowId),
+    update: (id, p) => session.update(windowId, id, p),
+    finish: (id) => session.finish(windowId, id),
+    cancel: () => session.cancel(windowId),
   };
 }
 
 export function rowDragHandlers(windowId: WindowId, selection?: DragSelection): TouchProps {
-  return containerDragHandlers(rowDragSource, windowId, tabDragLifecycle(windowId), selection);
+  return containerDragHandlers(rowDragSource, windowId, sessionDragLifecycle(windowId, tabDragSession), selection);
 }
 
 // rows in their would-be order while a drag hovers a reorder: the movers leave
@@ -698,13 +745,6 @@ export interface SpaceDragGeometry {
 
 const SPACE_TILE_PITCH = 52; // 44px tile + 8px gap, the measurement fallback
 const SPACE_SLACK = 16; // the territory grows this much past the grid's edges
-let spaceGeometry: SpaceDragGeometry | null = null;
-// measurement is async; each window's generation invalidates only its own start
-const spaceDragGenerations = new Map<WindowId, number>();
-
-function nextSpaceDragGeneration(windowId: WindowId): number {
-  return nextDragGeneration(spaceDragGenerations, windowId);
-}
 
 async function measureSpaceTiles(registry: WindowDragRegistry) {
   const ms = await measureRegisteredRefs(spaces(), registry.spaceRefs);
@@ -742,64 +782,26 @@ export function hitTestSpaceReorder(geometry: SpaceDragGeometry, x: number, y: n
   return index === home ? null : index;
 }
 
-async function startSpaceDrag(windowId: WindowId, spaceId: string, point: DragPoint) {
-  const generation = nextSpaceDragGeneration(windowId);
-  const geometry = await measureSpaceDragGeometry(windowId);
-  if (generation !== spaceDragGenerations.get(windowId)) return;
-  spaceGeometry = geometry;
-  spaceDragPos.set(point);
-  spaceDrag.set({ windowId, spaceId, index: null });
-}
-
-function updateSpaceDrag(windowId: WindowId, spaceId: string, point: DragPoint) {
-  const cur = spaceDrag();
-  const geometry = spaceGeometry;
-  const context = dragContext(cur, geometry, windowId);
-  if (!context || context.drag.spaceId !== spaceId) return;
-  spaceDragPos.set(point);
-  const index = hitTestSpaceReorder(context.geometry, point.x, point.y, spaceId);
-  if (index !== context.drag.index) spaceDrag.set({ ...context.drag, index });
-}
-
-function clearOwnedSpaceDrag(windowId: WindowId) {
-  if (spaceGeometry?.windowId === windowId) spaceGeometry = null;
-  if (spaceDrag()?.windowId === windowId) spaceDrag.set(null);
-}
-
-function finishSpaceDrag(windowId: WindowId, spaceId: string) {
-  nextSpaceDragGeneration(windowId);
-  const d = spaceDrag();
-  const geometry = spaceGeometry;
-  const context = dragContext(d, geometry, windowId);
-  if (context?.drag.spaceId === spaceId) {
-    const index = hitTestSpaceReorder(context.geometry, spaceDragPos().x, spaceDragPos().y, spaceId);
+const spaceDragSession = createDragSession<SpaceDragState, SpaceDragGeometry, number | null, undefined>({
+  state: spaceDrag,
+  position: spaceDragPos,
+  measure: (windowId) => measureSpaceDragGeometry(windowId),
+  idOf: (drag) => drag.spaceId,
+  createState: (windowId, spaceId) => ({ windowId, spaceId, index: null }),
+  hitTest: (geometry, point, spaceId) => hitTestSpaceReorder(geometry, point.x, point.y, spaceId),
+  updateState: (drag, index) => (index === drag.index ? null : { ...drag, index }),
+  drop: (_windowId, spaceId, index) => {
     if (index != null) reorderSpaces(spaceId, index);
-  }
-  clearOwnedSpaceDrag(windowId);
-}
-
-function cancelSpaceDrag(windowId: WindowId) {
-  nextSpaceDragGeneration(windowId);
-  clearOwnedSpaceDrag(windowId);
-}
+  },
+});
 
 const spaceDragSource: { current: TrackedDragSource | null } = { current: null };
 export function spaceDragTouchHandlers(windowId: WindowId, spaceId: string): TouchProps {
   return dragSourceTouchHandlers(spaceDragSource, windowId, spaceId);
 }
 
-function spaceDragLifecycle(windowId: WindowId): DragLifecycle {
-  return {
-    start: (id, p) => void startSpaceDrag(windowId, id, p),
-    currentId: () => spaceDragForWindow(windowId)?.spaceId ?? null,
-    update: (id, p) => updateSpaceDrag(windowId, id, p),
-    finish: (id) => finishSpaceDrag(windowId, id),
-    cancel: () => cancelSpaceDrag(windowId),
-  };
-}
-
 export function spaceGridDragHandlers(windowId: WindowId): TouchProps {
-  return containerDragHandlers(spaceDragSource, windowId, spaceDragLifecycle(windowId));
+  return containerDragHandlers(spaceDragSource, windowId, sessionDragLifecycle(windowId, spaceDragSession));
 }
 
 // spaces in their would-be order while a drag hovers a reorder, same model as
@@ -819,10 +821,8 @@ export function cleanupWindowDragState(windowId: WindowId) {
   windowDragRegistries.delete(windowId);
   dockDragPreviewCounts.delete(windowId);
   setDockDragActive(windowId, false);
-  cancelTabDrag(windowId);
-  cancelSpaceDrag(windowId);
+  tabDragSession.retire(windowId);
+  spaceDragSession.retire(windowId);
   if (rowDragSource.current?.windowId === windowId) rowDragSource.current = null;
   if (spaceDragSource.current?.windowId === windowId) spaceDragSource.current = null;
-  tabDragGenerations.delete(windowId);
-  spaceDragGenerations.delete(windowId);
 }
