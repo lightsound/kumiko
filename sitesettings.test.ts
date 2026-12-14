@@ -4,18 +4,23 @@ import {
   rememberSiteZoom, siteZoomForUrl, rememberSitePermission, handleSitePermissionEvent,
   forgetSiteSettings, resetSiteSettingsForTests,
 } from "./src/sitesettings";
-import { tabs, spaces, activeSpaceId, layout, focusedGroupId, closedStack, tabMru, type TabEntity } from "./src/state";
+import { tabs, spaces, closedStack, tabMru, type TabEntity } from "./src/state";
 import { createTab, updateTab, zoomTab } from "./src/store";
 import { forgetFocusedSiteSettings } from "./src/ui";
 import { webRefs } from "./src/panels/viewport";
+import { ensureMainBrowserWindow } from "./src/windows";
 import { v5StorageOf } from "./test-persistence-seed";
+
+function mainWindow() {
+  return ensureMainBrowserWindow();
+}
 
 function resetBrowser() {
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
+  mainWindow().activeSpaceId.set("s1");
+  mainWindow().layout.set(null);
+  mainWindow().focusedGroupId.set(null);
   closedStack.set([]);
   tabMru.set([]);
   webRefs.clear();
@@ -169,8 +174,8 @@ test("incognito zoom remains tab-local and never touches persistent memory", () 
 test("forget focused site settings clears stored memory and live native session memory", () => {
   resetBrowser();
   const id = createTab("https://example.com/a", { activate: false }, "main");
-  layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
-  focusedGroupId.set(2);
+  mainWindow().layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
+  mainWindow().focusedGroupId.set(2);
   expect(rememberSiteZoom("https://example.com", 1.4)).toBe(true);
   expect(rememberSitePermission("https://example.com", "notification", "allow")).toBe(true);
   const forgotten: string[] = [];
@@ -184,8 +189,8 @@ test("forget focused site settings clears stored memory and live native session 
 test("forget focused site settings is unavailable for private or non-persistable tabs", () => {
   resetBrowser();
   const id = createTab("file:///tmp/page.html", { activate: false, incognito: true }, "main");
-  layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
-  focusedGroupId.set(2);
+  mainWindow().layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
+  mainWindow().focusedGroupId.set(2);
   expect(forgetFocusedSiteSettings("main")).toBe(null);
 });
 

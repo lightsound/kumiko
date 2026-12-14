@@ -5,7 +5,7 @@ import { requestWindowClose } from "./closeflow";
 import { cleanupWindowDragState } from "./dnd";
 import { saveNow } from "./persist";
 import { allGroupsInCenter, createTab, panelKey } from "./store";
-import { activeSpaceId, focusedGroupId, layout, spaces } from "./state";
+import { spaces } from "./state";
 import {
   claimTabInWindow, createBrowserWindowModel, ensureMainBrowserWindow, lastFocusedBrowserWindowId,
   noteBrowserWindowFocused, orderedWindowModels, registerBrowserWindow, releaseTabsOfWindow,
@@ -28,7 +28,7 @@ function allocateBrowserWindowId(): WindowId {
 
 function freshWindowSpaceId(): string {
   const preferred = windowModels()[lastFocusedBrowserWindowId()] ?? windowModels().main;
-  return preferred?.activeSpaceId() || spaces()[0]?.id || activeSpaceId();
+  return preferred?.activeSpaceId() || spaces()[0]?.id || "";
 }
 
 function prepareFreshTabLayout(model: BrowserWindowModel) {
@@ -92,8 +92,6 @@ export function openRestoredBrowserWindows(windows: readonly { id: WindowId }[])
 
 function resetFreshMainWindowModel(model: BrowserWindowModel) {
   if (!spaces().some((space) => space.id === model.activeSpaceId())) model.activeSpaceId.set(spaces()[0]?.id ?? "");
-  layout.set(null);
-  focusedGroupId.set(null);
   model.arrangementsBySpace.set({});
   model.selectedTabIds.set(new Set());
   model.selectionAnchor.set(null);
@@ -119,11 +117,6 @@ export function openNewBrowserWindow(): WindowId {
   return windowId;
 }
 
-function resetClosedMainWindowState() {
-  layout.set(null);
-  focusedGroupId.set(null);
-}
-
 function finalizeBrowserWindowClose(windowId: WindowId): BrowserWindowModel | null {
   if (!windowModels()[windowId]) return null;
   releaseTabsOfWindow(windowId);
@@ -131,7 +124,6 @@ function finalizeBrowserWindowClose(windowId: WindowId): BrowserWindowModel | nu
   if (!model) return null;
   listenedBrowserWindows.delete(windowId);
   cleanupWindowDragState(windowId);
-  if (windowId === "main") resetClosedMainWindowState();
   saveNow();
   return model;
 }

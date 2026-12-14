@@ -1,5 +1,5 @@
 import { test, expect } from "nsh/test";
-import { activeSpaceId, focusedGroupId, layout, spaces, tabs, type TabEntity } from "./src/state";
+import { spaces, tabs, type TabEntity } from "./src/state";
 import { openCommandBar } from "./src/ui";
 import { selectRangeTo, tabRowOwnershipState } from "./src/uistate";
 import {
@@ -14,9 +14,6 @@ const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
 function reset() {
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
   resetWindowRegistryForTests();
 }
 

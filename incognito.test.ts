@@ -1,9 +1,10 @@
 import { test, expect } from "nsh/test";
-import { tabs, spaces, activeSpaceId, layout, closedStack, tabMru, type TabEntity } from "./src/state";
+import { tabs, spaces, closedStack, tabMru, type TabEntity } from "./src/state";
 import { history, recordVisit, updateVisitTitle } from "./src/history";
 import { sessionSnapshot } from "./src/persist";
 import { closeTab, createTab, createTabsBelow, duplicateTab, openUrlInNewTab, reopenClosedTab, splitViewportWithNewTab } from "./src/store";
 import { autoSleepDueIds } from "./src/autosleep";
+import { ensureMainBrowserWindow } from "./src/windows";
 
 const ent = (id: string, url: string, extra: Record<string, unknown> = {}): TabEntity => ({
   id, url, title: id.toUpperCase(), kind: "normal", spaceId: "s1", sleeping: false,
@@ -15,11 +16,15 @@ const layoutWith = (groups: any[]) => ({
   center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
 });
 
+function mainWindow() {
+  return ensureMainBrowserWindow();
+}
+
 function reset() {
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
+  mainWindow().activeSpaceId.set("s1");
+  mainWindow().layout.set(null);
   closedStack.set([]);
   tabMru.set([]);
   history.set([]);
@@ -88,7 +93,7 @@ test("closing a private tab removes it without a reopenable closed-stack entry",
     n1: ent("n1", "https://normal.example", { order: 1 }),
     p1: ent("p1", "https://private.example", { order: 2, incognito: true }),
   });
-  layout.set(layoutWith([group(2, ["tab:n1", "tab:p1"], 1)]) as any);
+  mainWindow().layout.set(layoutWith([group(2, ["tab:n1", "tab:p1"], 1)]) as any);
 
   closeTab("p1");
 
@@ -101,7 +106,7 @@ test("closing a private tab removes it without a reopenable closed-stack entry",
 test("private browsing propagates at birth to child, duplicate, split and pasted-below tabs", () => {
   reset();
   tabs.set({ p1: ent("p1", "https://private.example", { incognito: true }) });
-  layout.set(layoutWith([group(2, ["tab:p1"], 0)]) as any);
+  mainWindow().layout.set(layoutWith([group(2, ["tab:p1"], 0)]) as any);
 
   const child = openUrlInNewTab("https://child.example", "p1");
   const duplicate = duplicateTab("p1");

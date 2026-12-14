@@ -1,13 +1,13 @@
 import { test, expect } from "nsh/test";
 import {
-  activeSpaceId, focusedGroupId, layout, spaces, tabMru, tabs, type TabEntity,
+  spaces, tabMru, tabs, type TabEntity,
 } from "./src/state";
 import {
   activateTab, allGroupsInCenter, autoSleepDue, closeTab, createTab, focusedActiveTabId, moveTabToGroup, openUrlInNewTab, panelKey,
   sleepTab, switchSpace, targetGroupId,
 } from "./src/store";
 import {
-  browserPanelKeysInLayout, createBrowserWindowModel, ownerOfTab, registerBrowserWindow,
+  browserPanelKeysInLayout, createBrowserWindowModel, ensureMainBrowserWindow, ownerOfTab, registerBrowserWindow,
   resetWindowRegistryForTests, tabOwners, unregisterBrowserWindow, windowModels,
 } from "./src/windows";
 
@@ -26,8 +26,14 @@ function centerKeys(current: any): string[] {
   return allGroupsInCenter(current).flatMap((g) => (g.panels ?? []) as string[]);
 }
 
+function mainWindow() {
+  const main = ensureMainBrowserWindow();
+  if (!main.activeSpaceId()) main.activeSpaceId.set("s1");
+  return main;
+}
+
 function twoWindowFixture() {
-  const main = registerBrowserWindow(createBrowserWindowModel("main"));
+  const main = mainWindow();
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
   main.layout.set(layoutWith([group(2, [], 0)]));
   win2.layout.set(layoutWith([group(4, [], 0)]));
@@ -39,9 +45,6 @@ function twoWindowFixture() {
 function reset() {
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
   tabMru.set([]);
   resetWindowRegistryForTests();
 }
@@ -64,16 +67,16 @@ test("one-window target and focused-active tab follow the tracked group before f
     other: ent("other"),
     hidden: ent("hidden", { spaceId: "s2" }),
   });
-  layout.set(layoutWith([
+  mainWindow().layout.set(layoutWith([
     group(2, ["tab:hidden"], 0),
     group(3, ["tab:visible", "tab:other"], 1),
   ]));
-  focusedGroupId.set(2);
+  mainWindow().focusedGroupId.set(2);
 
   expect(targetGroupId("main")).toBe(3);
   expect(focusedActiveTabId("main")).toBe("hidden");
 
-  focusedGroupId.set(99);
+  mainWindow().focusedGroupId.set(99);
   expect(targetGroupId("main")).toBe(3);
   expect(focusedActiveTabId("main")).toBe("hidden");
 });
@@ -85,33 +88,33 @@ test("one-window activation activates an awake panel and wakes a sleeping tab in
     second: ent("second"),
     sleepy: ent("sleepy", { sleeping: true }),
   });
-  layout.set(layoutWith([group(2, ["tab:first", "tab:second"], 0)]));
+  mainWindow().layout.set(layoutWith([group(2, ["tab:first", "tab:second"], 0)]));
 
   activateTab("second", "main");
 
-  const centerGroup = allGroupsInCenter(layout())[0];
+  const centerGroup = allGroupsInCenter(mainWindow().layout())[0];
   expect(centerGroup.activeIndex).toBe(1);
-  expect(focusedGroupId()).toBe(2);
+  expect(mainWindow().focusedGroupId()).toBe(2);
   expect(tabMru()[0]).toBe("second");
 
   activateTab("sleepy", "main");
 
   expect(tabs().sleepy.sleeping).toBe(false);
-  expect(allGroupsInCenter(layout())[0].panels).toEqual(["tab:first", "tab:second", "tab:sleepy"]);
-  expect(allGroupsInCenter(layout())[0].activeIndex).toBe(2);
+  expect(allGroupsInCenter(mainWindow().layout())[0].panels).toEqual(["tab:first", "tab:second", "tab:sleepy"]);
+  expect(allGroupsInCenter(mainWindow().layout())[0].activeIndex).toBe(2);
   expect(tabMru()[0]).toBe("sleepy");
 });
 
 test("one-window link opening falls back to the single layout when the source is unowned", () => {
   reset();
   tabs.set({ source: ent("source") });
-  layout.set(layoutWith([group(10, ["tab:source"], 0)]));
+  mainWindow().layout.set(layoutWith([group(10, ["tab:source"], 0)]));
 
   const child = openUrlInNewTab("https://child.example", "source");
 
   expect(child).not.toBe(null);
-  expect(allGroupsInCenter(layout())[0].panels).toEqual(["tab:source", panelKey(child!)]);
-  expect(allGroupsInCenter(layout())[0].activeIndex).toBe(1);
+  expect(allGroupsInCenter(mainWindow().layout())[0].panels).toEqual(["tab:source", panelKey(child!)]);
+  expect(allGroupsInCenter(mainWindow().layout())[0].activeIndex).toBe(1);
 });
 
 test("one-window space switching round-trips the visible arrangement and keeps other-space tabs parked", () => {
@@ -124,23 +127,23 @@ test("one-window space switching round-trips the visible arrangement and keeps o
     a: ent("a"),
     b: ent("b", { spaceId: "s2", order: 2 }),
   });
-  layout.set(layoutWith([
+  mainWindow().layout.set(layoutWith([
     group(2, ["tab:a"], 0),
     group(3, ["tab:b"], 0),
   ]));
 
   switchSpace("main", "s2");
 
-  let groups = allGroupsInCenter(layout());
-  expect(activeSpaceId()).toBe("s2");
+  let groups = allGroupsInCenter(mainWindow().layout());
+  expect(mainWindow().activeSpaceId()).toBe("s2");
   expect(groups[0].panels).toEqual(["tab:b"]);
   expect(groups.flatMap((g) => g.panels ?? [])).toContain("tab:a");
   expect(windowModels().main.arrangementsBySpace().s1).toEqual([["tab:a"]]);
 
   switchSpace("main", "s1");
 
-  groups = allGroupsInCenter(layout());
-  expect(activeSpaceId()).toBe("s1");
+  groups = allGroupsInCenter(mainWindow().layout());
+  expect(mainWindow().activeSpaceId()).toBe("s1");
   expect(groups[0].panels).toEqual(["tab:a"]);
   expect(groups.flatMap((g) => g.panels ?? [])).toContain("tab:b");
   expect(windowModels().main.arrangementsBySpace().s2).toEqual([["tab:b"]]);
@@ -152,7 +155,7 @@ test("closeTab and sleepTab release ownership synchronously with layout removal"
     closing: ent("closing"),
     napping: ent("napping"),
   });
-  layout.set(layoutWith([
+  mainWindow().layout.set(layoutWith([
     group(2, ["tab:closing"], 0),
     group(3, ["tab:napping"], 0),
   ]));
@@ -160,11 +163,11 @@ test("closeTab and sleepTab release ownership synchronously with layout removal"
 
   closeTab("closing");
   expect(ownerOfTab("closing")).toBe(null);
-  expect(centerKeys(layout())).not.toContain("tab:closing");
+  expect(centerKeys(mainWindow().layout())).not.toContain("tab:closing");
 
   sleepTab("napping");
   expect(ownerOfTab("napping")).toBe(null);
-  expect(centerKeys(layout())).not.toContain("tab:napping");
+  expect(centerKeys(mainWindow().layout())).not.toContain("tab:napping");
   expect(tabs().napping.sleeping).toBe(true);
 });
 

@@ -3,7 +3,7 @@
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, Tree } from "./tree";
 import {
-  TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted,
+  TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, booted,
   isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, panelsOptionsForSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
@@ -27,7 +27,7 @@ import type { DockAreaLayout } from "nsh/base";
 // consumers keep a single import site: the domain modules re-export through here
 export { centerOf, findGroupOfPanel, allGroupsInCenter };
 export {
-  tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
+  tabs, tabLoadErrors, spaces, booted, panelKey, tabIdOf,
   newNodeId, panelsOptionsForSpace, scheduleSave, bootstrap, closedStack, touchTabMru, history,
 };
 export type { TabEntity, Space, TabKind, TabLoadError };
@@ -150,6 +150,10 @@ function operationWindows(): BrowserWindowModel[] {
   const models = orderedWindowModels();
   if (models.length || mainBrowserWindowSuppressed()) return models;
   return [ensureMainBrowserWindow()];
+}
+
+function fallbackActiveSpaceId(): string {
+  return windowModels().main?.activeSpaceId() ?? spaces()[0]?.id ?? "";
 }
 
 function panelVisibleInWindow(key: string, win: BrowserWindowModel): boolean {
@@ -320,7 +324,7 @@ function appendTabInGroup(tabId: string, windowId: WindowId, groupId: number): b
 export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string; activate?: boolean; incognito?: boolean } = {}, windowId: WindowId) {
   const win = operationWindow(windowId);
   const id = newId();
-  const spaceId = opts.spaceId ?? win?.activeSpaceId() ?? activeSpaceId();
+  const spaceId = opts.spaceId ?? win?.activeSpaceId() ?? fallbackActiveSpaceId();
   const ent: TabEntity = {
     id,
     url,
@@ -1128,7 +1132,7 @@ export function addFavorite(url: string, title: string) {
   }
   const id = newId();
   const ent: TabEntity = {
-    id, url, title, kind: "favorite", spaceId: activeSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "",
+    id, url, title, kind: "favorite", spaceId: fallbackActiveSpaceId(), sleeping: true, scrollY: 0, lastActiveAt: 0, order: newOrder(), favicon: "",
     ...birthZoomPatch(url, false),
   };
   tabs.set({ ...tabs(), [id]: ent });

@@ -1,5 +1,5 @@
 import { test, expect } from "nsh/test";
-import { activeSpaceId, focusedGroupId, layout, spaces, tabMru, tabs, type TabEntity } from "./src/state";
+import { spaces, tabMru, tabs, type TabEntity } from "./src/state";
 import {
   handleCloseProbeResult, resetCloseFlowStateForTests, setCloseFlowHooksForTests,
 } from "./src/closeflow";
@@ -49,9 +49,6 @@ function reset() {
   webRefs.clear();
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
   tabMru.set([]);
 }
 

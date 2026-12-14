@@ -11,7 +11,7 @@ import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
 import { VAULT_CAPTURE_SCRIPT } from "./src/vaultcapture";
 import { handleWebNotification, webNotificationDiagnostics, type WebNotificationAck } from "./src/webnotifications";
 import { NAV_BRIDGE_SCRIPT, externalOpenPrompts, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, resetExternalOpenStateForTests, type ExternalOpenDeps, type ExternalOpenPrompt } from "./src/webnav";
-import { tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
+import { tabs, tabLoadErrors, spaces, panelKey, setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce } from "./src/store";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "./src/errorpage";
 import { SITE_SETTINGS_KEY, forgetSiteSettings, handleSitePermissionEvent, loadSiteSettings, rememberSitePermission, rememberSiteZoom, sitePermissionSnapshot, siteSettings } from "./src/sitesettings";
 import { webRefs } from "./src/webrefs";
@@ -424,7 +424,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function seedIntegrationStore() {
-  ensureMainBrowserWindow();
+  const main = ensureMainBrowserWindow();
   tabLoadErrors.set({});
   tabs.set({
     [SOURCE_TAB_ID]: {
@@ -441,9 +441,9 @@ function seedIntegrationStore() {
     },
   });
   spaces.set([{ id: "integration-space", name: "Integration", icon: "I", arrangement: null }]);
-  activeSpaceId.set("integration-space");
-  focusedGroupId.set(10);
-  layout.set({
+  main.activeSpaceId.set("integration-space");
+  main.focusedGroupId.set(10);
+  main.layout.set({
     center: {
       type: "split", id: 1, axis: "horizontal",
       children: [{ type: "tabs", id: 10, panels: [panelKey(SOURCE_TAB_ID)], activeIndex: 0 }],
@@ -457,7 +457,7 @@ function tabIdWithUrl(url: string): string | null {
 }
 
 function activePanel(): string {
-  const group = (layout() as any).center.children[0];
+  const group = (ensureMainBrowserWindow().layout() as any).center.children[0];
   return group.panels[group.activeIndex];
 }
 

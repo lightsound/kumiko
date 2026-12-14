@@ -4,9 +4,10 @@ import { installGeolocationBridge } from "./src/geolocation";
 import { installNotificationBridge } from "./src/notificationshim";
 import { installVaultCaptureBridge } from "./src/vaultcapture";
 import {
-  tabs, spaces, activeSpaceId, layout, focusedGroupId, panelKey,
+  tabs, spaces, panelKey,
   allGroupsInCenter, openUrlInNewTab,
 } from "./src/store";
+import { ensureMainBrowserWindow } from "./src/windows";
 
 test("classifyNavUrl routes web, external and blocked schemes", () => {
   expect(classifyNavUrl("https://a.example/x")).toBe("tab");
@@ -153,12 +154,16 @@ const ent = (id: string, order: number) => ({
   spaceId: "s1", sleeping: false, scrollY: 0, lastActiveAt: 1, order, favicon: "",
 });
 
+function mainWindow() {
+  return ensureMainBrowserWindow();
+}
+
 function seed() {
   tabs.set({ s1: ent("s1", 1), s2: ent("s2", 2), s3: ent("s3", 3) });
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  focusedGroupId.set(20);
-  layout.set({
+  mainWindow().activeSpaceId.set("s1");
+  mainWindow().focusedGroupId.set(20);
+  mainWindow().layout.set({
     center: {
       type: "split", id: 1, axis: "horizontal",
       children: [
@@ -170,7 +175,7 @@ function seed() {
   } as any);
 }
 
-const group = (id: number) => allGroupsInCenter(layout()).find((g) => g.id === id);
+const group = (id: number) => allGroupsInCenter(mainWindow().layout()).find((g) => g.id === id);
 
 test("openUrlInNewTab places the tab in the source tab's group", () => {
   seed();
@@ -182,7 +187,7 @@ test("openUrlInNewTab places the tab in the source tab's group", () => {
   // foreground: the new panel is active in its own group, not the focused one
   expect(g.panels[g.activeIndex]).toBe(panelKey(id!));
   expect(group(20)!.panels).not.toContain(panelKey(id!));
-  expect(focusedGroupId()).toBe(10);
+  expect(mainWindow().focusedGroupId()).toBe(10);
 });
 
 test("openUrlInNewTab background keeps the active panel", () => {
@@ -192,7 +197,7 @@ test("openUrlInNewTab background keeps the active panel", () => {
   const g = group(10)!;
   expect(g.panels).toContain(panelKey(second!));
   expect(g.panels[g.activeIndex]).toBe(panelKey(first!));
-  expect(focusedGroupId()).toBe(10);
+  expect(mainWindow().focusedGroupId()).toBe(10);
 });
 
 test("openUrlInNewTab returns null for an unknown source tab", () => {

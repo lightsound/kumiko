@@ -2,7 +2,7 @@ import { signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import { Window, focusedWindow, type WindowRef } from "nsh/desktop";
 import {
-  activeSpaceId, arrangementsBySpaceFromSpaces, focusedGroupId, forgetTabMru, isIncognitoTab, layout, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
+  arrangementsBySpaceFromSpaces, forgetTabMru, isIncognitoTab, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
   type TabEntity, type TabLoadError,
 } from "./state";
 import { walkNodes } from "./tree";
@@ -107,10 +107,7 @@ export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {})
   if (existing) return existing;
   return registerBrowserWindow(createBrowserWindowModel("main", {
     ...signals,
-    layout,
-    activeSpaceId,
     arrangementsBySpace: signals.arrangementsBySpace ?? signal(legacyArrangementsBySpace()),
-    focusedGroupId,
   }));
 }
 

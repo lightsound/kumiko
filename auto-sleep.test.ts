@@ -1,8 +1,9 @@
 import { test, expect } from "nsh/test";
-import { tabs, activeSpaceId, layout } from "./src/state";
+import { tabs } from "./src/state";
 import { autoSleepDue } from "./src/store";
 import { downloadingTabs } from "./src/downloads";
 import { mediaPlayingTabs } from "./src/media";
+import { ensureMainBrowserWindow } from "./src/windows";
 
 const NOW = 10_000_000_000;
 const OLD = NOW - 40 * 60 * 1000; // past the 30 minute threshold
@@ -19,6 +20,12 @@ const layoutWith = (groups: any[]) => ({
   center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
 });
 
+function installMainLayout(current: any) {
+  const main = ensureMainBrowserWindow();
+  main.activeSpaceId.set("s1");
+  main.layout.set(current);
+}
+
 // the visible space's group shows "vis"; the parking group after it holds the
 // other space's awake tabs, its own activeIndex panel included
 test("autoSleepDue spares only panels actually on screen", () => {
@@ -32,8 +39,7 @@ test("autoSleepDue spares only panels actually on screen", () => {
     fav: tab("fav", "s2", { kind: "favorite" }),
     asleep: tab("asleep", "s1", { sleeping: true }),
   } as any);
-  activeSpaceId.set("s1");
-  layout.set(layoutWith([
+  installMainLayout(layoutWith([
     group(2, ["tab:vis", "tab:bgS1", "tab:pin", "tab:asleep"], 0),
     group(3, ["tab:parked", "tab:parkedBg", "tab:freshParked", "tab:fav"], 0),
   ]) as any);
@@ -46,8 +52,7 @@ test("autoSleepDue spares a tab with a download in flight", () => {
     dl: tab("dl", "s2"),
     parkedBg: tab("parkedBg", "s2"),
   } as any);
-  activeSpaceId.set("s1");
-  layout.set(layoutWith([group(2, [], 0), group(3, ["tab:dl", "tab:parkedBg"], 0)]) as any);
+  installMainLayout(layoutWith([group(2, [], 0), group(3, ["tab:dl", "tab:parkedBg"], 0)]) as any);
   downloadingTabs.set(new Set(["dl"]));
   expect(autoSleepDue(NOW)).toEqual(["parkedBg"]);
 });
@@ -57,8 +62,7 @@ test("autoSleepDue spares a tab with playing media", () => {
     media: tab("media", "s2"),
     parkedBg: tab("parkedBg", "s2"),
   } as any);
-  activeSpaceId.set("s1");
-  layout.set(layoutWith([group(2, [], 0), group(3, ["tab:media", "tab:parkedBg"], 0)]) as any);
+  installMainLayout(layoutWith([group(2, [], 0), group(3, ["tab:media", "tab:parkedBg"], 0)]) as any);
   downloadingTabs.set(new Set());
   mediaPlayingTabs.set(new Set(["media"]));
   expect(autoSleepDue(NOW)).toEqual(["parkedBg"]);
@@ -67,7 +71,6 @@ test("autoSleepDue spares a tab with playing media", () => {
 
 test("autoSleepDue is empty without a layout", () => {
   tabs.set({ vis: tab("vis", "s1") } as any);
-  activeSpaceId.set("s1");
-  layout.set(null);
+  installMainLayout(null);
   expect(autoSleepDue(NOW)).toEqual([]);
 });

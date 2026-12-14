@@ -13,9 +13,6 @@ import * as KumikoNative from "kumiko-native";
 import { KumikoWebView, type KumikoWebViewNavigation, type KumikoWebViewRef } from "./src/panels/kumiko-webview";
 import { ViewportPanel } from "./src/panels/viewport";
 import {
-  activeSpaceId,
-  focusedGroupId,
-  layout,
   panelKey,
   spaces,
   tabs,
@@ -155,10 +152,11 @@ function makeEntity(spec: HarnessTabSpec): TabEntity {
 }
 
 function seedHarnessTabModel() {
+  const main = ensureMainBrowserWindow();
   tabs.set(Object.fromEntries(TAB_SPECS.map((spec) => [spec.id, makeEntity(spec)])));
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set({
+  main.activeSpaceId.set("s1");
+  main.layout.set({
     center: {
       type: "split",
       id: 1,
@@ -177,7 +175,7 @@ function seedHarnessTabModel() {
     right: { layout: null, size: 0, open: false },
     bottom: { layout: null, size: 0, open: false },
   } as any);
-  focusedGroupId.set(2);
+  main.focusedGroupId.set(2);
   // Seed MRU through the production verb rather than by writing private model
   // state: when the active tab later closes, the store's honest fallback is A.
   activateTab(TAB_A, "main");

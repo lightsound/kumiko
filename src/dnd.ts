@@ -5,7 +5,7 @@
 import { signal, type GestureResponderEvent, type ResponderGestureState, type TouchProps, type ViewRef } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
-  tabs, spaces, activeSpaceId, layout, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
+  tabs, spaces, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
   moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites, reorderSpaces,
 } from "./store";
 import type { Space } from "./store";
@@ -148,9 +148,6 @@ const emptyGridGeometry = (): GridGeometry => ({ left: 0, top: 0, colPitch: 40, 
 function dragWindowSnapshot(windowId: WindowId): { layout: DockAreaLayout | null; activeSpaceId: string } {
   const win = windowModels()[windowId];
   if (win) return { layout: win.layout(), activeSpaceId: win.activeSpaceId() };
-  // the main model shares the legacy one-window signals; keep that same
-  // fallback for direct store-level tests which have not mounted the shell
-  if (windowId === "main") return { layout: layout(), activeSpaceId: activeSpaceId() };
   return { layout: null, activeSpaceId: "" };
 }
 

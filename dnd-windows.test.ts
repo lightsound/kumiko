@@ -1,7 +1,7 @@
 import { test, expect } from "nsh/test";
 import type { ViewRef } from "nsh";
 import {
-  activeSpaceId, focusedGroupId, layout, spaces, tabs, type TabEntity,
+  spaces, tabs, type TabEntity,
 } from "./src/state";
 import {
   cleanupWindowDragState, dragRegistryForWindow, hitTestSpaceReorder, hitTestTabDrag, measureSpaceDragGeometry, measureTabDragGeometry,
@@ -37,9 +37,6 @@ function reset() {
   spaceDrag.set(null);
   tabs.set({});
   spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
   resetWindowRegistryForTests();
 }
 

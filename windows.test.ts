@@ -1,6 +1,6 @@
 import { test, expect } from "nsh/test";
 import {
-  activeSpaceId, closedStack, focusedGroupId, layout, tabLoadErrors, tabMru, tabs, type TabEntity,
+  closedStack, tabLoadErrors, tabMru, tabs, type TabEntity,
 } from "./src/state";
 import { webRefs } from "./src/webrefs";
 import {
@@ -26,9 +26,6 @@ const layoutWith = (groups: any[]) => ({
 function reset() {
   tabs.set({});
   tabLoadErrors.set({});
-  activeSpaceId.set("s1");
-  layout.set(null);
-  focusedGroupId.set(null);
   closedStack.set([]);
   tabMru.set([]);
   webRefs.clear();
@@ -39,24 +36,30 @@ function source(id: string, groups: any[]): BrowserWindowLayoutSource {
   return { id, layout: layoutWith(groups) };
 }
 
-test("initial main model shares the existing one-window state signals", () => {
+test("initial main model starts empty and is seeded through its own signals", () => {
   reset();
   const liveLayout = layoutWith([group(2, ["tab:t1"])]);
-  layout.set(liveLayout);
-  activeSpaceId.set("s1");
-  focusedGroupId.set(2);
 
   const model = ensureMainBrowserWindow();
 
   expect(model.id).toBe("main");
-  expect(model.layout()).toBe(liveLayout);
-  expect(model.activeSpaceId()).toBe("s1");
-  expect(model.focusedGroupId()).toBe(2);
+  expect(model.layout()).toBe(null);
+  expect(model.activeSpaceId()).toBe("");
+  expect(model.focusedGroupId()).toBe(null);
   expect(windowModels().main).toBe(model);
   expect(windowOrder()).toEqual(["main"]);
   expect(lastFocusedBrowserWindowId()).toBe("main");
-  layout.set(null);
-  expect(model.layout()).toBe(null);
+
+  const other = registerBrowserWindow(createBrowserWindowModel("win2"));
+  model.layout.set(liveLayout);
+  model.activeSpaceId.set("s1");
+  model.focusedGroupId.set(2);
+  expect(model.layout()).toBe(liveLayout);
+  expect(model.activeSpaceId()).toBe("s1");
+  expect(model.focusedGroupId()).toBe(2);
+  expect(other.layout()).toBe(null);
+  expect(other.activeSpaceId()).toBe("");
+  expect(other.focusedGroupId()).toBe(null);
 });
 
 test("claimTabInWindow claims an unowned tab exactly once", () => {

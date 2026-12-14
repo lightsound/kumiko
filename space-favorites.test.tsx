@@ -1,6 +1,7 @@
 import { test, open, expect } from "nsh/test";
-import { tabs, spaces, activeSpaceId, layout, focusedGroupId } from "./src/state";
+import { tabs, spaces } from "./src/state";
 import { addFavorite, allGroupsInCenter, deleteSpace, removeFavorite, renameSpace, setSpaceIcon } from "./src/store";
+import { ensureMainBrowserWindow } from "./src/windows";
 import { v5StorageOf } from "./test-persistence-seed";
 
 const space = (id: string, name: string, icon: string, arrangement: string[][] | null = null) => ({ id, name, icon, arrangement });
@@ -25,12 +26,17 @@ const layoutWith = (groups: any[]) => ({
   center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
 });
 
+function mainWindow() {
+  return ensureMainBrowserWindow();
+}
+
 function seedState(entries: any[], spaceRows: any[], active = "s1", groups: any[] | null = null) {
   tabs.set(Object.fromEntries(entries.map((t) => [t.id, { ...t }])));
   spaces.set(spaceRows.map((s) => ({ ...s })));
-  activeSpaceId.set(active);
-  layout.set(groups ? (layoutWith(groups) as any) : null);
-  focusedGroupId.set(null);
+  const main = mainWindow();
+  main.activeSpaceId.set(active);
+  main.layout.set(groups ? (layoutWith(groups) as any) : null);
+  main.focusedGroupId.set(null);
 }
 
 function seedLayout(entries: any[], spaceRows: any[], activeSpace = "s1") {
@@ -95,13 +101,13 @@ test("deleteSpace moves normal and pinned tabs to the next space without closing
   );
   expect(deleteSpace("s1")).toBe(true);
   expect(spaces().map((s) => s.id)).toEqual(["s2", "s3"]);
-  expect(activeSpaceId()).toBe("s2");
+  expect(mainWindow().activeSpaceId()).toBe("s2");
   expect(tabs()["moved-normal"]?.spaceId).toBe("s2");
   expect(tabs()["moved-normal"]?.order).toBe(10);
   expect(tabs()["moved-pinned"]?.spaceId).toBe("s2");
   expect(tabs()["moved-pinned"]?.order).toBe(20);
   expect(tabs()["fav"]?.spaceId).toBe("s1");
-  const groups = allGroupsInCenter(layout());
+  const groups = allGroupsInCenter(mainWindow().layout());
   const panels = groups.flatMap((g) => g.panels ?? []);
   expect(panels).toContain("tab:moved-normal");
   expect(panels).toContain("tab:moved-pinned");
@@ -117,9 +123,9 @@ test("deleteSpace moving tabs into the active previous space makes their awake p
     [group(2, ["tab:active"]), group(3, ["tab:incoming"])],
   );
   expect(deleteSpace("s2")).toBe(true);
-  expect(activeSpaceId()).toBe("s1");
+  expect(mainWindow().activeSpaceId()).toBe("s1");
   expect(tabs()["incoming"]?.spaceId).toBe("s1");
-  const groups = allGroupsInCenter(layout());
+  const groups = allGroupsInCenter(mainWindow().layout());
   expect(groups.length).toBe(1);
   expect(groups[0]?.panels).toContain("tab:active");
   expect(groups[0]?.panels).toContain("tab:incoming");
@@ -132,7 +138,7 @@ test("deleteSpace recreates a Main space when the last space is deleted", () => 
   const replacement = spaces()[0];
   expect(replacement?.id).not.toBe("s1");
   expect(replacement?.name).toBe("Main");
-  expect(activeSpaceId()).toBe(replacement?.id);
+  expect(mainWindow().activeSpaceId()).toBe(replacement?.id);
   expect(tabs()["keep"]?.spaceId).toBe(replacement?.id);
   expect(tabs()["keep"]?.order).toBe(7);
 });

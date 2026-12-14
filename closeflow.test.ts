@@ -2,7 +2,7 @@
 // webview is replaced by a fake ref recording probe commands; the store is
 // the real one with plain fixture tabs, exactly as the auto-sleep tests do.
 import { test, expect } from "nsh/test";
-import { tabs, activeSpaceId, layout } from "./src/state";
+import { tabs } from "./src/state";
 import { webRefs } from "./src/webrefs";
 import {
   createBrowserWindowModel, ensureMainBrowserWindow, registerBrowserWindow, resetWindowRegistryForTests, tabOwners,
@@ -46,12 +46,16 @@ function fakeRef(tabId: string): FakeRef {
 }
 
 function installTabs(ids: string[], spaceId = "s1") {
-  ensureMainBrowserWindow();
+  const main = ensureMainBrowserWindow();
   const map: Record<string, unknown> = {};
   for (const id of ids) map[id] = tab(id, spaceId);
   tabs.set(map as any);
-  activeSpaceId.set(spaceId);
-  layout.set(layoutWith([group(2, ids.map((id) => "tab:" + id), 0)]) as any);
+  main.activeSpaceId.set(spaceId);
+  main.layout.set(layoutWith([group(2, ids.map((id) => "tab:" + id), 0)]) as any);
+}
+
+function mainLayout() {
+  return ensureMainBrowserWindow().layout();
 }
 
 function answerProbe(tabId: string, ref: FakeRef, cancel: boolean) {
@@ -75,7 +79,6 @@ function teardown() {
   resetWindowRegistryForTests();
   webRefs.clear();
   tabs.set({} as any);
-  layout.set(null);
 }
 
 test("no live ref commits immediately without any probe", () => {
@@ -97,7 +100,7 @@ test("unprotected probe ends the guard exactly once and commits", () => {
   answerProbe("a", ref, false);
   expect(ref.ended).toEqual(ref.began);
   expect(tabs()["a"]).toBe(undefined);
-  expect(layout()).toBeTruthy();
+  expect(mainLayout()).toBeTruthy();
   expect(closeFlowPendingCount()).toBe(0);
   teardown();
 });
@@ -108,13 +111,13 @@ test("protected probe plus Stay keeps entity and layout, guard ends exactly once
   const ref = fakeRef("a");
   let confirmed = -1;
   setCloseFlowHooksForTests({ confirm: async (count) => { confirmed = count; return false; } });
-  const layoutBefore = JSON.stringify(layout());
+  const layoutBefore = JSON.stringify(mainLayout());
   requestCloseTab("a", "tab-button");
   answerProbe("a", ref, true);
   await flush();
   expect(confirmed).toBe(1);
   expect(tabs()["a"]).toBeTruthy();
-  expect(JSON.stringify(layout())).toBe(layoutBefore);
+  expect(JSON.stringify(mainLayout())).toBe(layoutBefore);
   expect(ref.ended).toEqual(ref.began);
   expect(closeFlowPendingCount()).toBe(0);
   teardown();
@@ -270,7 +273,7 @@ test("a sleeping tab is never probed: close commits immediately", () => {
   installTabs(["a"]);
   const t = tabs()["a"] as any;
   tabs.set({ ...tabs(), a: { ...t, sleeping: true } } as any);
-  layout.set(layoutWith([group(2, [], 0)]) as any);
+  ensureMainBrowserWindow().layout.set(layoutWith([group(2, [], 0)]) as any);
   // even if a stale ref existed, the close path for a sleeping tab has no live
   // webview by construction; drop it as the viewport would have
   webRefs.delete("a");
@@ -306,7 +309,7 @@ test("window close probes every awake live document hosted by that window", asyn
     pin: tab("pin", "s1", { kind: "pinned" }),
     asleep: tab("asleep", "s1", { sleeping: true }),
   } as any);
-  layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:pin"], 0)]) as any);
+  ensureMainBrowserWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:pin"], 0)]) as any);
   const refA = fakeRef("a");
   const refB = fakeRef("b");
   const refPin = fakeRef("pin");
