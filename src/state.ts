@@ -1,7 +1,7 @@
 // kumiko core state: the entity types, the root signals everything reads,
 // and the id allocators. this module is a leaf — it imports nothing from the
 // app — so operations and persistence can both depend on it without cycles.
-import { signal, computed } from "nsh";
+import { signal } from "nsh";
 import { Tree } from "./tree";
 import type { DockAreaLayout } from "nsh/base";
 
@@ -130,12 +130,7 @@ export function panelVisibleInSpace(key: string, spaceId: string): boolean {
   return t.spaceId === spaceId;
 }
 
-// a browser tab is visible if it belongs to the active space or is a favorite (and awake)
-export function panelVisible(key: string): boolean {
-  return panelVisibleInSpace(key, activeSpaceId());
-}
-
-export const panelsOptions = computed(() => {
+function panelsOptionsWithVisibility(visible: (key: string) => boolean) {
   const out: { id: string; closable: boolean; zoomable: boolean; visible: boolean }[] = [];
   for (const t of Object.values(tabs())) {
     const key = panelKey(t.id);
@@ -146,11 +141,15 @@ export const panelsOptions = computed(() => {
       // the dock's onPanelRemove path stays as a programmatic-removal safety net.
       closable: false,
       zoomable: true,
-      visible: panelVisible(key),
+      visible: visible(key),
     });
   }
   return out;
-});
+}
+
+export function panelsOptionsForSpace(spaceId: string) {
+  return panelsOptionsWithVisibility((key) => panelVisibleInSpace(key, spaceId));
+}
 
 // awake browser keys of a space (incl. favorites logic handled by caller)
 export function awakeKeysOfSpace(spaceId: string): Set<string> {

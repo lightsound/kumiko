@@ -3,8 +3,8 @@
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, Tree } from "./tree";
 import {
-  TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelsOptions,
-  isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
+  TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted,
+  isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, panelsOptionsForSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
   closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
 } from "./state";
 import {
@@ -28,7 +28,7 @@ import type { DockAreaLayout } from "nsh/base";
 export { centerOf, findGroupOfPanel, allGroupsInCenter };
 export {
   tabs, tabLoadErrors, spaces, activeSpaceId, layout, focusedGroupId, booted, panelKey, tabIdOf,
-  newNodeId, panelsOptions, scheduleSave, bootstrap, closedStack, touchTabMru, history,
+  newNodeId, panelsOptionsForSpace, scheduleSave, bootstrap, closedStack, touchTabMru, history,
 };
 export type { TabEntity, Space, TabKind, TabLoadError };
 
