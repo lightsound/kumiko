@@ -1,7 +1,7 @@
 // per-site memory: full-origin zoom levels and permission decisions. this
 // module owns canonicalization, the versioned storage schema, sanitizing and
 // pruning; browser operations decide when a tab is allowed to read or write it.
-import { Storage, signal } from "nsh";
+import { Storage, batch, signal } from "nsh";
 import { clampPageZoom } from "./zoom";
 
 export const SITE_SETTINGS_KEY = "kumiko-site-settings-v1";
@@ -138,8 +138,10 @@ function snapshotOf(data: SiteSettingsData): SitePermissionSnapshot {
 }
 
 function replaceMemory(data: SiteSettingsData) {
-  siteSettings.set(data);
-  sitePermissionSnapshot.set(snapshotOf(data));
+  batch(() => {
+    siteSettings.set(data);
+    sitePermissionSnapshot.set(snapshotOf(data));
+  });
 }
 
 function scheduleSiteSettingsSave() {

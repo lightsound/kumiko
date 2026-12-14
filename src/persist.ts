@@ -1,7 +1,7 @@
 // save/load of the whole app state, plus the first-run seed. depends only
 // on the leaf state module; the operations in store.ts drive scheduleSave
 // as they mutate.
-import { Storage } from "nsh";
+import { Storage, batch } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   TabEntity, Space, ClosedTab, tabs, spaces, booted, closedStack,
@@ -494,10 +494,12 @@ function normalizeRestoredTabOrders(loaded: Record<string, TabEntity>) {
 function installRestoredBrowserWindow(window: PersistedWindow) {
   if (window.layout) ensureNodeIds(window.layout);
   const model = windowModels()[window.id] ?? createBrowserWindowModel(window.id);
-  model.activeSpaceId.set(window.activeSpaceId);
-  model.layout.set(window.layout ?? null);
-  model.arrangementsBySpace.set(window.arrangementsBySpace);
-  registerBrowserWindow(model);
+  batch(() => {
+    model.activeSpaceId.set(window.activeSpaceId);
+    model.layout.set(window.layout ?? null);
+    model.arrangementsBySpace.set(window.arrangementsBySpace);
+    registerBrowserWindow(model);
+  });
 }
 
 function windowsInRestoreOrder(windows: readonly PersistedWindow[]): PersistedWindow[] {
@@ -507,20 +509,22 @@ function windowsInRestoreOrder(windows: readonly PersistedWindow[]): PersistedWi
 }
 
 function restoreRuntimeSession(clean: PersistedV5): PersistedWindow[] {
-  const primaryWindow = primaryRestoredWindowOf(clean);
-  const loaded = clean.tabs;
-  normalizeRestoredTabOrders(loaded);
-  tabs.set(loaded);
-  seedOrderSeq();
-  spaces.set(runtimeSpacesOf(clean.spaces, primaryWindow));
-  if (!clean.windows.some((window) => window.id === "main")) {
-    if (windowModels().main) unregisterBrowserWindow("main");
-    suppressImplicitMainBrowserWindow();
-  }
-  tabOwners.set(clean.tabOwners);
-  for (const window of windowsInRestoreOrder(clean.windows)) installRestoredBrowserWindow(window);
-  windowOrder.set(clean.windows.map((window) => window.id));
-  return clean.windows;
+  return batch(() => {
+    const primaryWindow = primaryRestoredWindowOf(clean);
+    const loaded = clean.tabs;
+    normalizeRestoredTabOrders(loaded);
+    tabs.set(loaded);
+    seedOrderSeq();
+    spaces.set(runtimeSpacesOf(clean.spaces, primaryWindow));
+    if (!clean.windows.some((window) => window.id === "main")) {
+      if (windowModels().main) unregisterBrowserWindow("main");
+      suppressImplicitMainBrowserWindow();
+    }
+    tabOwners.set(clean.tabOwners);
+    for (const window of windowsInRestoreOrder(clean.windows)) installRestoredBrowserWindow(window);
+    windowOrder.set(clean.windows.map((window) => window.id));
+    return clean.windows;
+  });
 }
 
 export async function bootstrap() {
@@ -542,11 +546,13 @@ export async function bootstrap() {
     if (saved.migrated) Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
   } else {
     const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
-    spaces.set([sp]);
-    seedFavorites(sp.id);
-    tabOwners.set({});
     const freshMain: PersistedWindow = { id: "main", activeSpaceId: sp.id, layout: null, arrangementsBySpace: {} };
-    installRestoredBrowserWindow(freshMain);
+    batch(() => {
+      spaces.set([sp]);
+      seedFavorites(sp.id);
+      tabOwners.set({});
+      installRestoredBrowserWindow(freshMain);
+    });
     restoredWindows = [freshMain];
   }
   booted.set(true);

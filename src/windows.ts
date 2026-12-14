@@ -1,4 +1,4 @@
-import { signal, type Signal } from "nsh";
+import { batch, signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import { Window, focusedWindow, type WindowRef } from "nsh/desktop";
 import {
@@ -73,8 +73,10 @@ export function registerBrowserWindow(model: BrowserWindowModel): BrowserWindowM
     if (existing !== model) console.warn(`kumiko: browser window '${model.id}' is already registered`);
     return existing;
   }
-  windowModels.set({ ...windowModels(), [model.id]: model });
-  if (!windowOrder().includes(model.id)) windowOrder.set([...windowOrder(), model.id]);
+  batch(() => {
+    windowModels.set({ ...windowModels(), [model.id]: model });
+    if (!windowOrder().includes(model.id)) windowOrder.set([...windowOrder(), model.id]);
+  });
   if (model.id === "main") mainBrowserWindowSuppressedState = false;
   return model;
 }
@@ -85,11 +87,13 @@ export function unregisterBrowserWindow(windowId: WindowId): BrowserWindowModel 
   if (windowId === "main") mainBrowserWindowSuppressedState = true;
   const nextModels = { ...windowModels() };
   delete nextModels[windowId];
-  windowModels.set(nextModels);
-  windowOrder.set(windowOrder().filter((id) => id !== windowId));
-  if (lastFocusedBrowserWindowId() === windowId) {
-    lastFocusedBrowserWindowId.set(windowOrder()[windowOrder().length - 1] ?? "main");
-  }
+  batch(() => {
+    windowModels.set(nextModels);
+    windowOrder.set(windowOrder().filter((id) => id !== windowId));
+    if (lastFocusedBrowserWindowId() === windowId) {
+      lastFocusedBrowserWindowId.set(windowOrder()[windowOrder().length - 1] ?? "main");
+    }
+  });
   return existing;
 }
 
@@ -143,10 +147,12 @@ export function suppressImplicitMainBrowserWindow() {
 }
 
 export function resetWindowRegistryForTests() {
-  windowModels.set({});
-  windowOrder.set([]);
-  tabOwners.set({});
-  lastFocusedBrowserWindowId.set("main");
+  batch(() => {
+    windowModels.set({});
+    windowOrder.set([]);
+    tabOwners.set({});
+    lastFocusedBrowserWindowId.set("main");
+  });
   mainBrowserWindowSuppressedState = false;
   incognitoWindowResidence.clear();
 }
@@ -411,11 +417,13 @@ function logOwnershipNormalization(normalized: OwnershipNormalization) {
 export function reconcileTabOwners(): void {
   const input = liveOwnershipInput();
   const normalized = normalizeOwnershipState(input);
-  if (!sameStringRecord(tabOwners(), normalized.owners)) tabOwners.set(normalized.owners);
-  for (const model of orderedWindowModels()) {
-    const nextLayout = normalized.layouts[model.id] ?? null;
-    if (model.layout() !== nextLayout) model.layout.set(nextLayout);
-  }
+  batch(() => {
+    if (!sameStringRecord(tabOwners(), normalized.owners)) tabOwners.set(normalized.owners);
+    for (const model of orderedWindowModels()) {
+      const nextLayout = normalized.layouts[model.id] ?? null;
+      if (model.layout() !== nextLayout) model.layout.set(nextLayout);
+    }
+  });
   logOwnershipNormalization(normalized);
 }
 
@@ -519,11 +527,13 @@ export function releaseTabsOfWindow(windowId: WindowId): ReleasedWindowTabs {
   };
   releaseOwnedWindowTabs(windowId, state, released, destroyed);
   destroyResidentIncognitoTabs(windowId, state, destroyed);
-  tabOwners.set(state.owners);
-  if (destroyed.length) {
-    tabs.set(state.entities);
-    tabLoadErrors.set(state.errors);
-  }
+  batch(() => {
+    tabOwners.set(state.owners);
+    if (destroyed.length) {
+      tabs.set(state.entities);
+      tabLoadErrors.set(state.errors);
+    }
+  });
   return { released, destroyed };
 }
 

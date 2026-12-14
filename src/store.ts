@@ -1,6 +1,7 @@
 // kumiko operations: every mutation of tabs, spaces and the dock layout.
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
+import { batch } from "nsh";
 import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, Tree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, booted,
@@ -65,8 +66,10 @@ export function zoomTab(id: string, command: PageZoomCommand) {
   const t = tabs()[id];
   if (!t) return;
   const zoom = nextPageZoom(t.zoom, command);
-  updateTab(id, { zoom });
-  rememberSiteZoom(t.url, zoom, isIncognitoTab(t));
+  batch(() => {
+    updateTab(id, { zoom });
+    rememberSiteZoom(t.url, zoom, isIncognitoTab(t));
+  });
 }
 
 function birthZoomPatch(url: string, incognito: boolean): Pick<TabEntity, "zoom"> {
@@ -130,14 +133,16 @@ export function updateTab(id: string, patch: Partial<Omit<TabEntity, "id" | "inc
   const nextUrl = typeof patch.url === "string" ? patch.url : null;
   const urlChanged = nextUrl !== null && nextUrl !== t.url;
   const nextPatch = patchWithNavigationZoom(t, patch);
-  tabs.set({ ...tabs(), [id]: { ...t, ...nextPatch } });
-  if (urlChanged) {
-    clearTabLoadError(id);
-    recordVisit(id, nextUrl, patch.title ?? t.title, t.spaceId);
-  } else if (typeof patch.title === "string") {
-    updateVisitTitle(id, t.url, patch.title);
-  }
-  scheduleSave();
+  batch(() => {
+    tabs.set({ ...tabs(), [id]: { ...t, ...nextPatch } });
+    if (urlChanged) {
+      clearTabLoadError(id);
+      recordVisit(id, nextUrl, patch.title ?? t.title, t.spaceId);
+    } else if (typeof patch.title === "string") {
+      updateVisitTitle(id, t.url, patch.title);
+    }
+    scheduleSave();
+  });
 }
 
 function operationWindow(windowId: WindowId): BrowserWindowModel | null {
@@ -280,11 +285,13 @@ export function focusedActiveTabId(windowId: WindowId): string | null {
 }
 
 function activateTabAfterLayoutChange(win: BrowserWindowModel, id: string, next: DockAreaLayout, groupId: number | null = null) {
-  win.layout.set(next);
-  if (groupId != null) win.focusedGroupId.set(groupId);
-  touchTabMru(id);
-  updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
-  scheduleSave();
+  batch(() => {
+    win.layout.set(next);
+    if (groupId != null) win.focusedGroupId.set(groupId);
+    touchTabMru(id);
+    updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+    scheduleSave();
+  });
 }
 
 function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | null) {
@@ -307,18 +314,22 @@ function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | nul
     }
     next = copy;
   }
-  if (!claimTabInWindow(tabId, windowId)) return;
-  activateTabAfterLayoutChange(win, tabId, next, groupId);
+  batch(() => {
+    if (!claimTabInWindow(tabId, windowId)) return;
+    activateTabAfterLayoutChange(win, tabId, next, groupId);
+  });
 }
 
 function appendTabInGroup(tabId: string, windowId: WindowId, groupId: number): boolean {
   const win = operationWindow(windowId);
   const l = win?.layout();
   if (!win || !l || !canHostTabInWindow(tabId, windowId)) return false;
-  if (!claimTabInWindow(tabId, windowId)) return false;
-  win.layout.set(withPanelAppended(l, groupId, panelKey(tabId)));
-  scheduleSave();
-  return true;
+  return batch(() => {
+    if (!claimTabInWindow(tabId, windowId)) return false;
+    win.layout.set(withPanelAppended(l, groupId, panelKey(tabId)));
+    scheduleSave();
+    return true;
+  });
 }
 
 export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string; activate?: boolean; incognito?: boolean } = {}, windowId: WindowId) {
@@ -339,12 +350,14 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
     incognito: opts.incognito === true,
     ...birthZoomPatch(url, opts.incognito === true),
   };
-  tabs.set({ ...tabs(), [id]: ent });
-  recordVisit(id, url, "", spaceId);
-  if (opts.activate !== false) {
-    openTabInGroup(id, windowId, targetGroupId(windowId));
-  }
-  scheduleSave();
+  batch(() => {
+    tabs.set({ ...tabs(), [id]: ent });
+    recordVisit(id, url, "", spaceId);
+    if (opts.activate !== false) {
+      openTabInGroup(id, windowId, targetGroupId(windowId));
+    }
+    scheduleSave();
+  });
   return id;
 }
 
@@ -356,18 +369,20 @@ export function createTab(url: string, opts: { kind?: TabKind; spaceId?: string;
 export function openUrlInNewTab(url: string, sourceTabId: string, opts: { background?: boolean } = {}): string | null {
   const source = tabs()[sourceTabId];
   if (!source) return null;
-  const windowId = ownerOrFallbackWindowId(sourceTabId);
-  const id = createTab(url, { activate: false, spaceId: source.spaceId, incognito: isIncognitoTab(source) }, windowId);
-  const win = operationWindow(windowId);
-  const l = win?.layout() ?? null;
-  const grp = l ? findGroupOfPanel(centerOf(l), panelKey(sourceTabId)) : null;
-  const groupId = grp ? (grp.id as number) : targetGroupId(windowId);
-  if (opts.background && groupId != null && l) {
-    appendTabInGroup(id, windowId, groupId);
-  } else {
-    openTabInGroup(id, windowId, groupId);
-  }
-  return id;
+  return batch(() => {
+    const windowId = ownerOrFallbackWindowId(sourceTabId);
+    const id = createTab(url, { activate: false, spaceId: source.spaceId, incognito: isIncognitoTab(source) }, windowId);
+    const win = operationWindow(windowId);
+    const l = win?.layout() ?? null;
+    const grp = l ? findGroupOfPanel(centerOf(l), panelKey(sourceTabId)) : null;
+    const groupId = grp ? (grp.id as number) : targetGroupId(windowId);
+    if (opts.background && groupId != null && l) {
+      appendTabInGroup(id, windowId, groupId);
+    } else {
+      openTabInGroup(id, windowId, groupId);
+    }
+    return id;
+  });
 }
 
 function mruFocusCandidateForWindow(win: BrowserWindowModel, excludeId: string): string | null {
@@ -413,13 +428,15 @@ function deleteTabEntity(id: string) {
 export function finalizeClosedTab(id: string) {
   const t = closeableNormalTab(id);
   if (!t) return;
-  forgetTabMru(id);
-  clearTabMedia(id);
-  clearTabLoadError(id);
-  releaseTabOwnership(id);
-  deleteTabEntity(id);
-  rememberClosedTab(t);
-  scheduleSave();
+  batch(() => {
+    forgetTabMru(id);
+    clearTabMedia(id);
+    clearTabLoadError(id);
+    releaseTabOwnership(id);
+    deleteTabEntity(id);
+    rememberClosedTab(t);
+    scheduleSave();
+  });
 }
 
 export function closeTab(id: string) {
@@ -431,9 +448,11 @@ export function closeTab(id: string) {
   const hostWindowId = ownerWindow?.id ?? panelHost ?? fallbackWindowIdForUnownedSource();
   const hostWindow = operationWindow(hostWindowId);
   const wasActive = hostWindow ? panelOnScreenInWindow(hostWindow.layout(), key, hostWindow) : false;
-  removePanelFromWindowLayouts(key);
-  finalizeClosedTab(id);
-  focusMruAfterClose(id, wasActive, hostWindowId);
+  batch(() => {
+    removePanelFromWindowLayouts(key);
+    finalizeClosedTab(id);
+    focusMruAfterClose(id, wasActive, hostWindowId);
+  });
 }
 
 // restores the most recently closed tab at its original order position
@@ -443,7 +462,6 @@ export function reopenClosedTab(windowId: WindowId): string | null {
   const stack = closedStack();
   const c = stack[stack.length - 1];
   if (!c) return null;
-  closedStack.set(stack.slice(0, -1));
   const id = newId();
   // reopens into the space the user is looking at; keeps the original
   // order position unless a living tab already holds it
@@ -455,10 +473,13 @@ export function reopenClosedTab(windowId: WindowId): string | null {
     favicon: c.favicon,
     ...birthZoomPatch(c.url, false),
   };
-  tabs.set({ ...tabs(), [id]: ent });
-  recordVisit(id, c.url, c.title, ent.spaceId);
-  openTabInGroup(id, windowId, targetGroupId(windowId));
-  scheduleSave();
+  batch(() => {
+    closedStack.set(stack.slice(0, -1));
+    tabs.set({ ...tabs(), [id]: ent });
+    recordVisit(id, c.url, c.title, ent.spaceId);
+    openTabInGroup(id, windowId, targetGroupId(windowId));
+    scheduleSave();
+  });
   return id;
 }
 
@@ -475,17 +496,21 @@ export function sleepTab(id: string) {
   const t = tabs()[id];
   if (!t || t.sleeping) return;
   signalBrowserClose(id);
-  removePanelFromWindowLayouts(panelKey(id));
-  releaseTabOwnership(id);
-  clearTabMedia(id);
-  updateTab(id, { sleeping: true });
+  batch(() => {
+    removePanelFromWindowLayouts(panelKey(id));
+    releaseTabOwnership(id);
+    clearTabMedia(id);
+    updateTab(id, { sleeping: true });
+  });
 }
 
 function wakeTab(id: string, windowId: WindowId) {
   const t = tabs()[id];
   if (!t || isTabOwnedElsewhere(id, windowId)) return;
-  updateTab(id, { sleeping: false });
-  openTabInGroup(id, windowId, targetGroupId(windowId));
+  batch(() => {
+    updateTab(id, { sleeping: false });
+    openTabInGroup(id, windowId, targetGroupId(windowId));
+  });
 }
 
 // insert a fresh group holding `key` beside the group `groupId`, along axis ("horizontal" = left/right, "vertical" = above/below).
@@ -537,15 +562,17 @@ export function reorderFavorites(moverIds: string[], insertIndex: number) {
   const prev = stationary[idx - 1]?.order;
   const next = stationary[idx]?.order;
   const STEP = 0.001;
-  movers.forEach((m, i) => {
-    let order: number;
-    if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
-    else if (prev != null) order = prev + STEP * (i + 1);
-    else if (next != null) order = next - STEP * (movers.length - i);
-    else return;
-    if (order !== m.order) updateTab(m.id, { order });
+  batch(() => {
+    movers.forEach((m, i) => {
+      let order: number;
+      if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
+      else if (prev != null) order = prev + STEP * (i + 1);
+      else if (next != null) order = next - STEP * (movers.length - i);
+      else return;
+      if (order !== m.order) updateTab(m.id, { order });
+    });
+    scheduleSave();
   });
-  scheduleSave();
 }
 
 // a favorite dragged back into the vertical list becomes a normal tab at that
@@ -566,9 +593,11 @@ export function convertToNormal(id: string, insertIndex: number, windowId: Windo
   else if (prev != null) order = prev + 0.001;
   else if (next != null) order = next - 0.001;
   else order = 1;
-  updateTab(id, { kind: "normal", sleeping: false, spaceId, order, lastActiveAt: Date.now() } as any);
-  openTabInGroup(id, windowId, targetGroupId(windowId));
-  scheduleSave();
+  batch(() => {
+    updateTab(id, { kind: "normal", sleeping: false, spaceId, order, lastActiveAt: Date.now() } as any);
+    openTabInGroup(id, windowId, targetGroupId(windowId));
+    scheduleSave();
+  });
 }
 
 // remove empty tab groups and single-child splits, bottom-up
@@ -604,15 +633,17 @@ export function reorderRowsWithinSection(moverIds: string[], insertIndex: number
   const prev = stationary[idx - 1]?.order;
   const next = stationary[idx]?.order;
   const STEP = 0.001;
-  movers.forEach((m, i) => {
-    let order: number;
-    if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
-    else if (prev != null) order = prev + STEP * (i + 1);
-    else if (next != null) order = next - STEP * (movers.length - i);
-    else return;
-    if (order !== m.order) updateTab(m.id, { order });
+  batch(() => {
+    movers.forEach((m, i) => {
+      let order: number;
+      if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
+      else if (prev != null) order = prev + STEP * (i + 1);
+      else if (next != null) order = next - STEP * (movers.length - i);
+      else return;
+      if (order !== m.order) updateTab(m.id, { order });
+    });
+    scheduleSave();
   });
-  scheduleSave();
 }
 
 // merge every panel of `sourceId` into the first other center group, then
@@ -632,9 +663,11 @@ export function unsplitGroup(windowId: WindowId, sourceId: number): boolean {
   }
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(next));
   (copy as any).center = pruneTree((copy as any).center);
-  wl.win.layout.set(copy);
-  wl.win.focusedGroupId.set(target.id as number);
-  scheduleSave();
+  batch(() => {
+    wl.win.layout.set(copy);
+    wl.win.focusedGroupId.set(target.id as number);
+    scheduleSave();
+  });
   return true;
 }
 
@@ -678,49 +711,58 @@ export function moveTabToSplit(id: string, windowId: WindowId, groupId: number, 
   const axis = side === "left" || side === "right" ? "horizontal" : "vertical";
   const after = side === "right" || side === "bottom";
   const next = withGroupSplitBeside(placement.l, groupId, placement.key, axis, after);
-  if (!next || !claimTabInWindow(id, windowId)) return;
-  activateTabAfterLayoutChange(placement.win, id, next);
+  batch(() => {
+    if (!next || !claimTabInWindow(id, windowId)) return;
+    activateTabAfterLayoutChange(placement.win, id, next);
+  });
 }
 
 // split the viewport showing `tabId`: a fresh empty tab opens in a new group beside it.
 // returns the new tab id, or null when the source group is missing.
 export function splitViewportWithNewTab(tabId: string, axis: "horizontal" | "vertical"): string | null {
-  const windowId = ownerOrFallbackWindowId(tabId);
-  const win = operationWindow(windowId);
-  const l = win?.layout();
-  if (!win || !l) return null;
-  const grp = findGroupOfPanel(centerOf(l), panelKey(tabId));
-  if (!grp) return null;
-  const id = createTab("", { activate: false, incognito: isIncognitoTab(tabs()[tabId]) }, windowId);
-  const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
-  if (!next || !claimTabInWindow(id, windowId)) return null;
-  activateTabAfterLayoutChange(win, id, next);
-  return id;
+  return batch(() => {
+    const windowId = ownerOrFallbackWindowId(tabId);
+    const win = operationWindow(windowId);
+    const l = win?.layout();
+    if (!win || !l) return null;
+    const grp = findGroupOfPanel(centerOf(l), panelKey(tabId));
+    if (!grp) return null;
+    const id = createTab("", { activate: false, incognito: isIncognitoTab(tabs()[tabId]) }, windowId);
+    const next = withGroupSplitBeside(l, grp.id, panelKey(id), axis);
+    if (!next || !claimTabInWindow(id, windowId)) return null;
+    activateTabAfterLayoutChange(win, id, next);
+    return id;
+  });
 }
 
 // move a tab into the given group (from another group, or wake+place when sleeping/unplaced), and activate it there.
 export function moveTabToGroup(id: string, windowId: WindowId, groupId: number) {
   const placement = tabMovePlacement(id, windowId, groupId, "activate");
   if (!placement) return;
-  if (!claimTabInWindow(id, windowId)) return;
-  activateTabAfterLayoutChange(placement.win, id, withPanelInserted(placement.l, groupId, placement.key), groupId);
+  batch(() => {
+    if (!claimTabInWindow(id, windowId)) return;
+    activateTabAfterLayoutChange(placement.win, id, withPanelInserted(placement.l, groupId, placement.key), groupId);
+  });
 }
 
 function activatePlacedTabInWindow(id: string, win: BrowserWindowModel, groupId: number, key: string): boolean {
   const l = win.layout();
-  if (!l || !claimTabInWindow(id, win.id)) return false;
-  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  walkNodes((copy as any).center, (n) => {
-    if (n.type === "tabs" && n.id === groupId) {
-      const idx = (n.panels ?? []).indexOf(key);
-      if (idx >= 0) n.activeIndex = idx;
-    }
+  if (!l) return false;
+  return batch(() => {
+    if (!claimTabInWindow(id, win.id)) return false;
+    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+    walkNodes((copy as any).center, (n) => {
+      if (n.type === "tabs" && n.id === groupId) {
+        const idx = (n.panels ?? []).indexOf(key);
+        if (idx >= 0) n.activeIndex = idx;
+      }
+    });
+    win.layout.set(copy);
+    win.focusedGroupId.set(groupId);
+    touchTabMru(id);
+    updateTab(id, { lastActiveAt: Date.now() });
+    return true;
   });
-  win.layout.set(copy);
-  win.focusedGroupId.set(groupId);
-  touchTabMru(id);
-  updateTab(id, { lastActiveAt: Date.now() });
-  return true;
 }
 
 // clicking a tab in the vertical list: focus-follows-tab within ownership rules
@@ -732,27 +774,31 @@ export function activateTab(id: string, windowId: WindowId) {
   const owner = ownerOfTab(id);
   const ownerWindow = windowOfTabOrNull(id);
   if (owner && ownerWindow && owner !== windowId) {
-    if (t.kind !== "favorite" && ownerWindow.activeSpaceId() !== t.spaceId) switchSpace(owner, t.spaceId);
-    const ownerLayout = ownerWindow.layout();
-    const ownerGroup = ownerLayout ? findGroupOfPanel(centerOf(ownerLayout), key) : null;
-    if (ownerGroup) activatePlacedTabInWindow(id, ownerWindow, ownerGroup.id as number, key);
+    batch(() => {
+      if (t.kind !== "favorite" && ownerWindow.activeSpaceId() !== t.spaceId) switchSpace(owner, t.spaceId);
+      const ownerLayout = ownerWindow.layout();
+      const ownerGroup = ownerLayout ? findGroupOfPanel(centerOf(ownerLayout), key) : null;
+      if (ownerGroup) activatePlacedTabInWindow(id, ownerWindow, ownerGroup.id as number, key);
+    });
     focusOwningWindow(id);
     return;
   }
-  if (owner && !ownerWindow) releaseTabOwnership(id, owner);
-  if (t.sleeping) {
-    wakeTab(id, windowId);
-    return;
-  }
-  const l = win.layout();
-  if (!l) return;
-  const grp = findGroupOfPanel(centerOf(l), key);
-  if (grp) {
-    activatePlacedTabInWindow(id, win, grp.id as number, key);
-  } else {
-    // awake but not placed (edge case): place into target group
-    openTabInGroup(id, windowId, targetGroupId(windowId));
-  }
+  batch(() => {
+    if (owner && !ownerWindow) releaseTabOwnership(id, owner);
+    if (t.sleeping) {
+      wakeTab(id, windowId);
+      return;
+    }
+    const l = win.layout();
+    if (!l) return;
+    const grp = findGroupOfPanel(centerOf(l), key);
+    if (grp) {
+      activatePlacedTabInWindow(id, win, grp.id as number, key);
+    } else {
+      // awake but not placed (edge case): place into target group
+      openTabInGroup(id, windowId, targetGroupId(windowId));
+    }
+  });
 }
 
 // open urls as new tabs inserted right below `afterId`'s position in the list order
@@ -768,22 +814,24 @@ export function createTabsBelow(urls: string[], afterId: string | null, windowId
   }
   const step = 0.001; // fractional insertion keeps every other order untouched
   let last: string | null = null;
-  urls.forEach((u, i) => {
-    const id = newId();
-    const ent: TabEntity = {
-      id, url: u, title: "", kind: "normal", spaceId: win.activeSpaceId(),
-      sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
-      order: at ? order + step * (i + 1) : order + 1 + i,
-      favicon: "",
-      incognito: isIncognitoTab(at),
-      ...birthZoomPatch(u, isIncognitoTab(at)),
-    };
-    tabs.set({ ...tabs(), [id]: ent });
-    recordVisit(id, u, "", ent.spaceId);
-    last = id;
+  batch(() => {
+    urls.forEach((u, i) => {
+      const id = newId();
+      const ent: TabEntity = {
+        id, url: u, title: "", kind: "normal", spaceId: win.activeSpaceId(),
+        sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
+        order: at ? order + step * (i + 1) : order + 1 + i,
+        favicon: "",
+        incognito: isIncognitoTab(at),
+        ...birthZoomPatch(u, isIncognitoTab(at)),
+      };
+      tabs.set({ ...tabs(), [id]: ent });
+      recordVisit(id, u, "", ent.spaceId);
+      last = id;
+    });
+    if (last) openTabInGroup(last, windowId, targetGroupId(windowId));
+    scheduleSave();
   });
-  if (last) openTabInGroup(last, windowId, targetGroupId(windowId));
-  scheduleSave();
   return last;
 }
 
@@ -792,24 +840,26 @@ export function createTabsBelow(urls: string[], afterId: string | null, windowId
 export function duplicateTab(id: string): string | null {
   const t = tabs()[id];
   if (!t) return null;
-  const windowId = ownerOrFallbackWindowId(id);
-  const successor = Object.values(tabs())
-    .filter((x) => x.kind === "normal" && x.spaceId === t.spaceId && x.order > t.order)
-    .sort((a, b) => a.order - b.order)[0];
-  const nid = newId();
-  const ent: TabEntity = {
-    id: nid, url: t.url, title: t.title, kind: "normal", spaceId: t.spaceId,
-    sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
-    order: successor ? (t.order + successor.order) / 2 : t.order + 0.001,
-    favicon: t.favicon,
-    incognito: isIncognitoTab(t),
-    ...birthZoomPatch(t.url, isIncognitoTab(t)),
-  };
-  tabs.set({ ...tabs(), [nid]: ent });
-  recordVisit(nid, t.url, t.title, t.spaceId);
-  openTabInGroup(nid, windowId, targetGroupId(windowId));
-  scheduleSave();
-  return nid;
+  return batch(() => {
+    const windowId = ownerOrFallbackWindowId(id);
+    const successor = Object.values(tabs())
+      .filter((x) => x.kind === "normal" && x.spaceId === t.spaceId && x.order > t.order)
+      .sort((a, b) => a.order - b.order)[0];
+    const nid = newId();
+    const ent: TabEntity = {
+      id: nid, url: t.url, title: t.title, kind: "normal", spaceId: t.spaceId,
+      sleeping: false, scrollY: 0, lastActiveAt: Date.now(),
+      order: successor ? (t.order + successor.order) / 2 : t.order + 0.001,
+      favicon: t.favicon,
+      incognito: isIncognitoTab(t),
+      ...birthZoomPatch(t.url, isIncognitoTab(t)),
+    };
+    tabs.set({ ...tabs(), [nid]: ent });
+    recordVisit(nid, t.url, t.title, t.spaceId);
+    openTabInGroup(nid, windowId, targetGroupId(windowId));
+    scheduleSave();
+    return nid;
+  });
 }
 
 // lines of a clipboard text that are web urls; anything else is rejected
@@ -973,24 +1023,26 @@ export function switchSpace(windowId: WindowId, nextId: string) {
     win.activeSpaceId.set(nextId);
     return;
   }
-  claimHostedUnownedTabs(win);
-  // 1. save current arrangement (visible browser groups of current space incl. favorites)
-  const curKeys = awakeKeysOfSpaceForWindow(cur, windowId);
-  const arr = extractArrangement(l, curKeys);
-  const arrangements = { ...win.arrangementsBySpace() };
-  if (arr.length) arrangements[cur] = arr;
+  batch(() => {
+    claimHostedUnownedTabs(win);
+    // 1. save current arrangement (visible browser groups of current space incl. favorites)
+    const curKeys = awakeKeysOfSpaceForWindow(cur, windowId);
+    const arr = extractArrangement(l, curKeys);
+    const arrangements = { ...win.arrangementsBySpace() };
+    if (arr.length) arrangements[cur] = arr;
 
-  // 2. build new center: this window's incoming arrangement + ownership-filtered parking
-  const center = rebuiltCenterForSpace(l, nextId, arrangements[nextId] ?? null, windowId);
+    // 2. build new center: this window's incoming arrangement + ownership-filtered parking
+    const center = rebuiltCenterForSpace(l, nextId, arrangements[nextId] ?? null, windowId);
 
-  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  (copy as any).center = center;
-  const nextLayout = sanitizeAndClaimLayoutForWindow(copy, windowId);
-  win.arrangementsBySpace.set(arrangements);
-  win.layout.set(nextLayout);
-  win.activeSpaceId.set(nextId);
-  win.focusedGroupId.set(null);
-  scheduleSave();
+    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+    (copy as any).center = center;
+    const nextLayout = sanitizeAndClaimLayoutForWindow(copy, windowId);
+    win.arrangementsBySpace.set(arrangements);
+    win.layout.set(nextLayout);
+    win.activeSpaceId.set(nextId);
+    win.focusedGroupId.set(null);
+    scheduleSave();
+  });
 }
 
 export function createSpace(name: string, icon: string) {
@@ -1080,18 +1132,20 @@ export function deleteSpace(spaceId: string): boolean {
   const cur = win.activeSpaceId();
   const { remaining, target } = deleteTargetOf(sps, index);
   const nextActiveId = remaining.some((s) => s.id === cur) ? cur : target.id;
-  claimHostedUnownedTabs(win);
-  const arrangements = { ...win.arrangementsBySpace() };
-  delete arrangements[spaceId];
-  const l = win.layout();
-  const activeArrangement = l && nextActiveId === cur ? extractArrangement(l, awakeKeysOfSpaceForWindow(cur, win.id)) : null;
-  const { nextTabs, movedAwake } = tabsMovedToSpace(spaceId, target.id);
-  tabs.set(nextTabs);
-  spaces.set(remaining);
-  win.activeSpaceId.set(nextActiveId);
-  win.arrangementsBySpace.set(arrangements);
-  rebuildAfterSpaceDelete(win, l, cur, nextActiveId, target.id, movedAwake, activeArrangement, arrangements);
-  scheduleSave();
+  batch(() => {
+    claimHostedUnownedTabs(win);
+    const arrangements = { ...win.arrangementsBySpace() };
+    delete arrangements[spaceId];
+    const l = win.layout();
+    const activeArrangement = l && nextActiveId === cur ? extractArrangement(l, awakeKeysOfSpaceForWindow(cur, win.id)) : null;
+    const { nextTabs, movedAwake } = tabsMovedToSpace(spaceId, target.id);
+    tabs.set(nextTabs);
+    spaces.set(remaining);
+    win.activeSpaceId.set(nextActiveId);
+    win.arrangementsBySpace.set(arrangements);
+    rebuildAfterSpaceDelete(win, l, cur, nextActiveId, target.id, movedAwake, activeArrangement, arrangements);
+    scheduleSave();
+  });
   return true;
 }
 
@@ -1114,15 +1168,17 @@ export function convertToFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "normal") return;
   const dup = Object.values(tabs()).find((x) => x.kind === "favorite" && x.url === t.url);
-  removePanelFromWindowLayouts(panelKey(id));
-  releaseTabOwnership(id);
-  clearTabMedia(id);
-  if (dup) {
-    deleteTabEntity(id);
-  } else {
-    updateTab(id, { kind: "favorite", sleeping: true } as any);
-  }
-  scheduleSave();
+  batch(() => {
+    removePanelFromWindowLayouts(panelKey(id));
+    releaseTabOwnership(id);
+    clearTabMedia(id);
+    if (dup) {
+      deleteTabEntity(id);
+    } else {
+      updateTab(id, { kind: "favorite", sleeping: true } as any);
+    }
+    scheduleSave();
+  });
 }
 
 export function addFavorite(url: string, title: string) {
@@ -1143,11 +1199,13 @@ export function addFavorite(url: string, title: string) {
 export function removeFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "favorite") return;
-  removePanelFromWindowLayouts(panelKey(id));
-  releaseTabOwnership(id);
-  clearTabMedia(id);
-  deleteTabEntity(id);
-  scheduleSave();
+  batch(() => {
+    removePanelFromWindowLayouts(panelKey(id));
+    releaseTabOwnership(id);
+    clearTabMedia(id);
+    deleteTabEntity(id);
+    scheduleSave();
+  });
 }
 
 // ---------- auto sleep ----------

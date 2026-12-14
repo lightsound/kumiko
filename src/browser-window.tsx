@@ -1,4 +1,4 @@
-import { computed, effect, signal, View, Text, Image, keymap, windowSize } from "nsh";
+import { batch, cleanup, computed, effect, View, Text, Image, keymap, windowSize } from "nsh";
 import { DockArea, TitleBar, type DockAreaLayout, type DockNode, type DockTab, type DockDropIndicator, type DockInfo } from "nsh/base";
 import { currentWindow, windows, type WindowRef } from "nsh/desktop";
 import {
@@ -12,7 +12,7 @@ import type { PageZoomCommand } from "./zoom";
 import { requestCloseTab } from "./closeflow";
 import { isIncognitoTab } from "./state";
 import { claimTabInWindow, windowModels, type BrowserWindowModel, type WindowId } from "./windows";
-import { spaceDragForWindow, tabDragForWindow } from "./dnd";
+import { dockDragActiveForWindow, dockDragPreviewEnded, dockDragPreviewStarted, spaceDragForWindow, tabDragForWindow } from "./dnd";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -68,11 +68,13 @@ function ensureDefaultBrowserWindowLayout(win: BrowserWindowModel): boolean {
   // first run: build the layout with a fresh tab already inside (favorites don't count — they start asleep)
   const hasNormal = Object.values(tabs()).some((t) => t.kind !== "favorite");
   if (!hasNormal) {
-    const id = createTab("", { activate: false }, win.id);
-    const firstLayout = defaultBrowserWindowLayout(panelKey(id));
-    claimTabInWindow(id, win.id);
-    win.layout.set(firstLayout);
-    updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+    batch(() => {
+      const id = createTab("", { activate: false }, win.id);
+      const firstLayout = defaultBrowserWindowLayout(panelKey(id));
+      claimTabInWindow(id, win.id);
+      win.layout.set(firstLayout);
+      updateTab(id, { sleeping: false, lastActiveAt: Date.now() });
+    });
   } else {
     win.layout.set(defaultBrowserWindowLayout(null));
   }
@@ -137,10 +139,12 @@ function activateGroupKey(windowId: WindowId, groupId: number, key: string) {
     if (node.type === "split") for (const c of node.children ?? []) apply(c);
   };
   apply((copy as any).center);
-  win.layout.set(copy);
-  win.focusedGroupId.set(groupId);
-  const tid = tabIdOf(key);
-  if (tid) touchTabMru(tid);
+  batch(() => {
+    win.layout.set(copy);
+    win.focusedGroupId.set(groupId);
+    const tid = tabIdOf(key);
+    if (tid) touchTabMru(tid);
+  });
 }
 
 function showGroupKey(windowId: WindowId, g: any, key: string) {
@@ -250,8 +254,7 @@ export function BrowserWindow(props: { windowId: WindowId }) {
   const ownTabDrag = () => tabDragForWindow(ctx.id);
   const ownSpaceDrag = () => spaceDragForWindow(ctx.id);
   const windowPanelsOptions = computed(() => panelsOptionsForSpace(ctx.model.activeSpaceId()));
-  // true while a dock tab drag is in progress in this window (tracked from the drag preview's lifetime)
-  const dockDragging = signal(false);
+  const dockDragging = () => dockDragActiveForWindow(ctx.id);
 
   effect(() => {
     const digits: Record<string, () => void> = {};
@@ -436,12 +439,10 @@ function DragIcon(props: { tabId: string }) {
   };
 
   const renderDragPreview = (tab: DockTab) => {
-    effect(() => {
-      dockDragging.set(true);
-      return () => {
-        dockDragging.set(false);
-      };
-    });
+    // the preview exists exactly while the native dock drag does: its render
+    // scope is the only JS-observable drag lifecycle (see dnd.ts)
+    dockDragPreviewStarted(ctx.id);
+    cleanup(() => dockDragPreviewEnded(ctx.id));
     return (
       <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
         <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
@@ -493,17 +494,19 @@ function DragIcon(props: { tabId: string }) {
         if (!active) return;
         const tid = tabIdOf(panel);
         if (tid) {
-          touchTabMru(tid);
-          updateTab(tid, { lastActiveAt: Date.now() });
-          const ll = ctx.model.layout();
-          if (ll) {
-            for (const g of allGroupsInCenter(ll)) {
-              if ((g.panels ?? []).includes(panel)) {
-                ctx.model.focusedGroupId.set(g.id);
-                break;
+          batch(() => {
+            touchTabMru(tid);
+            updateTab(tid, { lastActiveAt: Date.now() });
+            const ll = ctx.model.layout();
+            if (ll) {
+              for (const g of allGroupsInCenter(ll)) {
+                if ((g.panels ?? []).includes(panel)) {
+                  ctx.model.focusedGroupId.set(g.id);
+                  break;
+                }
               }
             }
-          }
+          });
         }
       }}
       onPanelRemove={({ panel }) => {

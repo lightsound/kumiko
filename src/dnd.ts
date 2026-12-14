@@ -66,6 +66,43 @@ export interface TabDragState {
   selectedTabIds: ReadonlySet<string>;
 }
 export const tabDrag = signal<TabDragState | null>(null);
+const dockDragWindows = signal<ReadonlySet<WindowId>>(new Set());
+const dockDragPreviewCounts = new Map<WindowId, number>();
+
+function setDockDragActive(windowId: WindowId, active: boolean) {
+  if (dockDragWindows().has(windowId) === active) return;
+  const next = new Set(dockDragWindows());
+  if (active) next.add(windowId);
+  else next.delete(windowId);
+  dockDragWindows.set(next);
+}
+
+export function dockDragActiveForWindow(windowId: WindowId): boolean {
+  return dockDragWindows().has(windowId);
+}
+
+// the native dock tab drag has no JS-visible lifecycle (it is DockArea's
+// internal drag, not a dnd.ts engine drag): the drag preview's mount is the
+// only JS-observable evidence. the preview render scope's constructor runs
+// `dockDragPreviewStarted` and registers `dockDragPreviewEnded` with
+// `cleanup()`, so the active state tracks the preview's mount lifetime
+// exactly. counting (not a boolean) keeps overlapping unmount-ordering
+// correct: a new drag's preview can construct before the previous one's
+// scope disposes.
+export function dockDragPreviewStarted(windowId: WindowId) {
+  const count = dockDragPreviewCounts.get(windowId) ?? 0;
+  dockDragPreviewCounts.set(windowId, count + 1);
+  setDockDragActive(windowId, true);
+}
+
+export function dockDragPreviewEnded(windowId: WindowId) {
+  const count = dockDragPreviewCounts.get(windowId) ?? 0;
+  const next = Math.max(0, count - 1);
+  if (next) dockDragPreviewCounts.set(windowId, next);
+  else dockDragPreviewCounts.delete(windowId);
+  setDockDragActive(windowId, next > 0);
+}
+
 // the pointer position, hot path: only the floating overlay reads this, so
 // rows never re-render for mere movement
 export const tabDragPos = signal<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -780,6 +817,8 @@ export function previewOrderSpaces(list: Space[], windowId: WindowId): Space[] {
 
 export function cleanupWindowDragState(windowId: WindowId) {
   windowDragRegistries.delete(windowId);
+  dockDragPreviewCounts.delete(windowId);
+  setDockDragActive(windowId, false);
   cancelTabDrag(windowId);
   cancelSpaceDrag(windowId);
   if (rowDragSource.current?.windowId === windowId) rowDragSource.current = null;

@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { batch, signal } from "nsh";
 import { Window, type WindowOptions, type WindowRef } from "nsh/desktop";
 import { BrowserWindow, defaultBrowserWindowLayout } from "./browser-window";
 import { requestWindowClose } from "./closeflow";
@@ -32,18 +32,22 @@ function freshWindowSpaceId(): string {
 }
 
 function prepareFreshTabLayout(model: BrowserWindowModel) {
-  const tabId = createTab("", { activate: false }, model.id);
-  const nextLayout = defaultBrowserWindowLayout(panelKey(tabId));
-  claimTabInWindow(tabId, model.id);
-  model.layout.set(nextLayout);
-  model.focusedGroupId.set(allGroupsInCenter(nextLayout)[0]?.id ?? null);
+  batch(() => {
+    const tabId = createTab("", { activate: false }, model.id);
+    const nextLayout = defaultBrowserWindowLayout(panelKey(tabId));
+    claimTabInWindow(tabId, model.id);
+    model.layout.set(nextLayout);
+    model.focusedGroupId.set(allGroupsInCenter(nextLayout)[0]?.id ?? null);
+  });
 }
 
 function createFreshBrowserWindowModel(windowId: WindowId): BrowserWindowModel {
-  const model = registerBrowserWindow(createBrowserWindowModel(windowId));
-  model.activeSpaceId.set(freshWindowSpaceId());
-  prepareFreshTabLayout(model);
-  return model;
+  return batch(() => {
+    const model = registerBrowserWindow(createBrowserWindowModel(windowId));
+    model.activeSpaceId.set(freshWindowSpaceId());
+    prepareFreshTabLayout(model);
+    return model;
+  });
 }
 
 function browserWindowOptions(windowId: WindowId): WindowOptions {
@@ -91,21 +95,25 @@ export function openRestoredBrowserWindows(windows: readonly { id: WindowId }[])
 }
 
 function resetFreshMainWindowModel(model: BrowserWindowModel) {
-  if (!spaces().some((space) => space.id === model.activeSpaceId())) model.activeSpaceId.set(spaces()[0]?.id ?? "");
-  model.arrangementsBySpace.set({});
-  model.selectedTabIds.set(new Set());
-  model.selectionAnchor.set(null);
-  model.commandPaletteOpen.set(false);
-  model.commandPaletteQuery.set("");
-  model.commandPalettePrivate.set(false);
-  model.commandPaletteHighlight.set(null);
+  batch(() => {
+    if (!spaces().some((space) => space.id === model.activeSpaceId())) model.activeSpaceId.set(spaces()[0]?.id ?? "");
+    model.arrangementsBySpace.set({});
+    model.selectedTabIds.set(new Set());
+    model.selectionAnchor.set(null);
+    model.commandPaletteOpen.set(false);
+    model.commandPaletteQuery.set("");
+    model.commandPalettePrivate.set(false);
+    model.commandPaletteHighlight.set(null);
+  });
 }
 
 function openFreshMainBrowserWindow(): WindowId {
-  const model = ensureMainBrowserWindow();
-  resetFreshMainWindowModel(model);
-  prepareFreshTabLayout(model);
-  mainBrowserWindowOpen.set(true);
+  batch(() => {
+    const model = ensureMainBrowserWindow();
+    resetFreshMainWindowModel(model);
+    prepareFreshTabLayout(model);
+    mainBrowserWindowOpen.set(true);
+  });
   return "main";
 }
 
@@ -119,11 +127,15 @@ export function openNewBrowserWindow(): WindowId {
 
 function finalizeBrowserWindowClose(windowId: WindowId): BrowserWindowModel | null {
   if (!windowModels()[windowId]) return null;
-  releaseTabsOfWindow(windowId);
-  const model = unregisterBrowserWindow(windowId);
+  const model = batch(() => {
+    releaseTabsOfWindow(windowId);
+    const unregistered = unregisterBrowserWindow(windowId);
+    if (!unregistered) return null;
+    listenedBrowserWindows.delete(windowId);
+    cleanupWindowDragState(windowId);
+    return unregistered;
+  });
   if (!model) return null;
-  listenedBrowserWindows.delete(windowId);
-  cleanupWindowDragState(windowId);
   saveNow();
   return model;
 }
