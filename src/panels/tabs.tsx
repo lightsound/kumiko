@@ -4,7 +4,7 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog, Button } from "nsh/base";
 import type { TabKind } from "../store";
 import {
-  tabs, spaces, activeSpaceId, activateTab, sleepTab, tabOnScreen,
+  tabs, spaces, activateTab, sleepTab, tabOnScreen,
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
   togglePin, duplicateTab, addFavorite, renameSpace, setSpaceIcon, deleteSpace,
 } from "../store";
@@ -13,9 +13,10 @@ import {
   rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, rowRefs, registerRef,
   spaceDrag, spaceRefs, spacesGridRootRef, spacesGridProbeRef, spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
 } from "../dnd";
-import { selectedTabIds, selectionAnchor, selectRangeTo } from "../uistate";
+import { selectRangeTo, tabRowOwnershipState } from "../uistate";
 import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
 import { webRefs } from "./viewport";
+import type { BrowserWindowModel } from "../windows";
 
 
 // the placeholder gap for an incoming tab, rendered as the row it would
@@ -84,7 +85,7 @@ function clipboardMenuItems(n: number, ids: string[], pasteCount: number, pasteB
 
 // pin flips the whole kept set between the normal and pinned sections;
 // the label follows the right-clicked row's kind
-function pinMenuItem(n: number, ids: string[], kind: TabKind | undefined): MenuItem {
+function pinMenuItem(n: number, ids: string[], kind: TabKind | undefined, win: BrowserWindowModel): MenuItem {
   const unpin = kind === "pinned";
   return {
     label: n > 1 ? `${unpin ? "Unpin" : "Pin"} ${n} Tabs` : unpin ? "Unpin Tab" : "Pin Tab",
@@ -93,7 +94,7 @@ function pinMenuItem(n: number, ids: string[], kind: TabKind | undefined): MenuI
         const t = tabs()[id];
         if (t && (unpin ? t.kind === "pinned" : t.kind === "normal")) togglePin(id);
       }
-      selectedTabIds.set(new Set());
+      win.selectedTabIds.set(new Set());
     },
   };
 }
@@ -123,21 +124,21 @@ function muteMenuItem(tabId: string): MenuItem {
 }
 
 // sleep and close: normal rows also get Close; anything else only sleeps
-function sleepCloseItems(n: number, ids: string[], tabId: string, kind: TabKind | undefined): MenuItem[] {
+function sleepCloseItems(n: number, ids: string[], tabId: string, kind: TabKind | undefined, win: BrowserWindowModel): MenuItem[] {
   const sleep: MenuItem = n > 1
-    ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of ids) sleepTab(id); selectedTabIds.set(new Set()); } }
+    ? { label: `Sleep ${n} Tabs`, onSelect: () => { for (const id of ids) sleepTab(id); win.selectedTabIds.set(new Set()); } }
     : { label: "Sleep", onSelect: () => sleepTab(tabId) };
   if (kind !== "normal") return [sleep];
   return [sleep, { label: "Close", destructive: true, onSelect: () => requestCloseTab(tabId, "context-menu") }];
 }
 
-// closes the active space's normal tabs outside the kept set, when any exist
-function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean): MenuItem[] {
+// closes the window active space's normal tabs outside the kept set, when any exist
+function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean, win: BrowserWindowModel): MenuItem[] {
   if (!hasOtherNormals) return [];
   return [{
     label: n > 1 ? "Close Unselected Tabs" : "Close Other Tabs",
     destructive: true,
-    onSelect: () => { closeOthers(new Set(ids), "close-others"); selectedTabIds.set(new Set()); },
+    onSelect: () => { closeOthers(new Set(ids), "close-others", win.activeSpaceId()); win.selectedTabIds.set(new Set()); },
   }];
 }
 
@@ -145,17 +146,40 @@ function incognitoPrefix(tt: { incognito?: boolean }): string {
   return tt.incognito ? "🕵️ " : "";
 }
 
-function TabRow(props: { tabId: string }) {
+function toggleSelectedRow(win: BrowserWindowModel, tabId: string) {
+  const s = new Set(win.selectedTabIds());
+  if (s.has(tabId)) s.delete(tabId);
+  else s.add(tabId);
+  win.selectedTabIds.set(s);
+}
+
+function moveRowToFocusedGroup(win: BrowserWindowModel, tabId: string) {
+  const g = targetGroupId(win.id);
+  if (g != null) moveTabToGroup(tabId, win.id, g);
+}
+
+function pressRowTitle(win: BrowserWindowModel, tabId: string, e: any) {
+  if (e?.modifiers?.shift) {
+    selectRangeTo(win, tabId);
+  } else if (e?.modifiers?.platform) {
+    toggleSelectedRow(win, tabId);
+    win.selectionAnchor.set(tabId);
+  } else if (e?.modifiers?.alt) {
+    moveRowToFocusedGroup(win, tabId);
+  } else {
+    win.selectedTabIds.set(new Set());
+    win.selectionAnchor.set(tabId);
+    activateTab(tabId, win.id);
+  }
+}
+
+function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
+  const win = props.window;
   const t = () => tabs()[props.tabId];
   const tt = t();
   if (!tt) return <View />;
-  const sel = () => selectedTabIds().has(props.tabId);
-  const toggleSelect = () => {
-    const s = new Set(selectedTabIds());
-    if (s.has(props.tabId)) s.delete(props.tabId);
-    else s.add(props.tabId);
-    selectedTabIds.set(s);
-  };
+  const sel = () => win.selectedTabIds().has(props.tabId);
+  const ownedElsewhere = () => tabRowOwnershipState(props.tabId, win.id) === "owned-elsewhere";
   // rows the drag would move render dimmed in the preview: they stay in the
   // list as the placeholder gap, the floating overlay carries the real one
   const dimmed = () => {
@@ -166,39 +190,39 @@ function TabRow(props: { tabId: string }) {
 
   const openMenu = async (e: any) => {
     // a right-clicked row joins the selection when none is
-    if (!selectedTabIds().has(props.tabId) && selectedTabIds().size === 0) {
-      selectedTabIds.set(new Set([props.tabId]));
+    if (!win.selectedTabIds().has(props.tabId) && win.selectedTabIds().size === 0) {
+      win.selectedTabIds.set(new Set([props.tabId]));
     }
-    const ids = [...(selectedTabIds().has(props.tabId) ? selectedTabIds() : [props.tabId])];
+    const ids = [...(win.selectedTabIds().has(props.tabId) ? win.selectedTabIds() : [props.tabId])];
     const n = Math.max(1, ids.length);
     const kind = tabs()[props.tabId]?.kind;
     const clip = (await Clipboard.readText()) ?? "";
     const pasteCount = urlsOfClipboardText(clip).length;
-    // "other tabs" are the active space's normal tabs outside the kept set;
+    // "other tabs" are the window active space's normal tabs outside the kept set;
     // pinned and favorite tabs are never touched
     const hasOtherNormals = Object.values(tabs()).some(
-      (t) => t.kind === "normal" && t.spaceId === activeSpaceId() && !ids.includes(t.id)
+      (t) => t.kind === "normal" && t.spaceId === win.activeSpaceId() && !ids.includes(t.id)
     );
     const pasteBelow = async () => {
       const text = await Clipboard.readText();
       if (!text) return;
       const urls = urlsOfClipboardText(text);
-      if (urls.length) createTabsBelow(urls, props.tabId, "main");
+      if (urls.length) createTabsBelow(urls, props.tabId, win.id);
     };
     Menu.popup([
       ...clipboardMenuItems(n, ids, pasteCount, pasteBelow),
       { type: "separator" },
-      pinMenuItem(n, ids, kind),
+      pinMenuItem(n, ids, kind, win),
       muteMenuItem(props.tabId),
       addFavoritesMenuItem(ids),
       { label: "Duplicate Tab", onSelect: () => duplicateTab(props.tabId) },
-      ...sleepCloseItems(n, ids, props.tabId, kind),
-      ...closeOthersItems(n, ids, hasOtherNormals),
+      ...sleepCloseItems(n, ids, props.tabId, kind, win),
+      ...closeOthersItems(n, ids, hasOtherNormals, win),
     ], e?.pagePosition);
   };
 
   const hovered = signal(false);
-  const onScreen = () => tabOnScreen(props.tabId, "main");
+  const onScreen = () => tabOnScreen(props.tabId, win.id);
   return (
     <View
       class={
@@ -214,21 +238,7 @@ function TabRow(props: { tabId: string }) {
       ref={registerRef(rowRefs, props.tabId)}
     >
       <RowIcon tab={tt} />
-      <View class="flex-1" onPress={(e) => {
-        if (e?.modifiers?.shift) {
-          selectRangeTo(props.tabId);
-        } else if (e?.modifiers?.platform) {
-          toggleSelect();
-          selectionAnchor.set(props.tabId);
-        } else if (e?.modifiers?.alt) {
-          const g = targetGroupId("main");
-          if (g != null) moveTabToGroup(props.tabId, "main", g);
-        } else {
-          selectedTabIds.set(new Set());
-          selectionAnchor.set(props.tabId);
-          activateTab(props.tabId, "main");
-        }
-      }}>
+      <View class="flex-1" onPress={(e) => pressRowTitle(win, props.tabId, e)}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
           {incognitoPrefix(tt)}
           {tt.sleeping ? "💤 " : ""}
@@ -237,6 +247,9 @@ function TabRow(props: { tabId: string }) {
           {tt.title || tt.url || "New tab"}
         </Text>
       </View>
+      <If when={ownedElsewhere()}>
+        <Text class="text-xs text-muted-foreground" testID="owned-elsewhere-indicator">⇥</Text>
+      </If>
       {tt.kind === "normal" && hovered() && (
         <Button
           onPress={() => sleepTab(props.tabId)}
@@ -298,7 +311,8 @@ async function confirmDeleteSpace(space: { id: string; name: string }) {
   if (result.action === "delete") deleteSpace(space.id);
 }
 
-function SpaceTile(props: { spaceId: string }) {
+function SpaceTile(props: { spaceId: string; window: BrowserWindowModel }) {
+  const win = props.window;
   const s = () => spaces().find((x) => x.id === props.spaceId);
   const dimmed = () => spaceDrag()?.spaceId === props.spaceId;
   const openMenu = (e: any) => {
@@ -325,10 +339,10 @@ function SpaceTile(props: { spaceId: string }) {
       class={dimmed() ? "opacity-30" : ""}
     >
       <Button
-        onPress={() => switchSpace("main", props.spaceId)}
+        onPress={() => switchSpace(win.id, props.spaceId)}
         class={
           "flex-col items-center justify-center rounded-xl " +
-          (props.spaceId === activeSpaceId() ? "bg-primary/20" : "bg-muted hover:bg-primary/10")
+          (props.spaceId === win.activeSpaceId() ? "bg-primary/20" : "bg-muted hover:bg-primary/10")
         }
         style={{ width: "100%", height: SPACE_TILE_H }}
         testID="space-tile"
@@ -340,25 +354,18 @@ function SpaceTile(props: { spaceId: string }) {
   );
 }
 
-export function TabsPanel() {
-  const listDragHandlers = rowDragHandlers();
+export function TabsPanel(props: { window: BrowserWindowModel }) {
+  const win = props.window;
+  const listDragHandlers = rowDragHandlers(() => win.selectedTabIds());
   const spacesDragHandlers = spaceGridDragHandlers();
-  const sp = () => spaces().find((s) => s.id === activeSpaceId());
   const pinned = () =>
     Object.values(tabs())
-      .filter((t) => t.kind === "pinned" && t.spaceId === activeSpaceId())
+      .filter((t) => t.kind === "pinned" && t.spaceId === win.activeSpaceId())
       .sort((a, b) => a.order - b.order);
   const normals = () =>
     Object.values(tabs())
-      .filter((t) => t.kind === "normal" && t.spaceId === activeSpaceId())
+      .filter((t) => t.kind === "normal" && t.spaceId === win.activeSpaceId())
       .sort((a, b) => a.order - b.order);
-  const selCount = () => selectedTabIds().size;
-
-  const sleepSelected = () => {
-    for (const id of selectedTabIds()) sleepTab(id);
-    selectedTabIds.set(new Set());
-  };
-
   return (
     <View class="flex-1 flex-col bg-background" style={{ overflow: "hidden" }}>
       {/* spaces: a wrap grid like the favorites panel — tiles fill the row
@@ -372,7 +379,7 @@ export function TabsPanel() {
         testID="spaces-grid"
       >
         {previewOrderSpaces(spaces()).map((s) => (
-          <SpaceTile spaceId={s.id} />
+          <SpaceTile spaceId={s.id} window={win} />
         ))}
         <Button
           onPress={() => createSpace(`Space ${spaces().length + 1}`, "✨")}
@@ -402,7 +409,7 @@ export function TabsPanel() {
               disabled: pasteCount === 0,
               onSelect: async () => {
                 const urls = urlsOfClipboardText(clip);
-                if (urls.length) createTabsBelow(urls, null, "main");
+                if (urls.length) createTabsBelow(urls, null, win.id);
               },
             },
           ], e?.pagePosition);
@@ -413,17 +420,16 @@ export function TabsPanel() {
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
               {previewOrder(pinned(), "pinned").map((t) => (
-                t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} />
+                t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} window={win} />
               ))}
               <View class="h-px bg-border my-1" />
             </View>
           )}
           {previewOrder(normals(), "normal").map((t) => (
-            t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} />
+            t.__phantom ? <PhantomRow sourceId={t.sourceId} /> : <TabRow tabId={t.id} window={win} />
           ))}
         </View>
       </Scroll>
     </View>
   );
 }
-

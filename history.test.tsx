@@ -162,7 +162,7 @@ test("openHistoryEntryById prefers an awake tab already on the entry's URL", () 
   });
   layout.set(layoutWith([group(2, ["tab:a", "tab:b"], 0)]) as any);
   history.set([{ id: "h1", url: "https://b.example", title: "Beta", visitedAt: 1, spaceId: "s1", tabId: "gone" }]);
-  openHistoryEntryById("h1");
+  openHistoryEntryById("h1", "main");
   const g = (layout() as any).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:b");
   expect(Object.keys(tabs()).sort()).toEqual(["a", "b"]);

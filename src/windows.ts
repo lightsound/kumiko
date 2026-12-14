@@ -21,6 +21,7 @@ export interface BrowserWindowModel {
   commandPaletteOpen: Signal<boolean>;
   commandPaletteQuery: Signal<string>;
   commandPalettePrivate: Signal<boolean>;
+  commandPaletteHighlight: Signal<string | null>;
   closing?: boolean;
 }
 
@@ -42,6 +43,7 @@ export function createBrowserWindowModel(id: WindowId, signals: BrowserWindowMod
     commandPaletteOpen: modelSignal(signals.commandPaletteOpen, false),
     commandPaletteQuery: modelSignal(signals.commandPaletteQuery, ""),
     commandPalettePrivate: modelSignal(signals.commandPalettePrivate, false),
+    commandPaletteHighlight: modelSignal(signals.commandPaletteHighlight, null),
   };
 }
 

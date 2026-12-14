@@ -8,7 +8,6 @@ import {
   moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites, reorderSpaces,
 } from "./store";
 import type { Space } from "./store";
-import { selectedTabIds } from "./uistate";
 
 // viewport root refs by tab id (measured for drop hit-testing)
 export const viewportRootRefs = new Map<string, ViewRef>();
@@ -30,10 +29,13 @@ export const tabDrag = signal<{
   title: string;
   target: DragTargetInfo | null;
   reorder: { section: string; index: number } | null;
+  selectedTabIds: ReadonlySet<string>;
 } | null>(null);
 // the pointer position, hot path: only the floating overlay reads this, so
 // rows never re-render for mere movement
 export const tabDragPos = signal<{ x: number; y: number }>({ x: 0, y: 0 });
+
+export type DragSelection = () => ReadonlySet<string>;
 
 // rows register their refs so a drag can measure where every row sits
 export const rowRefs = new Map<string, ViewRef>();
@@ -48,11 +50,12 @@ export function registerRef(refs: Map<string, ViewRef>, id: string): (r: ViewRef
 }
 
 // the rows a drag would move: the dragged row's whole selection when it is
-// selected, constrained to its own section, else the row alone
-export function dragMovers(d: { tabId: string }): Set<string> {
+// selected, constrained to its own section, else the row alone. the selection
+// is the snapshot captured from the window where the drag started.
+export function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }): Set<string> {
   const t = tabs()[d.tabId];
   if (!t) return new Set([d.tabId]);
-  const sel = selectedTabIds();
+  const sel = d.selectedTabIds ?? new Set<string>();
   if (sel.has(d.tabId) && sel.size > 1) {
     const out = new Set<string>();
     for (const x of Object.values(tabs())) {
@@ -61,6 +64,11 @@ export function dragMovers(d: { tabId: string }): Set<string> {
     return out;
   }
   return new Set([d.tabId]);
+}
+
+function currentDragMovers(tabId: string): Set<string> {
+  const current = tabDrag();
+  return dragMovers(current?.tabId === tabId ? current : { tabId });
 }
 
 // measured row positions of the dragged row's section, captured at drag start
@@ -123,7 +131,7 @@ function hitTestReorder(x: number, y: number, tabId: string): { section: string;
   if (y < dragRowsSpan.top || y > dragRowsSpan.bottom) return null;
   const t = tabs()[tabId];
   if (!t) return null;
-  const movers = dragMovers({ tabId });
+  const movers = currentDragMovers(tabId);
   const top0 = Math.min(...dragRowMetrics.map((r) => r.top));
   const pitch = dragRowMetrics.length > 1 ? dragRowMetrics[1].mid - dragRowMetrics[0].mid : 30;
   const stationaryCount = dragRowMetrics.filter((r) => !movers.has(r.id)).length;
@@ -322,7 +330,8 @@ function eventPoint(e: GestureResponderEvent): DragPoint {
 // drag state exists; the generation invalidates that pending start
 let dragGeneration = 0;
 
-async function startTabDrag(tabId: string, point: DragPoint) {
+async function startTabDrag(tabId: string, point: DragPoint, selection?: DragSelection) {
+  const selectedTabIds = new Set(selection?.() ?? []);
   const generation = ++dragGeneration;
   // measure read-only geometry in parallel, then commit it atomically: a
   // stale start invalidated while awaiting must not overwrite a newer drag
@@ -348,6 +357,7 @@ async function startTabDrag(tabId: string, point: DragPoint) {
     title: t ? t.title || t.url || "New tab" : "?",
     target: null,
     reorder: null,
+    selectedTabIds,
   });
 }
 
@@ -374,21 +384,21 @@ function finishTabDrag(tabId: string) {
     const favReorder = hitTestFavReorder(x, y, tabId);
     const target = hitTestViewport(x, y, tabId) ?? (favReorder ? null : hitTestFavorites(x, y, tabId));
     if (target) {
-      if (target.kind === "favorite") { for (const id of dragMovers({ tabId })) convertToFavorite(id); }
+      if (target.kind === "favorite") { for (const id of currentDragMovers(tabId)) convertToFavorite(id); }
       else if (target.kind === "join") moveTabToGroup(tabId, "main", target.groupId);
       else moveTabToSplit(tabId, "main", target.groupId, target.kind);
     } else {
       const reorder = favReorder ?? hitTestReorder(x, y, tabId);
       if (reorder) {
         if (reorder.section === "favorite") {
-          const ids = [...dragMovers({ tabId })];
+          const ids = [...currentDragMovers(tabId)];
           const normies = ids.filter((id) => tabs()[id]?.kind !== "favorite");
           for (const id of normies) convertToFavorite(id);
           reorderFavorites(ids, reorder.index);
         } else if (tabs()[tabId]?.kind === "favorite") {
           convertToNormal(tabId, reorder.index, "main");
         } else {
-          const movers = dragMovers({ tabId });
+          const movers = currentDragMovers(tabId);
           reorderRowsWithinSection(
             Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
             reorder.index,
@@ -413,10 +423,10 @@ const dragClaimed = (g: ResponderGestureState) => Math.abs(g.dx) > DRAG_ACTIVATI
 // the toolbar can recreate them when it re-renders without carrying responder
 // object state across renders; the strip feeds kumiko's tab drag engine
 // instead of the hidden DockArea tab's native drag
-export function viewportHandleDragHandlers(tabId: string): TouchProps {
+export function viewportHandleDragHandlers(tabId: string, selection?: DragSelection): TouchProps {
   return {
     onMoveShouldSetResponder: (_e, g) => dragClaimed(g),
-    onResponderGrant: (e) => { void startTabDrag(tabId, eventPoint(e)); return true; },
+    onResponderGrant: (e) => { void startTabDrag(tabId, eventPoint(e), selection); return true; },
     onResponderMove: (e) => { updateTabDrag(tabId, eventPoint(e)); },
     onResponderRelease: () => { finishTabDrag(tabId); },
     onResponderTerminate: () => { cancelTabDrag(); },
@@ -439,7 +449,7 @@ function dragSourceTouchHandlers(source: { current: string | null }, id: string)
 }
 
 interface DragLifecycle {
-  start: (id: string, point: DragPoint) => void;
+  start: (id: string, point: DragPoint, selection?: DragSelection) => void;
   currentId: () => string | null;
   update: (id: string, point: DragPoint) => void;
   finish: (id: string) => void;
@@ -450,11 +460,11 @@ interface DragLifecycle {
 // moves a few points (plain clicks never trigger it), then streams positions
 // into the drag engine. the container never reparents mid-gesture, unlike the
 // rows the preview reorders — this is what keeps drags alive
-function containerDragHandlers(source: { current: string | null }, lifecycle: DragLifecycle): TouchProps {
+function containerDragHandlers(source: { current: string | null }, lifecycle: DragLifecycle, selection?: DragSelection): TouchProps {
   return {
     onMoveShouldSetResponder: (_e, g) => source.current != null && dragClaimed(g),
     onResponderGrant: (e) => {
-      if (source.current) lifecycle.start(source.current, eventPoint(e));
+      if (source.current) lifecycle.start(source.current, eventPoint(e), selection);
       return true;
     },
     onResponderMove: (e) => {
@@ -481,10 +491,10 @@ export function rowDragTouchHandlers(tabId: string): TouchProps {
 
 // a drag engine's lifecycle as data, built once at module scope: the engines
 // share the responder shape through containerDragHandlers
-const tabDragLifecycle: DragLifecycle = { start: (id, p) => void startTabDrag(id, p), currentId: () => tabDrag()?.tabId ?? null, update: updateTabDrag, finish: finishTabDrag, cancel: cancelTabDrag };
+const tabDragLifecycle: DragLifecycle = { start: (id, p, selection) => void startTabDrag(id, p, selection), currentId: () => tabDrag()?.tabId ?? null, update: updateTabDrag, finish: finishTabDrag, cancel: cancelTabDrag };
 
-export function rowDragHandlers(): TouchProps {
-  return containerDragHandlers(rowDragSource, tabDragLifecycle);
+export function rowDragHandlers(selection?: DragSelection): TouchProps {
+  return containerDragHandlers(rowDragSource, tabDragLifecycle, selection);
 }
 
 // rows in their would-be order while a drag hovers a reorder: the movers leave

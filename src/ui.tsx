@@ -1,5 +1,5 @@
 // kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
-import { signal, View, Text } from "nsh";
+import { View, Text } from "nsh";
 import { Command } from "nsh/base";
 import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking, showToolPanel } from "./store";
 import { SEARCH_ENGINES, engineMeta, normalizeUrl } from "./searchengine";
@@ -8,6 +8,7 @@ import { canonicalSiteKey, forgetSiteSettings } from "./sitesettings";
 import { openHistoryEntryById } from "./historyactions";
 import { FILTER_SOURCE, rulesetStatus, updateContentBlockingRules } from "./contentblocking-update";
 import { showHostNotification } from "./hostnotifications";
+import { windowModels, type BrowserWindowModel, type WindowId } from "./windows";
 // re-exports for App.tsx, which imports everything through this module
 export { ViewportPanel, findBar, addrRefs, webRefs } from "./panels/viewport";
 export { TabsPanel } from "./panels/tabs";
@@ -23,14 +24,19 @@ export { tabDrag, tabDragPos, spaceDrag, spaceDragPos, viewportHandleDragHandler
 
 // favicon for a favorite: the harvested one, else the host's /favicon.ico
 // convention, else a letter tile once even that fails to load
-export const commandBarOpen = signal(false);
-export const commandQuery = signal("");
-export const commandPrivate = signal(false);
+export function openCommandBar(windowId: WindowId, opts: { incognito?: boolean } = {}): boolean {
+  const win = windowModels()[windowId] ?? null;
+  if (!win) return false;
+  win.commandPaletteQuery.set("");
+  win.commandPalettePrivate.set(opts.incognito === true);
+  win.commandPaletteHighlight.set(null);
+  win.commandPaletteOpen.set(true);
+  return true;
+}
 
-export function openCommandBar(opts: { incognito?: boolean } = {}) {
-  commandQuery.set("");
-  commandPrivate.set(opts.incognito === true);
-  commandBarOpen.set(true);
+function closeCommandPalette(win: BrowserWindowModel) {
+  win.commandPaletteHighlight.set(null);
+  win.commandPaletteOpen.set(false);
 }
 
 // computed inside the JSX expression so it re-evaluates with the query: the
@@ -52,8 +58,8 @@ function paletteActionOrder(privateFirst: boolean, normal: PaletteAction, privat
   return privateFirst ? [privateAction, normal, ...rest] : [normal, privateAction, ...rest];
 }
 
-function focusedPersistableSiteKey(): string | null {
-  const id = focusedActiveTabId("main");
+function focusedPersistableSiteKey(windowId: WindowId): string | null {
+  const id = focusedActiveTabId(windowId);
   const tab = id ? tabs()[id] : null;
   if (!tab || tab.incognito) return null;
   return canonicalSiteKey(tab.url);
@@ -62,8 +68,8 @@ function focusedPersistableSiteKey(): string | null {
 // The persistent schema is updated first; live native components then drop
 // their session-only copy of the same origin. Incognito components are not
 // touched: their ephemeral consent memory is isolated from normal-site resets.
-export function forgetFocusedSiteSettings(): string | null {
-  const key = focusedPersistableSiteKey();
+export function forgetFocusedSiteSettings(windowId: WindowId): string | null {
+  const key = focusedPersistableSiteKey(windowId);
   if (!key) return null;
   forgetSiteSettings(key);
   for (const web of new Set(webRefs.values())) web.forgetSitePermissions(key);
@@ -93,15 +99,15 @@ function browserPaletteActions(
   return actions;
 }
 
-function paletteItems() {
-  const q = commandQuery();
+function paletteItems(win: BrowserWindowModel) {
+  const q = win.commandPaletteQuery();
   const action = paletteAction("open", q.trim() ? 'Open "' + q.trim() + '"' : "New Tab");
   const privateAction = paletteAction("open-private", q.trim() ? 'Open "' + q.trim() + '" in Private Tab' : "New Private Tab", ["private", "incognito", "tab"]);
   const engineAction = paletteAction("search-engine", "Search Engine: " + engineMeta().label, ["search", "engine", "settings", ...SEARCH_ENGINES.map((engine) => engine.id)]);
   const blockingAction = paletteAction("content-blocking", "Content Blocking: " + (contentBlockingEnabled() ? "On" : "Off"), ["content", "blocking", "ads", "trackers", "privacy", "settings"]);
   const rulesUpdateAction = paletteAction("content-blocking-update", rulesUpdateLabel(), ["update", "filter", "rules", "easyprivacy", "easylist", "trackers", "privacy", "ads"]);
   const pdfAction = paletteAction("save-pdf", "Save Page as PDF", ["save", "pdf", "export", "page"]);
-  const forgetSiteAction = forgetSitePaletteAction(focusedPersistableSiteKey());
+  const forgetSiteAction = forgetSitePaletteAction(focusedPersistableSiteKey(win.id));
   const tabItems = Object.values(tabs())
     .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
     .map((t) => ({
@@ -122,7 +128,7 @@ function paletteItems() {
       group: "History",
     }));
   const actions = paletteActionOrder(
-    commandPrivate(),
+    win.commandPalettePrivate(),
     action,
     privateAction,
     browserPaletteActions(engineAction, blockingAction, rulesUpdateAction, pdfAction, forgetSiteAction),
@@ -130,19 +136,19 @@ function paletteItems() {
   return [...actions, ...tabItems, ...histItems];
 }
 
-function openPaletteQuery(incognito: boolean) {
-  const q = commandQuery().trim();
-  createTab(q ? normalizeUrl(q) : "", { incognito }, "main");
+function openPaletteQuery(win: BrowserWindowModel, incognito: boolean) {
+  const q = win.commandPaletteQuery().trim();
+  createTab(q ? normalizeUrl(q) : "", { incognito }, win.id);
 }
 
-function saveFocusedPageAsPdf() {
-  const tabId = focusedActiveTabId("main");
+function saveFocusedPageAsPdf(win: BrowserWindowModel) {
+  const tabId = focusedActiveTabId(win.id);
   if (tabId) savePdfForTab(tabId);
 }
 
-function toggleContentBlockingAndReload() {
+function toggleContentBlockingAndReload(win: BrowserWindowModel) {
   const next = toggleContentBlocking();
-  const tabId = focusedActiveTabId("main");
+  const tabId = focusedActiveTabId(win.id);
   const web = tabId ? webRefs.get(tabId) : null;
   if (web) {
     web.setContentBlocking(next);
@@ -201,42 +207,44 @@ function updateBlockingRulesNow() {
   })();
 }
 
-function selectPaletteItem(id: string) {
-  commandBarOpen.set(false);
+function selectPaletteItem(win: BrowserWindowModel, id: string) {
+  closeCommandPalette(win);
   const actions: Record<string, () => void> = {
-    open: () => openPaletteQuery(false),
-    "open-private": () => openPaletteQuery(true),
+    open: () => openPaletteQuery(win, false),
+    "open-private": () => openPaletteQuery(win, true),
     "search-engine": cycleSearchEngine,
-    "content-blocking": toggleContentBlockingAndReload,
+    "content-blocking": () => toggleContentBlockingAndReload(win),
     "content-blocking-update": updateBlockingRulesNow,
-    "save-pdf": saveFocusedPageAsPdf,
-    "forget-site-settings": () => { forgetFocusedSiteSettings(); },
-    "show-history": () => showToolPanel("main", "history"),
-    "show-downloads": () => showToolPanel("main", "downloads"),
+    "save-pdf": () => saveFocusedPageAsPdf(win),
+    "forget-site-settings": () => { forgetFocusedSiteSettings(win.id); },
+    "show-history": () => showToolPanel(win.id, "history"),
+    "show-downloads": () => showToolPanel(win.id, "downloads"),
   };
   const action = actions[id];
   if (action) {
     action();
   } else if (id.startsWith("tab:")) {
-    activateTab(id.slice(4), "main");
+    activateTab(id.slice(4), win.id);
   } else if (id.startsWith("hist:")) {
-    openHistoryEntryById(id.slice(5));
+    openHistoryEntryById(id.slice(5), win.id);
   }
 }
 
-export function CommandPaletteOverlay() {
+export function CommandPaletteOverlay(props: { window: BrowserWindowModel }) {
+  const win = props.window;
   return (
-    <If when={commandBarOpen()}>
+    <If when={win.commandPaletteOpen()}>
       <View class="absolute inset-0 flex-col items-center justify-center" style={{ zIndex: 1000 }}>
-        <View class="absolute inset-0 bg-black/40" onPress={() => commandBarOpen.set(false)} />
+        <View class="absolute inset-0 bg-black/40" onPress={() => closeCommandPalette(win)} />
         <View class="w-[560px] rounded-xl bg-background border border-border shadow-lg overflow-hidden" style={{ maxHeight: 420 }}>
           <Command
             autoFocus
-            items={paletteItems()}
-            query={commandQuery()}
-            onQueryChange={(e) => commandQuery.set(e.query)}
-            onSelect={(e) => selectPaletteItem(e.id)}
-            onCancel={() => commandBarOpen.set(false)}
+            items={paletteItems(win)}
+            query={win.commandPaletteQuery()}
+            onQueryChange={(e) => win.commandPaletteQuery.set(e.query)}
+            onHighlightChange={(e) => win.commandPaletteHighlight.set(e.highlighted)}
+            onSelect={(e) => selectPaletteItem(win, e.id)}
+            onCancel={() => closeCommandPalette(win)}
             placeholder="Search tabs or enter a URL"
             accessibilityLabel="Command bar"
             searchBarClass="flex-row items-center gap-2 px-3 py-2.5 border-b border-border"

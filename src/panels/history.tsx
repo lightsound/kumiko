@@ -7,6 +7,7 @@ import { clearHistory, deleteHistoryEntry, history, type HistoryEntry } from "..
 import { openHistoryEntryById } from "../historyactions";
 import { compactTimestamp, hostOf } from "./rowformat";
 import { confirmDestructiveAction, EmptyManagementList, filterManagementRows, ManagementSearchHeader } from "./management";
+import type { BrowserWindowModel } from "../windows";
 
 async function confirmClearHistory() {
   await confirmDestructiveAction({
@@ -16,13 +17,13 @@ async function confirmClearHistory() {
   }, clearHistory);
 }
 
-function HistoryRow(props: { entry: HistoryEntry }) {
+function HistoryRow(props: { entry: HistoryEntry; window: BrowserWindowModel }) {
   const entry = props.entry;
   const title = entry.title || entry.url;
   const meta = [hostOf(entry.url), compactTimestamp(entry.visitedAt)].filter(Boolean).join(" · ");
   const openMenu = (e: any) => {
     Menu.popup([
-      { label: "Open", onSelect: () => openHistoryEntryById(entry.id) },
+      { label: "Open", onSelect: () => openHistoryEntryById(entry.id, props.window.id) },
       { label: "Copy URL", onSelect: () => void Clipboard.writeText(entry.url) },
       { type: "separator" },
       { label: "Delete Entry", destructive: true, onSelect: () => deleteHistoryEntry(entry.id) },
@@ -33,7 +34,7 @@ function HistoryRow(props: { entry: HistoryEntry }) {
     <View onContextMenu={openMenu} testID={`history-row-${entry.id}`}>
       <Button
         class="w-full flex-col items-start gap-0.5 px-2 py-1.5 rounded hover:bg-muted"
-        onPress={() => openHistoryEntryById(entry.id)}
+        onPress={() => openHistoryEntryById(entry.id, props.window.id)}
         accessibilityLabel={`Open ${title}`}
       >
         <Text class="w-full text-sm text-foreground" style={{ numberOfLines: 1 }}>{title}</Text>
@@ -44,7 +45,7 @@ function HistoryRow(props: { entry: HistoryEntry }) {
 }
 
 
-export function HistoryPanel() {
+export function HistoryPanel(props: { window: BrowserWindowModel }) {
   const query = signal("");
   const filtered = () => filterManagementRows(history(), query(), (entry) => [entry.title, entry.url, hostOf(entry.url)]);
   return (
@@ -59,8 +60,8 @@ export function HistoryPanel() {
       />
       <Scroll class="flex-1">
         <View class="gap-0.5 px-1 py-1">
-          {filtered().map((entry) => <HistoryRow entry={entry} />)}
-          {filtered().length === 0 && <EmptyManagementList query={query().trim()} emptyMessage="No history yet" noMatchMessage="No matching history" onClearQuery={() => query.set("")} />}
+          {filtered().map((entry) => <HistoryRow entry={entry} window={props.window} />)}
+          {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No history yet" noMatchMessage="No matching history" onClearQuery={() => query.set("")} />}
         </View>
       </Scroll>
     </View>

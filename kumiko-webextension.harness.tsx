@@ -23,6 +23,7 @@ import {
 } from "./src/state";
 import { activateTab, closeTab, reorderRowsWithinSection } from "./src/store";
 import { webRefs } from "./src/webrefs";
+import { ensureMainBrowserWindow } from "./src/windows";
 
 type ExtensionsModule = {
   testStatus(): Promise<string>;
@@ -183,6 +184,7 @@ function seedHarnessTabModel() {
 }
 
 seedHarnessTabModel();
+const harnessWindow = ensureMainBrowserWindow();
 setTimeout(() => webviewsVisible.set(true), 250);
 
 function sleep(ms: number): Promise<void> {
@@ -750,7 +752,7 @@ function Harness() {
           >
             {(spec) => (
               <View style={{ width: 226, height: 420 }}>
-                <ViewportPanel tabId={spec().id} />
+                <ViewportPanel tabId={spec().id} window={harnessWindow} />
               </View>
             )}
           </Each>

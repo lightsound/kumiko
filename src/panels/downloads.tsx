@@ -15,6 +15,7 @@ import {
 import { webRefs } from "./viewport";
 import { compactTimestamp, hostOf } from "./rowformat";
 import { confirmDestructiveAction, EmptyManagementList, filterManagementRows, ManagementSearchHeader } from "./management";
+import type { BrowserWindowModel } from "../windows";
 
 function stateLabel(record: DownloadRecord): string {
   if (record.state === "started") return "Downloading (progress unknown)";
@@ -116,7 +117,7 @@ function DownloadRow(props: { record: DownloadRecord; reportError: (message: str
 }
 
 
-export function DownloadsPanel() {
+export function DownloadsPanel(props: { window: BrowserWindowModel }) {
   const query = signal("");
   const fileActionError = signal("");
   const filtered = () => filterManagementRows(downloadRecords(), query(), (record) => [record.filename, record.url, hostOf(record.url), record.path]);
@@ -136,7 +137,7 @@ export function DownloadsPanel() {
           {filtered().map((record) => (
             <DownloadRow record={record} reportError={(message) => fileActionError.set(message)} clearError={() => fileActionError.set("")} />
           ))}
-          {filtered().length === 0 && <EmptyManagementList query={query().trim()} emptyMessage="No downloads yet" noMatchMessage="No matching downloads" onClearQuery={() => query.set("")} />}
+          {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No downloads yet" noMatchMessage="No matching downloads" onClearQuery={() => query.set("")} />}
         </View>
       </Scroll>
     </View>

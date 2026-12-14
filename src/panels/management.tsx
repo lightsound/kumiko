@@ -4,6 +4,7 @@
 import { View, Text } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { createTab } from "../store";
+import type { BrowserWindowModel } from "../windows";
 
 export async function confirmDestructiveAction(options: {
   title: string;
@@ -64,6 +65,7 @@ export function filterManagementRows<T>(items: T[], query: string, fields: (item
 }
 
 export function EmptyManagementList(props: {
+  window: BrowserWindowModel;
   query: string;
   emptyMessage: string;
   noMatchMessage: string;
@@ -82,7 +84,7 @@ export function EmptyManagementList(props: {
   return (
     <View class="items-center gap-2 px-4 py-8">
       <Text class="text-sm text-muted-foreground">{props.emptyMessage}</Text>
-      <Button class="px-2 py-1 rounded bg-muted hover:bg-accent" onPress={() => createTab("", {}, "main")} accessibilityLabel="Open a new tab">
+      <Button class="px-2 py-1 rounded bg-muted hover:bg-accent" onPress={() => createTab("", {}, props.window.id)} accessibilityLabel="Open a new tab">
         <Text class="text-xs text-foreground">New Tab</Text>
       </Button>
     </View>

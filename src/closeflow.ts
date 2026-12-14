@@ -11,7 +11,7 @@
 // untrusted, pages can evade or abuse it, and final teardown still does not
 // deliver a real unload pipeline. see AGENTS.md for the exact non-claims.
 import { AlertDialog } from "nsh/base";
-import { tabs, activeSpaceId, closeTab } from "./store";
+import { tabs, closeTab } from "./store";
 import { webRefs } from "./webrefs";
 import type { KumikoWebViewRef } from "./panels/kumiko-webview";
 
@@ -282,11 +282,10 @@ export function requestCloseTabs(ids: string[], _source: CloseSource) {
   probeTargets(targets, newBatch("tabs"));
 }
 
-// Close Other/Unselected: the active space's normal tabs outside the kept set
-export function closeOthers(keepIds: Set<string>, source: CloseSource) {
-  const sid = activeSpaceId();
+// Close Other/Unselected: the invoking window active space's normal tabs outside the kept set
+export function closeOthers(keepIds: Set<string>, source: CloseSource, spaceId: string) {
   const ids = Object.values(tabs())
-    .filter((t) => t.kind === "normal" && t.spaceId === sid && !keepIds.has(t.id))
+    .filter((t) => t.kind === "normal" && t.spaceId === spaceId && !keepIds.has(t.id))
     .map((t) => t.id);
   if (ids.length) requestCloseTabs(ids, source);
 }

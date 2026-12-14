@@ -78,17 +78,15 @@ function ensureDefaultBrowserWindowLayout(win: BrowserWindowModel): boolean {
   return true;
 }
 
-const TOOL_PANEL_COMPONENTS: Record<string, () => any> = {
-  tabs: TabsPanel,
-  favorites: FavoritesPanel,
-  extensions: ExtensionsPanel,
-  history: HistoryPanel,
-  downloads: DownloadsPanel,
-};
-
-function toolPanelElement(key: string) {
-  const ToolPanel = TOOL_PANEL_COMPONENTS[key];
-  return ToolPanel ? <ToolPanel /> : <Text class="p-4 text-foreground">{key}</Text>;
+function toolPanelElement(key: string, win: BrowserWindowModel) {
+  switch (key) {
+    case "tabs": return <TabsPanel window={win} />;
+    case "favorites": return <FavoritesPanel window={win} />;
+    case "extensions": return <ExtensionsPanel />;
+    case "history": return <HistoryPanel window={win} />;
+    case "downloads": return <DownloadsPanel window={win} />;
+    default: return <Text class="p-4 text-foreground">{key}</Text>;
+  }
 }
 
 function modelOf(windowId: WindowId): BrowserWindowModel | null {
@@ -295,7 +293,7 @@ export function BrowserWindow(props: { windowId: WindowId }) {
   const renderPanel = (panel: { id: string }) => {
     const key = panel.id;
     const tid = tabIdOf(key);
-    const inner = tid ? <ViewportPanel tabId={tid} /> : toolPanelElement(key);
+    const inner = tid ? <ViewportPanel tabId={tid} window={ctx.model} /> : toolPanelElement(key, ctx.model);
     return (
       <View
         class="flex-1 flex-col"
@@ -419,7 +417,7 @@ function DragIcon(props: { tabId: string }) {
     return (
       <View
         testID="focus-ring-cap"
-        {...viewportHandleDragHandlers(tid)}
+        {...viewportHandleDragHandlers(tid, () => ctx.model.selectedTabIds())}
         onPress={() => ctx.model.focusedGroupId.set(tab.group)}
         style={{
           height: 12,
@@ -541,7 +539,7 @@ function DragIcon(props: { tabId: string }) {
     <If when={dockDragging() || tabDrag() != null || spaceDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
     </If>
-    <CommandPaletteOverlay />
+    <CommandPaletteOverlay window={ctx.model} />
     {/* tab drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
     <If when={tabDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>

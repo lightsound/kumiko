@@ -4,11 +4,10 @@ import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavig
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
-  tabs, tabLoadErrors, updateTab, activateTab, createTab, panelKey,
+  tabs, tabLoadErrors, updateTab, panelKey,
   setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce, type TabLoadError,
-  layout, allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup, targetGroupId,
-  moveTabToGroup, splitViewportWithNewTab, activeSpaceId, urlsOfClipboardText, tabOnScreen,
-  focusedActiveTabId,
+  allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup,
+  splitViewportWithNewTab, tabOnScreen, focusedActiveTabId,
 } from "../store";
 import { isIncognitoTab } from "../state";
 import { viewportRootRefs, viewportProbeRefs } from "../dnd";
@@ -29,6 +28,7 @@ import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettin
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 import { handleCloseProbeResult, invalidateCloseProbe } from "../closeflow";
 import { webRefs } from "../webrefs";
+import type { BrowserWindowModel, WindowId } from "../windows";
 
 function permissionSnapshotForTab(incognito: boolean) {
   return incognito ? {} : sitePermissionSnapshot();
@@ -444,13 +444,13 @@ function navigationClearsHover(n: WebViewNavigation, currentUrl: string | undefi
   return n.loading || (!!n.url && n.url !== currentUrl);
 }
 
-function hoverOverlayVisible(tabId: string, url: string | null): boolean {
-  return url !== null && tabOnScreen(tabId, "main");
+function hoverOverlayVisible(tabId: string, url: string | null, windowId: WindowId): boolean {
+  return url !== null && tabOnScreen(tabId, windowId);
 }
 
-function LinkHoverOverlay(props: { tabId: string; url: () => string | null }) {
+function LinkHoverOverlay(props: { tabId: string; url: () => string | null; windowId: WindowId }) {
   return (
-    <If when={hoverOverlayVisible(props.tabId, props.url())}>
+    <If when={hoverOverlayVisible(props.tabId, props.url(), props.windowId)}>
       <View
         class="absolute left-2 bottom-2 max-w-md rounded-md bg-muted px-2 py-1"
         style={{ overflow: "hidden", pointerEvents: "none" }}
@@ -539,8 +539,9 @@ function vaultFillNotice(event: KumikoWebViewVaultState): string | null {
   }
 }
 
-export function ViewportPanel(props: { tabId: string }) {
+export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel }) {
   const tabId = props.tabId;
+  const win = props.window;
   let web!: KumikoWebViewRef;
   let addrInput!: any;
   const nav = signal<WebViewNavigation | null>(null);
@@ -725,12 +726,12 @@ export function ViewportPanel(props: { tabId: string }) {
             onSubmit={(e) => submit(e.text)}
           />
         </View>
-        {(() => { const l = layout(); return l && allGroupsInCenter(l).length > 1; })() && (
+        {(() => { const l = win.layout(); return l && allGroupsInCenter(l).length > 1; })() && (
           <IconBtn label="⧉" onPress={() => {
-            const l = layout();
+            const l = win.layout();
             if (!l) return;
             const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
-            if (g) unsplitGroup("main", g.id as number);
+            if (g) unsplitGroup(win.id, g.id as number);
           }} />
         )}
         <IconBtn label="◫" onPress={() => {
@@ -836,7 +837,7 @@ export function ViewportPanel(props: { tabId: string }) {
           incognito={isIncognitoTab(t0)}
           contentBlocking={contentBlockingEnabled()}
           sitePermissions={permissionSnapshotForTab(isIncognitoTab(t0))}
-          browserActive={focusedActiveTabId("main") === tabId}
+          browserActive={focusedActiveTabId(win.id) === tabId}
           browserOrder={tab()?.order ?? Number.MAX_SAFE_INTEGER}
           onLoadStart={() => {
             hoverUrl.set(null);
@@ -875,7 +876,7 @@ export function ViewportPanel(props: { tabId: string }) {
           onVaultState={onVaultState}
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />
-        <LinkHoverOverlay tabId={tabId} url={hoverUrl} />
+        <LinkHoverOverlay tabId={tabId} url={hoverUrl} windowId={win.id} />
         <If when={vaultNotice() !== null}>
           <View
             class="absolute right-2 bottom-2 max-w-sm rounded-md border border-border bg-muted px-3 py-2"

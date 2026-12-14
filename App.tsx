@@ -4,12 +4,11 @@ import { Window, Menu, Application, type WindowRef } from "nsh/desktop";
 import {
   booted, bootstrap, closedStack, focusedActiveTabId, reopenClosedTab, startAutoSleep, tabIdOf,
 } from "./src/store";
-import { commandBarOpen, commandPrivate, commandQuery, findBar, openCommandBar } from "./src/ui";
+import { findBar, openCommandBar } from "./src/ui";
 import {
   BrowserWindow, closeActiveOrSleep, fillPasswordFocused, focusAddressBarActive, focusedTabIncognito, focusedTabKey, webCommand, zoomFocusedTab,
 } from "./src/browser-window";
 import { handleQuitRequest, requestWindowClose } from "./src/closeflow";
-import { selectedTabIds, selectionAnchor } from "./src/uistate";
 import { ensureMainBrowserWindow, noteBrowserWindowFocused, reconcileTabOwners } from "./src/windows";
 
 const MAIN_WINDOW_ID = "main";
@@ -26,8 +25,8 @@ function App() {
       {
         label: "File",
         submenu: [
-          { label: "New Tab", shortcut: "mod+t", onSelect: () => openCommandBar() },
-          { label: "New Private Tab", shortcut: "mod+shift+n", onSelect: () => openCommandBar({ incognito: true }) },
+          { label: "New Tab", shortcut: "mod+t", onSelect: () => openCommandBar(MAIN_WINDOW_ID) },
+          { label: "New Private Tab", shortcut: "mod+shift+n", onSelect: () => openCommandBar(MAIN_WINDOW_ID, { incognito: true }) },
           { type: "separator" },
           {
             label: "Reopen Closed Tab",
@@ -136,13 +135,7 @@ function App() {
   );
 }
 
-ensureMainBrowserWindow({
-  selectedTabIds,
-  selectionAnchor,
-  commandPaletteOpen: commandBarOpen,
-  commandPaletteQuery: commandQuery,
-  commandPalettePrivate: commandPrivate,
-});
+ensureMainBrowserWindow();
 
 bootstrap().then(() => {
   startAutoSleep();

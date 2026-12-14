@@ -1,33 +1,47 @@
-// shared ui state: row multi-selection in the vertical tab list. lives apart
-// from the drag engine and the panels so both can import it without a cycle.
-import { signal } from "nsh";
-import { tabs, activeSpaceId } from "./store";
+// shared ui state helpers: row multi-selection in the vertical tab list. the
+// selection itself lives on each browser-window model so a future second
+// window never mirrors the rows chosen in another one.
+import { tabs } from "./store";
+import { windowOfTabOrNull, type BrowserWindowModel, type WindowId } from "./windows";
 
-// multi-select in vertical tabs
-export const selectedTabIds = signal<Set<string>>(new Set());
-// range-selection anchor: the row last plain-clicked, as macOS lists keep it
-export const selectionAnchor = signal<string | null>(null);
+export type TabRowOwnershipState = "unowned" | "owned-here" | "owned-elsewhere";
 
-// every row of the active space in display order (pinned first, then normal)
-function rowOrder(): string[] {
+// row ownership follows the live registered owner window. stale owner entries
+// for a missing or sleeping tab, or whose window no longer exists, are
+// deliberately indistinguishable from unowned: activation treats the tab as
+// claimable in the invoking window.
+function tabCanHaveRowOwner(tabId: string): boolean {
+  const entity = tabs()[tabId];
+  return entity != null && !entity.sleeping;
+}
+
+export function tabRowOwnershipState(tabId: string, windowId: WindowId): TabRowOwnershipState {
+  if (!tabCanHaveRowOwner(tabId)) return "unowned";
+  const owner = windowOfTabOrNull(tabId);
+  if (!owner) return "unowned";
+  return owner.id === windowId ? "owned-here" : "owned-elsewhere";
+}
+
+// every row of the window's active space in display order (pinned first, then normal)
+function rowOrder(win: BrowserWindowModel): string[] {
   const mine = (kind: string) =>
     Object.values(tabs())
-      .filter((t) => t.kind === kind && t.spaceId === activeSpaceId())
+      .filter((t) => t.kind === kind && t.spaceId === win.activeSpaceId())
       .sort((a, b) => a.order - b.order)
       .map((t) => t.id);
   return [...mine("pinned"), ...mine("normal")];
 }
 
-// select the inclusive range between the anchor and `id`; falls back to the row alone without an anchor
-export function selectRangeTo(id: string) {
-  const rows = rowOrder();
-  const anchor = selectionAnchor();
-  const ai = anchor ? rows.indexOf(anchor) : -1;
+// select the inclusive range between the window's anchor and `id`; falls back to the row alone without an anchor
+export function selectRangeTo(win: BrowserWindowModel, id: string) {
+  const rows = rowOrder(win);
+  const anchor = win.selectionAnchor();
+  const ai = rows.indexOf(anchor ?? "");
   const bi = rows.indexOf(id);
   if (ai < 0 || bi < 0) {
-    selectedTabIds.set(new Set([id]));
+    win.selectedTabIds.set(new Set([id]));
     return;
   }
   const [lo, hi] = ai <= bi ? [ai, bi] : [bi, ai];
-  selectedTabIds.set(new Set(rows.slice(lo, hi + 1)));
+  win.selectedTabIds.set(new Set(rows.slice(lo, hi + 1)));
 }

@@ -176,7 +176,7 @@ test("forget focused site settings clears stored memory and live native session 
   const forgotten: string[] = [];
   webRefs.set(id, { forgetSitePermissions: (origin: string) => forgotten.push(origin) } as any);
 
-  expect(forgetFocusedSiteSettings()).toBe("https://example.com");
+  expect(forgetFocusedSiteSettings("main")).toBe("https://example.com");
   expect(siteSettings().sites["https://example.com"]).toBeUndefined();
   expect(forgotten).toEqual(["https://example.com"]);
 });
@@ -186,7 +186,7 @@ test("forget focused site settings is unavailable for private or non-persistable
   const id = createTab("file:///tmp/page.html", { activate: false, incognito: true }, "main");
   layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
   focusedGroupId.set(2);
-  expect(forgetFocusedSiteSettings()).toBe(null);
+  expect(forgetFocusedSiteSettings("main")).toBe(null);
 });
 
 test("the command palette forgets the focused tab's site settings", async () => {

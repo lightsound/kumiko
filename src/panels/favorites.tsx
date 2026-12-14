@@ -5,6 +5,7 @@ import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
 import { rowDragHandlers, rowDragTouchHandlers, dragMovers, tabDrag, previewOrder, favRefs, favoritesRootRef, favoritesProbeRef, registerRef } from "../dnd";
+import type { BrowserWindowModel } from "../windows";
 
 const ICON_SIZE = 22;
 const TILE_MIN = 44;
@@ -33,8 +34,8 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
-function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string }) {
-  const onScreen = () => props.tabId != null && tabOnScreen(props.tabId, "main");
+function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string; window: BrowserWindowModel }) {
+  const onScreen = () => props.tabId != null && tabOnScreen(props.tabId, props.window.id);
   // one bg class per state: muted is the tile at rest, primary/10 the hover
   // step over it, primary/20 the page-on-screen state — one monotonic scale,
   // no hover feedback on an on-screen tile, same as the rows
@@ -53,7 +54,7 @@ function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => voi
   );
 }
 
-function FavItem(props: { tabId: string }) {
+function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => {
     const d = tabDrag();
@@ -72,27 +73,27 @@ function FavItem(props: { tabId: string }) {
       onContextMenu={openMenu}
       class={dimmed() ? "opacity-30" : ""}
     >
-      <TileShell tabId={props.tabId} onPress={() => activateTab(props.tabId, "main")} accessibilityLabel={tt()?.title || tt()?.url || ""}>
+      <TileShell tabId={props.tabId} window={props.window} onPress={() => activateTab(props.tabId, props.window.id)} accessibilityLabel={tt()?.title || tt()?.url || ""}>
         <FavIcon tab={tt()} />
       </TileShell>
     </View>
   );
 }
 
-function FavCell(props: { entry: any }) {
+function FavCell(props: { entry: any; window: BrowserWindowModel }) {
   const e = props.entry;
   if (e.__phantom) {
     return (
-      <TileShell ghost>
+      <TileShell ghost window={props.window}>
         <FavIcon tab={tabs()[e.sourceId ?? ""]} />
       </TileShell>
     );
   }
-  return <FavItem tabId={e.id} />;
+  return <FavItem tabId={e.id} window={props.window} />;
 }
 
-export function FavoritesPanel() {
-  const gridDragHandlers = rowDragHandlers();
+export function FavoritesPanel(props: { window: BrowserWindowModel }) {
+  const gridDragHandlers = rowDragHandlers(() => props.window.selectedTabIds());
 
   const favs = () => previewOrder(Object.values(tabs()).filter((t) => t.kind === "favorite").sort((a, b) => a.order - b.order), "favorite");
   return (
@@ -110,7 +111,7 @@ export function FavoritesPanel() {
           {...gridDragHandlers}
           testID="favorites-grid"
         >
-          {favs().map((t) => <FavCell entry={t} />)}
+          {favs().map((t) => <FavCell entry={t} window={props.window} />)}
         </View>
       </Scroll>
       {/* islands: this panel is a rounded surface over the window canvas */}
