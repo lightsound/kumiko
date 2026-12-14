@@ -275,6 +275,8 @@ test("reopen with live windows focuses the appropriate existing window without d
 test("an incognito tab dies with its window and never reappears in the survivor", async () => {
   const app = await openApp(storageOf(twoWindowEmptySeed()));
   await waitForWindowCount(app, 2);
+  await app.press("id:win:main:tab-row:c");
+  await app.waitUntil(() => app.window("main").state()?.focused === true);
   await app.keyboard.press("mod+shift+n");
   await app.waitFor("text:New Private Tab");
   await app.press("New Private Tab");

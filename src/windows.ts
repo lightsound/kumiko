@@ -1,6 +1,6 @@
 import { signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
-import { Window, type WindowRef } from "nsh/desktop";
+import { Window, focusedWindow, type WindowRef } from "nsh/desktop";
 import {
   activeSpaceId, arrangementsBySpaceFromSpaces, focusedGroupId, forgetTabMru, isIncognitoTab, layout, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
   type TabEntity, type TabLoadError,
@@ -116,6 +116,29 @@ export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {})
 
 export function noteBrowserWindowFocused(windowId: WindowId) {
   if (windowModels()[windowId]) lastFocusedBrowserWindowId.set(windowId);
+}
+
+export function resolveTargetWindowId(
+  focusedWindowId: WindowId | null,
+  models: Readonly<Record<WindowId, unknown>> = windowModels(),
+  lastFocused: WindowId = lastFocusedBrowserWindowId(),
+): WindowId {
+  if (focusedWindowId && models[focusedWindowId]) return focusedWindowId;
+  return lastFocused in models ? lastFocused : "main";
+}
+
+export function targetWindowId(): WindowId {
+  const focused = focusedWindow();
+  return resolveTargetWindowId(focused?.id ?? null);
+}
+
+export function focusedBrowserWindowId(): WindowId | null {
+  const focused = focusedWindow();
+  return focused && windowModels()[focused.id] ? focused.id : null;
+}
+
+export function closeTabMenuShortcut(focusedBrowserId: WindowId | null): "mod+w" | null {
+  return focusedBrowserId ? "mod+w" : null;
 }
 
 export function suppressImplicitMainBrowserWindow() {

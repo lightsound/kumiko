@@ -6,9 +6,9 @@ import { webRefs } from "./src/webrefs";
 import {
   allLiveBrowserPanelKeys, browserPanelKeysInLayout, browserPanelPlacements, claimTabInWindow,
   createBrowserWindowModel, duplicateBrowserPanels, ensureMainBrowserWindow, focusOwningWindow,
-  isTabOwnedElsewhere, lastFocusedBrowserWindowId, normalizeOwnershipState, ownerOfTab,
+  closeTabMenuShortcut, isTabOwnedElsewhere, lastFocusedBrowserWindowId, normalizeOwnershipState, ownerOfTab,
   reconcileTabOwners, registerBrowserWindow, releaseTabOwnership, releaseTabsOfWindow, resetWindowRegistryForTests,
-  sanitizeLayoutForWindow, tabOwners, windowModels, windowOfTabOrNull, windowOrder,
+  resolveTargetWindowId, sanitizeLayoutForWindow, tabOwners, windowModels, windowOfTabOrNull, windowOrder,
   type BrowserWindowLayoutSource,
 } from "./src/windows";
 
@@ -301,4 +301,18 @@ test("focusOwningWindow is false for unowned or unregistered owners", () => {
   expect(focusOwningWindow("t1")).toBe(false);
   tabOwners.set({ t1: "missing" });
   expect(focusOwningWindow("t1")).toBe(false);
+});
+
+test("menu target resolution prefers the focused browser window, then the live last-focused one", () => {
+  const models = { main: {}, win2: {} };
+
+  expect(resolveTargetWindowId("win2", models, "main")).toBe("win2");
+  expect(resolveTargetWindowId("popup", models, "win2")).toBe("win2");
+  expect(resolveTargetWindowId(null, models, "win2")).toBe("win2");
+  expect(resolveTargetWindowId(null, { main: {} }, "win2")).toBe("main");
+});
+
+test("the close-tab menu shortcut is present only while a browser window is focused", () => {
+  expect(closeTabMenuShortcut("win2")).toBe("mod+w");
+  expect(closeTabMenuShortcut(null)).toBe(null);
 });

@@ -37,6 +37,7 @@
     "closeflow.test.ts",
     "window-lifecycle.test.ts",
     "window-lifecycle-model.test.ts",
+    "menu-routing.test.ts",
     "window-open-probe.test.ts",
     "window-open-probe.app.tsx",
     "kumiko-webview.harness.tsx",

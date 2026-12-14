@@ -234,7 +234,7 @@ export function CommandPaletteOverlay(props: { window: BrowserWindowModel }) {
   const win = props.window;
   return (
     <If when={win.commandPaletteOpen()}>
-      <View class="absolute inset-0 flex-col items-center justify-center" style={{ zIndex: 1000 }}>
+      <View class="absolute inset-0 flex-col items-center justify-center" style={{ zIndex: 1000 }} testID={`win:${win.id}:command-palette`}>
         <View class="absolute inset-0 bg-black/40" onPress={() => closeCommandPalette(win)} />
         <View class="w-[560px] rounded-xl bg-background border border-border shadow-lg overflow-hidden" style={{ maxHeight: 420 }}>
           <Command
