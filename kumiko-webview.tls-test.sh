@@ -3,6 +3,10 @@
 # The server and certificate are always removed when the command exits.
 set -eu
 
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$ROOT/scripts/real-harness-lock.sh"
+kumiko_real_harness_lock_acquire
+
 # Harness-only owner-auth seam: native debug builds still run the real public
 # LAContext.canEvaluatePolicy(deviceOwnerAuthentication) preflight, then skip
 # only the interactive evaluatePolicy prompt and continue on its success path.
@@ -30,6 +34,7 @@ cleanup() {
   if [ "$FILE_FIXTURE_CREATED" = 1 ]; then
     rm -f "$FILE_FIXTURE"
   fi
+  kumiko_real_harness_lock_release
 }
 trap cleanup EXIT INT TERM
 

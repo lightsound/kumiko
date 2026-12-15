@@ -4,6 +4,10 @@
 # 18081 is reserved for this throwaway server for the duration of the script.
 set -eu
 
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$ROOT/scripts/real-harness-lock.sh"
+kumiko_real_harness_lock_acquire
+
 PORT=18081
 TMPDIR_MW=$(mktemp -d /tmp/kumiko-multiwindow-real.XXXXXX)
 SERVER_PID=""
@@ -13,6 +17,7 @@ cleanup() {
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   rm -rf "$TMPDIR_MW"
+  kumiko_real_harness_lock_release
 }
 trap cleanup EXIT INT TERM
 

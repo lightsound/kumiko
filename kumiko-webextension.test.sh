@@ -6,6 +6,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$ROOT/scripts/real-harness-lock.sh"
+kumiko_real_harness_lock_acquire
+
 PORT=18081
 TMPDIR_WEBEXT=$(mktemp -d /tmp/kumiko-webextension.XXXXXX)
 SERVER_PID=""
@@ -19,6 +22,7 @@ cleanup() {
   # throwaway tree before removal or the cleanup itself fails noisily
   chmod -R u+w "$TMPDIR_WEBEXT" 2>/dev/null || true
   rm -rf "$TMPDIR_WEBEXT"
+  kumiko_real_harness_lock_release
 }
 trap cleanup EXIT INT TERM
 
