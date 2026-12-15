@@ -1,8 +1,9 @@
 import { test, expect } from "nsh/test";
 import { burstWindowAdmission, classifyNavUrl, externalOpenPromptText, externalOpenPrompts, handleWebNavMessage, installNavBridge, markdownLink, NAV_BRIDGE_SCRIPT, requestExternalOpen, resetExternalOpenStateForTests, sanitizeNavUrl, webMenuItems } from "./src/webnav";
-import { installGeolocationBridge } from "./src/geolocation";
-import { installNotificationBridge } from "./src/notificationshim";
-import { installVaultCaptureBridge } from "./src/vaultcapture";
+import { GEOLOCATION_SCRIPT, installGeolocationBridge } from "./src/geolocation";
+import { installNotificationBridge, NOTIFICATION_SCRIPT } from "./src/notificationshim";
+import { installVaultCaptureBridge, VAULT_CAPTURE_SCRIPT } from "./src/vaultcapture";
+import { serializedInstallerSource, stripNshCoverageHits } from "./src/injectedscript";
 import {
   tabs, spaces, panelKey,
   allGroupsInCenter, openUrlInNewTab,
@@ -759,10 +760,22 @@ function freeIdentifiers(source: string): string[] {
 }
 
 function expectSelfContained(installer: (...args: any[]) => void) {
-  const serialized = installer.toString();
+  const serialized = serializedInstallerSource(installer);
   expect(serialized.length > 100).toBe(true);
   expect(freeIdentifiers(serialized)).toEqual([]);
 }
+
+test("installer serialization strips NSH coverage hit statements", () => {
+  const instrumented = "function x(win) {\n\thits$2[1]++;\n\twin.x = 1;\n\thits[2]++;\n}";
+  expect(stripNshCoverageHits(instrumented)).toBe("function x(win) {\n\twin.x = 1;\n}");
+});
+
+test("injected installer scripts carry no NSH coverage hit statements", () => {
+  const hitStatement = /\bhits(?:\$\d+)?\[\d+\]\+\+/;
+  for (const script of [NAV_BRIDGE_SCRIPT, GEOLOCATION_SCRIPT, NOTIFICATION_SCRIPT, VAULT_CAPTURE_SCRIPT]) {
+    expect(hitStatement.test(script)).toBe(false);
+  }
+});
 
 test("navigation installer serialization has no obvious free identifiers", () => {
   expectSelfContained(installNavBridge);

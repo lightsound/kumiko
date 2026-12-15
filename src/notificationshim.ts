@@ -6,6 +6,7 @@
 // resolves denied because WKWebView has no notification permission delegate.
 // The installer body must stay self-contained because the injected source is
 // its compiled .toString().
+import { serializedInstallerSource } from "./injectedscript";
 
 export function installNotificationBridge(win: any): void {
   if (win.__kumikoNotif) return;
@@ -303,4 +304,4 @@ export function installNotificationBridge(win: any): void {
   boot();
 }
 
-export const NOTIFICATION_SCRIPT = `(${installNotificationBridge.toString()})(window);`;
+export const NOTIFICATION_SCRIPT = `(${serializedInstallerSource(installNotificationBridge)})(window);`;

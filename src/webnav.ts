@@ -7,6 +7,7 @@ import { Clipboard, openUrl, signal } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
 import { openUrlInNewTab, tabs } from "./store";
+import { serializedInstallerSource } from "./injectedscript";
 
 // runs before the page's own scripts on every document. the guard keeps a
 // second run in the same window (a document the engine revisits) from
@@ -121,7 +122,7 @@ export function installNavBridge(win: any): void {
   boot();
 }
 
-export const NAV_BRIDGE_SCRIPT = `(${installNavBridge.toString()})(window);`;
+export const NAV_BRIDGE_SCRIPT = `(${serializedInstallerSource(installNavBridge)})(window);`;
 
 const NAV_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
 // schemes that must never become a kumiko tab or an external open

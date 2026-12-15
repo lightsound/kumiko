@@ -3,6 +3,7 @@
 // messages. Native CoreLocation answers through window.__kumikoGeoDispatch.
 // The installer body must stay self-contained because the injected source is
 // its compiled .toString().
+import { serializedInstallerSource } from "./injectedscript";
 
 export function installGeolocationBridge(win: any): void {
   if (win.__kumikoGeo) return;
@@ -193,4 +194,4 @@ export function installGeolocationBridge(win: any): void {
   boot();
 }
 
-export const GEOLOCATION_SCRIPT = `(${installGeolocationBridge.toString()})(window);`;
+export const GEOLOCATION_SCRIPT = `(${serializedInstallerSource(installGeolocationBridge)})(window);`;

@@ -3,6 +3,7 @@
 // no origin or URL fields: WebKit frameInfo is the only trusted origin source
 // on the native side. The installer body must stay self-contained because the
 // injected source is its compiled .toString().
+import { serializedInstallerSource } from "./injectedscript";
 
 export function installVaultCaptureBridge(win: any): void {
   if (win.__kumikoVaultCapture) return;
@@ -275,4 +276,4 @@ export function installVaultCaptureBridge(win: any): void {
   boot();
 }
 
-export const VAULT_CAPTURE_SCRIPT = `(${installVaultCaptureBridge.toString()})(window);`;
+export const VAULT_CAPTURE_SCRIPT = `(${serializedInstallerSource(installVaultCaptureBridge)})(window);`;
