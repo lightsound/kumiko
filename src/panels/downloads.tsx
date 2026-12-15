@@ -1,7 +1,7 @@
 // The persistent Downloads tool panel: active transfers first, then the
 // bounded terminal record. Record removal is metadata-only and never deletes
 // the downloaded file.
-import { signal, View, Text, Scroll, Clipboard } from "nsh";
+import { signal, View, Text, List, Clipboard } from "nsh";
 import { Button } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { Files } from "kumiko-native";
@@ -137,16 +137,18 @@ export function DownloadsPanel(props: { window: BrowserWindowModel }) {
         onClear={() => void confirmClearFinished()}
         error={fileActionError()}
       />
-      <Scroll class="flex-1">
-        <View class="gap-0.5 px-1 py-1">
-          <Each of={filtered()} key={(record) => record.id}>
-            {(record) => (
-              <DownloadRow record={record()} reportError={(message) => fileActionError.set(message)} clearError={() => fileActionError.set("")} />
-            )}
-          </Each>
-          {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No downloads yet" noMatchMessage="No matching downloads" onClearQuery={() => query.set("")} />}
-        </View>
-      </Scroll>
+      <List
+        class="flex-1"
+        each={filtered()}
+        keyExtractor={(record) => record.id}
+        estimatedItemSize={68}
+        contentClass="gap-0.5 px-1 py-1"
+        empty={<EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No downloads yet" noMatchMessage="No matching downloads" onClearQuery={() => query.set("")} />}
+      >
+        {(record) => (
+          <DownloadRow record={record()} reportError={(message) => fileActionError.set(message)} clearError={() => fileActionError.set("")} />
+        )}
+      </List>
     </View>
   );
 }

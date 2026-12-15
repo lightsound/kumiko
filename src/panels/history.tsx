@@ -1,6 +1,6 @@
 // The persistent History tool panel: searchable newest-first visit rows and
 // destructive log operations behind confirmation.
-import { signal, View, Text, Scroll, Clipboard } from "nsh";
+import { signal, View, Text, List, Clipboard } from "nsh";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { clearHistory, deleteHistoryEntry, history, type HistoryEntry } from "../history";
@@ -59,14 +59,16 @@ export function HistoryPanel(props: { window: BrowserWindowModel }) {
         clearDisabled={history().length === 0}
         onClear={() => void confirmClearHistory()}
       />
-      <Scroll class="flex-1">
-        <View class="gap-0.5 px-1 py-1">
-          <Each of={filtered()} key={(entry) => entry.id}>
-            {(entry) => <HistoryRow entry={entry()} window={props.window} />}
-          </Each>
-          {filtered().length === 0 && <EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No history yet" noMatchMessage="No matching history" onClearQuery={() => query.set("")} />}
-        </View>
-      </Scroll>
+      <List
+        class="flex-1"
+        each={filtered()}
+        keyExtractor={(entry) => entry.id}
+        estimatedItemSize={50}
+        contentClass="gap-0.5 px-1 py-1"
+        empty={<EmptyManagementList window={props.window} query={query().trim()} emptyMessage="No history yet" noMatchMessage="No matching history" onClearQuery={() => query.set("")} />}
+      >
+        {(entry) => <HistoryRow entry={entry()} window={props.window} />}
+      </List>
     </View>
   );
 }
