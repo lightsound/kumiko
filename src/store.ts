@@ -548,13 +548,10 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
   return done ? copy : null;
 }
 
-// move a tab into a NEW group split off the target group's side ("left" | "right" | "top" | "bottom").
-// favorites reorder among themselves only; the panel shows them across spaces
-export function reorderFavorites(moverIds: string[], insertIndex: number) {
-  if (!moverIds.length) return;
+function reorderRowsAtFractionalIndex(rowFilter: (t: TabEntity) => boolean, moverIds: string[], insertIndex: number) {
   const moverSet = new Set(moverIds);
   const rowsAll = Object.values(tabs())
-    .filter((t) => t.kind === "favorite")
+    .filter(rowFilter)
     .sort((a, b) => a.order - b.order);
   const stationary = rowsAll.filter((t) => !moverSet.has(t.id));
   const movers = rowsAll.filter((t) => moverSet.has(t.id));
@@ -573,6 +570,13 @@ export function reorderFavorites(moverIds: string[], insertIndex: number) {
     });
     scheduleSave();
   });
+}
+
+// move a tab into a NEW group split off the target group's side ("left" | "right" | "top" | "bottom").
+// favorites reorder among themselves only; the panel shows them across spaces
+export function reorderFavorites(moverIds: string[], insertIndex: number) {
+  if (!moverIds.length) return;
+  reorderRowsAtFractionalIndex((t) => t.kind === "favorite", moverIds, insertIndex);
 }
 
 // a favorite dragged back into the vertical list becomes a normal tab at that
@@ -623,27 +627,7 @@ export function reorderRowsWithinSection(moverIds: string[], insertIndex: number
   const win = operationWindow(windowId);
   const kind = tabs()[moverIds[0]]?.kind;
   if (!kind || !win) return;
-  const moverSet = new Set(moverIds);
-  const rowsAll = Object.values(tabs())
-    .filter((t) => t.kind === kind && t.spaceId === win.activeSpaceId())
-    .sort((a, b) => a.order - b.order);
-  const stationary = rowsAll.filter((t) => !moverSet.has(t.id));
-  const movers = rowsAll.filter((t) => moverSet.has(t.id));
-  const idx = Math.max(0, Math.min(insertIndex, stationary.length));
-  const prev = stationary[idx - 1]?.order;
-  const next = stationary[idx]?.order;
-  const STEP = 0.001;
-  batch(() => {
-    movers.forEach((m, i) => {
-      let order: number;
-      if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
-      else if (prev != null) order = prev + STEP * (i + 1);
-      else if (next != null) order = next - STEP * (movers.length - i);
-      else return;
-      if (order !== m.order) updateTab(m.id, { order });
-    });
-    scheduleSave();
-  });
+  reorderRowsAtFractionalIndex((t) => t.kind === kind && t.spaceId === win.activeSpaceId(), moverIds, insertIndex);
 }
 
 // merge every panel of `sourceId` into the first other center group, then
