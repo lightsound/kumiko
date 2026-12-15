@@ -4,7 +4,7 @@ import { addFavorite, allGroupsInCenter, deleteSpace, removeFavorite, renameSpac
 import { ensureMainBrowserWindow } from "./src/windows";
 import { v5StorageOf } from "./test-persistence-seed";
 
-const space = (id: string, name: string, icon: string, arrangement: string[][] | null = null) => ({ id, name, icon, arrangement });
+const space = (id: string, name: string, icon: string) => ({ id, name, icon });
 
 const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) => ({
   id,

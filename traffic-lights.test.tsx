@@ -59,7 +59,7 @@ test("closed left dock uses a window title strip", async () => {
     tabs: {
       "tab-1": { id: "tab-1", url: "", title: "", kind: "normal", spaceId: "space-1", sleeping: false, scrollY: 0, lastActiveAt: 1, order: 1, favicon: "" },
     },
-    spaces: [{ id: "space-1", name: "Main", icon: "🏠", arrangement: null }],
+    spaces: [{ id: "space-1", name: "Main", icon: "🏠" }],
     activeSpaceId: "space-1",
     layout: {
       center: { type: "split", id: 2, axis: "horizontal", children: [{ type: "tabs", id: 1, panels: ["tab:tab-1"], activeIndex: 0 }], sizes: [null] },

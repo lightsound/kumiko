@@ -17,7 +17,7 @@ function mainWindow() {
 
 function resetBrowser() {
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   mainWindow().activeSpaceId.set("s1");
   mainWindow().layout.set(null);
   mainWindow().focusedGroupId.set(null);
@@ -204,7 +204,7 @@ test("the command palette forgets the focused tab's site settings", async () => 
     storage: {
       ...v5StorageOf({
         tabs: { t1: tab },
-        spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+        spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
         activeSpaceId: "s1",
         layout: {
           center: { type: "split", id: 1, axis: "horizontal", children: [{ type: "tabs", id: 2, panels: ["tab:t1"], activeIndex: 0 }], sizes: [null] },

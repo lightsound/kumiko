@@ -23,7 +23,7 @@ function mainWindow() {
 
 function reset() {
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   mainWindow().activeSpaceId.set("s1");
   mainWindow().layout.set(null);
   closedStack.set([]);
@@ -131,8 +131,8 @@ test("closing a background tab leaves the active panel alone", () => {
 test("the MRU candidate skips tabs of other spaces", () => {
   reset();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
   ]);
   tabs.set({
     a: tab("a", "https://a.example", "Alpha", { order: 1 }),
@@ -190,7 +190,7 @@ function seedState(entries: any[]) {
   const groups = [{ type: "tabs", id: 2, panels: activeKeys, activeIndex: 0 }];
   return {
     tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
-    spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+    spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
     activeSpaceId: "s1",
     layout: {
       center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: [null] },

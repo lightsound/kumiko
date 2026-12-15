@@ -2,7 +2,7 @@ import { batch, signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import { Window, focusedWindow, type WindowRef } from "nsh/desktop";
 import {
-  arrangementsBySpaceFromSpaces, forgetTabMru, isIncognitoTab, spaces, tabIdOf, tabLoadErrors, tabs, tabOwners,
+  forgetTabMru, isIncognitoTab, tabIdOf, tabLoadErrors, tabs, tabOwners,
   type TabEntity, type TabLoadError,
 } from "./state";
 import { walkNodes } from "./tree";
@@ -102,17 +102,12 @@ export function setBrowserWindowRef(windowId: WindowId, ref: WindowRef | null) {
   if (model) model.ref = ref;
 }
 
-function legacyArrangementsBySpace(): Record<string, string[][]> {
-  return arrangementsBySpaceFromSpaces(spaces());
-}
-
+// implicit main creation is mostly a test convenience: arrangements start empty;
+// callers seed the window model's canonical arrangementsBySpace signal directly.
 export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {}): BrowserWindowModel {
   const existing = windowModels().main;
   if (existing) return existing;
-  return registerBrowserWindow(createBrowserWindowModel("main", {
-    ...signals,
-    arrangementsBySpace: signals.arrangementsBySpace ?? signal(legacyArrangementsBySpace()),
-  }));
+  return registerBrowserWindow(createBrowserWindowModel("main", signals));
 }
 
 export function noteBrowserWindowFocused(windowId: WindowId) {

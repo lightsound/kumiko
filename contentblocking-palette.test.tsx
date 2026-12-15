@@ -76,7 +76,7 @@ function memoryNative() {
 function baseStorage() {
   return v5StorageOf({
     tabs: {},
-    spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+    spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
     activeSpaceId: "s1",
     layout: null,
   });

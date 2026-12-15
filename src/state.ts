@@ -34,17 +34,6 @@ export interface Space {
   id: string;
   name: string;
   icon: string;
-  // legacy runtime mirror of the arrangement template: ordered viewport groups, each an
-  // ordered list of tab panel keys; canonical runtime arrangements are per-browser-window
-  arrangement: string[][] | null;
-}
-
-export function arrangementsBySpaceFromSpaces(allSpaces: readonly Space[]): Record<string, string[][]> {
-  const arrangements: Record<string, string[][]> = {};
-  for (const space of allSpaces) {
-    if (space.arrangement?.length) arrangements[space.id] = space.arrangement;
-  }
-  return arrangements;
 }
 
 // session-only main-frame load failure replacing a tab's content with the

@@ -34,7 +34,7 @@ test("the palette shows the persisted engine and cycling saves the next one", as
     storage: v5StorageOf({
       searchEngine: "duckduckgo",
       tabs: {},
-      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
       activeSpaceId: "s1",
       layout: null,
     }),

@@ -22,7 +22,7 @@ function mainWindow() {
 
 function reset() {
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   mainWindow().activeSpaceId.set("s1");
   mainWindow().layout.set(null);
   closedStack.set([]);
@@ -40,7 +40,8 @@ test("sessionSnapshot omits private tabs and every layout or arrangement referen
     ]),
     left: { layout: group(9, ["tab:p1", "favorites"], 0), size: 100, open: true },
   } as any;
-  const space = { id: "s1", name: "Main", icon: "🏠", arrangement: [["tab:n1", "tab:p1"], ["tab:p1"]] };
+  const arrangement = [["tab:n1", "tab:p1"], ["tab:p1"]];
+  const space = { id: "s1", name: "Main", icon: "🏠" };
 
   const snapshot = sessionSnapshot(
     { n1: normal, p1: privateTab },
@@ -49,7 +50,7 @@ test("sessionSnapshot omits private tabs and every layout or arrangement referen
       id: "main",
       activeSpaceId: "s1",
       layout: liveLayout,
-      arrangementsBySpace: { s1: space.arrangement ?? [] },
+      arrangementsBySpace: { s1: arrangement },
     }],
     { n1: "main", p1: "main" },
     "google",

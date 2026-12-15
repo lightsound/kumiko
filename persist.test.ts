@@ -11,8 +11,12 @@ const ent = (id: string, extra: Record<string, unknown> = {}): any => ({
   scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
 });
 
-const space = (id: string, arrangement: string[][] | null = null) => ({
-  id, name: id === "s1" ? "Main" : id, icon: "🏠", arrangement,
+const space = (id: string) => ({
+  id, name: id === "s1" ? "Main" : id, icon: "🏠",
+});
+
+const v4Space = (id: string, arrangement: string[][] | null = null) => ({
+  ...space(id), arrangement,
 });
 
 const persistedSpace = (id: string) => ({ id, name: id === "s1" ? "Main" : id, icon: "🏠" });
@@ -36,7 +40,7 @@ function v4Fixture(entries: any[]) {
   const keys = entries.filter((t) => !t.sleeping).map((t) => `tab:${t.id}`);
   return {
     tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
-    spaces: [space("s1")],
+    spaces: [v4Space("s1")],
     activeSpaceId: "s1",
     layout: fixtureLayout(keys),
   };
@@ -72,7 +76,7 @@ test("v4 migration moves arrangements and settings into one owned main window", 
       sleeping: ent("sleeping", { sleeping: true, order: 4 }),
       unrepresented: ent("unrepresented", { order: 5 }),
     },
-    spaces: [space("s1", s1Arrangement), space("s2", s2Arrangement), space("s3")],
+    spaces: [v4Space("s1", s1Arrangement), v4Space("s2", s2Arrangement), v4Space("s3")],
     activeSpaceId: "s1",
     layout: liveLayout,
     searchEngine: "bing",
@@ -104,7 +108,7 @@ test("v4 migration strips private tabs and never scans sleeping or missing panel
       p1: ent("p1", { incognito: true }),
       sleeping: ent("sleeping", { sleeping: true }),
     },
-    spaces: [space("s1", [["tab:t1", "tab:p1"], ["tab:p1"]])],
+    spaces: [v4Space("s1", [["tab:t1", "tab:p1"], ["tab:p1"]])],
     activeSpaceId: "s1",
     layout: liveLayout,
   });
@@ -270,7 +274,7 @@ test("a valid one-window v5 snapshot round-trips byte-for-byte through normaliza
   const entries = [ent("t1", { order: 1 }), ent("t2", { order: 2 })];
   const allTabs = Object.fromEntries(entries.map((t) => [t.id, t]));
   const arrangement = [["tab:t1"], ["tab:t2"]];
-  const runtimeSpaces = [space("s1", arrangement), space("s2")];
+  const runtimeSpaces = [space("s1"), space("s2")];
   const liveLayout = layoutWith([group(2, ["tab:t1"], 0), group(3, ["tab:t2"], 0)]);
   const snapshot = sessionSnapshot(
     allTabs,
@@ -296,7 +300,7 @@ test("a saved valid one-window v5 session round-trips exactly apart from the act
   const s2Arrangement = [["tab:sleeping"]];
   const snapshot = sessionSnapshot(
     allTabs,
-    [space("s1", s1Arrangement), space("s2", s2Arrangement)],
+    [space("s1"), space("s2")],
     [{
       id: "main",
       activeSpaceId: "s1",
@@ -372,7 +376,7 @@ test("launching with v4 migrates to v5, preserves the session and never rewrites
     searchEngine: "bing",
     contentBlocking: false,
   };
-  v4.spaces = [space("s1", [["tab:t1"]])];
+  v4.spaces = [v4Space("s1", [["tab:t1"]])];
   const originalV4 = JSON.stringify(v4);
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",

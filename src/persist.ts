@@ -5,7 +5,7 @@ import { Storage, batch } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   TabEntity, Space, ClosedTab, tabs, spaces, booted, closedStack,
-  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners, arrangementsBySpaceFromSpaces,
+  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners,
 } from "./state";
 import { walkNodes } from "./tree";
 import {
@@ -25,9 +25,16 @@ export const SAVE_KEY_V5 = "kumiko-state-v5";
 const CLOSED_KEY = "kumiko-closed-v1";
 const CLOSED_CAP = 25;
 
+export interface PersistedV4Space {
+  id: string;
+  name: string;
+  icon: string;
+  arrangement: string[][] | null;
+}
+
 export interface PersistedV4 {
   tabs: Record<string, TabEntity>;
-  spaces: Space[];
+  spaces: PersistedV4Space[];
   activeSpaceId: string;
   layout: DockAreaLayout | null;
   searchEngine?: SearchEngineId;
@@ -265,6 +272,14 @@ function arrangementOf(value: unknown): string[][] | null {
   return arrangementIsValid(value) ? value : null;
 }
 
+function arrangementsBySpaceFromV4Spaces(allSpaces: readonly PersistedV4Space[]): Record<string, string[][]> {
+  const arrangements: Record<string, string[][]> = {};
+  for (const space of allSpaces) {
+    if (space.arrangement?.length) arrangements[space.id] = space.arrangement;
+  }
+  return arrangements;
+}
+
 function arrangementsRecordOf(value: unknown): Record<string, string[][]> | null {
   if (value == null) return {};
   if (!isRecord(value)) return null;
@@ -293,7 +308,7 @@ function persistedSpacesOf(value: unknown): PersistedSpace[] | null {
   return out;
 }
 
-function persistedV4SpacesOf(value: unknown): Space[] | null {
+function persistedV4SpacesOf(value: unknown): PersistedV4Space[] | null {
   const base = persistedSpacesOf(value);
   if (!base || !Array.isArray(value)) return null;
   return value.map((raw, index) => ({ ...base[index], arrangement: arrangementOf(raw.arrangement) }));
@@ -432,7 +447,7 @@ export function migratePersistedV4(input: unknown): PersistedV5 | null {
     arrangement: scrubArrangementPrivateTabs(space.arrangement, privateIds),
   }));
   const cleanLayout = scrubLayoutPrivateTabs(v4.layout, privateIds);
-  const arrangementsBySpace = arrangementsBySpaceFromSpaces(scrubbedSpaces);
+  const arrangementsBySpace = arrangementsBySpaceFromV4Spaces(scrubbedSpaces);
   const owners: Record<string, string> = {};
   for (const key of browserPanelKeysInLayout(cleanLayout)) {
     const tabId = tabIdOf(key);
@@ -466,22 +481,6 @@ async function loadState(): Promise<LoadedSession | null> {
   return null;
 }
 
-function runtimeSpacesOf(persistedSpaces: PersistedSpace[], window: PersistedWindow): Space[] {
-  return persistedSpaces.map((space) => ({
-    ...space,
-    arrangement: window.arrangementsBySpace[space.id] ?? null,
-  }));
-}
-
-function primaryRestoredWindowOf(state: PersistedV5): PersistedWindow {
-  return state.windows.find((window) => window.id === "main") ?? state.windows[0] ?? {
-    id: "main",
-    activeSpaceId: state.spaces[0].id,
-    layout: null,
-    arrangementsBySpace: {},
-  };
-}
-
 function normalizeRestoredTabOrders(loaded: Record<string, TabEntity>) {
   const entries = Object.values(loaded).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.lastActiveAt - b.lastActiveAt);
   let needs = false;
@@ -510,12 +509,11 @@ function windowsInRestoreOrder(windows: readonly PersistedWindow[]): PersistedWi
 
 function restoreRuntimeSession(clean: PersistedV5): PersistedWindow[] {
   return batch(() => {
-    const primaryWindow = primaryRestoredWindowOf(clean);
     const loaded = clean.tabs;
     normalizeRestoredTabOrders(loaded);
     tabs.set(loaded);
     seedOrderSeq();
-    spaces.set(runtimeSpacesOf(clean.spaces, primaryWindow));
+    spaces.set(clean.spaces.map((space) => ({ ...space })));
     if (!clean.windows.some((window) => window.id === "main")) {
       if (windowModels().main) unregisterBrowserWindow("main");
       suppressImplicitMainBrowserWindow();
@@ -545,7 +543,7 @@ export async function bootstrap() {
     restoredWindows = restoreRuntimeSession(saved.state);
     if (saved.migrated) Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
   } else {
-    const sp: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
+    const sp: Space = { id: newId(), name: "Main", icon: "🏠" };
     const freshMain: PersistedWindow = { id: "main", activeSpaceId: sp.id, layout: null, arrangementsBySpace: {} };
     batch(() => {
       spaces.set([sp]);

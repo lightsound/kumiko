@@ -48,7 +48,7 @@ function reset() {
   resetWindowRegistryForTests();
   webRefs.clear();
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   tabMru.set([]);
 }
 

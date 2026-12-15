@@ -160,7 +160,7 @@ function mainWindow() {
 
 function seed() {
   tabs.set({ s1: ent("s1", 1), s2: ent("s2", 2), s3: ent("s3", 3) });
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   mainWindow().activeSpaceId.set("s1");
   mainWindow().focusedGroupId.set(20);
   mainWindow().layout.set({

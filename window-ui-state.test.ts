@@ -13,7 +13,7 @@ const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
 
 function reset() {
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   resetWindowRegistryForTests();
 }
 
@@ -55,8 +55,8 @@ test("command palette state is independent per synthetic window model", () => {
 test("row selection and range anchors are independent per synthetic window model", () => {
   reset();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
   ]);
   tabs.set({
     a: ent("a", { order: 1 }),

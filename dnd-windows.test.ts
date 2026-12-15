@@ -36,7 +36,7 @@ function reset() {
   tabDrag.set(null);
   spaceDrag.set(null);
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   resetWindowRegistryForTests();
 }
 
@@ -139,9 +139,9 @@ test("favorites hit-testing uses the owning window's panel and tile refs", async
 test("space drag hit-testing uses the owning window's grid refs", async () => {
   twoWindowFixture();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
-    { id: "s3", name: "Three", icon: "✨", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
+    { id: "s3", name: "Three", icon: "✨" },
   ]);
 
   const geometry = await measureSpaceDragGeometry("main");

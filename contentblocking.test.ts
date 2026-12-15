@@ -79,7 +79,7 @@ test("the palette shows content blocking and toggling persists it", async () => 
       contentBlocking: false,
       searchEngine: "duckduckgo",
       tabs: {},
-      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
       activeSpaceId: "s1",
       layout: null,
     }),
@@ -104,7 +104,7 @@ test("the palette defaults content blocking on when the setting is absent", asyn
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf({
       tabs: {},
-      spaces: [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }],
+      spaces: [{ id: "s1", name: "Main", icon: "🏠" }],
       activeSpaceId: "s1",
       layout: null,
     }),

@@ -46,6 +46,7 @@ test("initial main model starts empty and is seeded through its own signals", ()
   expect(model.layout()).toBe(null);
   expect(model.activeSpaceId()).toBe("");
   expect(model.focusedGroupId()).toBe(null);
+  expect(model.arrangementsBySpace()).toEqual({});
   expect(windowModels().main).toBe(model);
   expect(windowOrder()).toEqual(["main"]);
   expect(lastFocusedBrowserWindowId()).toBe("main");

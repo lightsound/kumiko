@@ -440,7 +440,7 @@ function seedIntegrationStore() {
       favicon: "",
     },
   });
-  spaces.set([{ id: "integration-space", name: "Integration", icon: "I", arrangement: null }]);
+  spaces.set([{ id: "integration-space", name: "Integration", icon: "I" }]);
   main.activeSpaceId.set("integration-space");
   main.focusedGroupId.set(10);
   main.layout.set({

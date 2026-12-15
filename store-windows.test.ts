@@ -44,7 +44,7 @@ function twoWindowFixture() {
 
 function reset() {
   tabs.set({});
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   tabMru.set([]);
   resetWindowRegistryForTests();
 }
@@ -120,8 +120,8 @@ test("one-window link opening falls back to the single layout when the source is
 test("one-window space switching round-trips the visible arrangement and keeps other-space tabs parked", () => {
   reset();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
   ]);
   tabs.set({
     a: ent("a"),
@@ -210,8 +210,8 @@ test("placement into another window is a conservative no-op for an elsewhere-own
 test("switchSpace never claims or parks a tab owned by another window", () => {
   reset();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
   ]);
   tabs.set({ foreign: ent("foreign", { spaceId: "s2" }) });
   const { main, win2 } = twoWindowFixture();
@@ -228,8 +228,8 @@ test("switchSpace never claims or parks a tab owned by another window", () => {
 test("activation of an elsewhere-owned tab leaves it in its owner and switches that owner to the tab's space", () => {
   reset();
   spaces.set([
-    { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-    { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+    { id: "s1", name: "Main", icon: "🏠" },
+    { id: "s2", name: "Two", icon: "🌙" },
   ]);
   tabs.set({ t1: ent("t1", { spaceId: "s2" }) });
   const { main, win2 } = twoWindowFixture();

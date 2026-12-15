@@ -154,7 +154,7 @@ function makeEntity(spec: HarnessTabSpec): TabEntity {
 function seedHarnessTabModel() {
   const main = ensureMainBrowserWindow();
   tabs.set(Object.fromEntries(TAB_SPECS.map((spec) => [spec.id, makeEntity(spec)])));
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠", arrangement: null }]);
+  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   main.activeSpaceId.set("s1");
   main.layout.set({
     center: {

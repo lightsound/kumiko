@@ -8,7 +8,7 @@ const tab = (id: string, url: string, title: string, extra: Record<string, unkno
 
 // a persisted state with the given tabs: awake tabs of the active space sit in
 // the first center group, awake tabs of other spaces in a parking group after it
-function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "🏠", arrangement: null }], activeSpaceId = "s1") {
+function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "🏠" }], activeSpaceId = "s1") {
   const key = (t: any) => `tab:${t.id}`;
   const activeKeys = tabs.filter((t) => !t.sleeping && (t.kind === "favorite" || t.spaceId === activeSpaceId)).map(key);
   const parkedKeys = tabs.filter((t) => !t.sleeping && t.kind !== "favorite" && t.spaceId !== activeSpaceId).map(key);
@@ -137,8 +137,8 @@ test("ctrl+digit switches spaces", async () => {
       tab("t3", "https://c.example", "Gamma", { spaceId: "s2", order: 3 }),
     ],
     [
-      { id: "s1", name: "Main", icon: "🏠", arrangement: null },
-      { id: "s2", name: "Two", icon: "🌙", arrangement: null },
+      { id: "s1", name: "Main", icon: "🏠" },
+      { id: "s2", name: "Two", icon: "🌙" },
     ],
   );
   await app.wait(1200);

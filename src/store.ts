@@ -1030,7 +1030,7 @@ export function switchSpace(windowId: WindowId, nextId: string) {
 }
 
 export function createSpace(name: string, icon: string) {
-  const sp: Space = { id: newId(), name, icon, arrangement: null };
+  const sp: Space = { id: newId(), name, icon };
   spaces.set([...spaces(), sp]);
   scheduleSave();
   return sp.id;
@@ -1058,7 +1058,7 @@ function deleteTargetOf(sps: Space[], index: number): { remaining: Space[]; targ
   const remaining = sps.filter((s) => s.id !== sps[index]?.id);
   const existing = remaining[index] ?? remaining[index - 1];
   if (existing) return { remaining, target: existing };
-  const target: Space = { id: newId(), name: "Main", icon: "🏠", arrangement: null };
+  const target: Space = { id: newId(), name: "Main", icon: "🏠" };
   return { remaining: [...remaining, target], target };
 }
 
