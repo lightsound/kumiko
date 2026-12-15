@@ -851,10 +851,11 @@ fn restore_opener_before_close(
     let (restore, opener) = parts;
     let visible = opener.as_ref().is_some_and(|opener| opener.isVisible());
     let key_before = opener.as_ref().is_some_and(|opener| opener.isKeyWindow());
-    if restore && visible {
-        if let Some(opener) = opener.as_ref() {
-            opener.makeKeyAndOrderFront(None);
-        }
+    if restore
+        && visible
+        && let Some(opener) = opener.as_ref()
+    {
+        opener.makeKeyAndOrderFront(None);
     }
     let key_after = opener.as_ref().is_some_and(|opener| opener.isKeyWindow());
     let app_active =

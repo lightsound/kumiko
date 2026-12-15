@@ -2006,7 +2006,7 @@ fn close_probe_token(args: &JsonValue) -> Option<u64> {
         return (token > 0).then_some(token);
     }
     let float = raw.as_f64()?;
-    (float.fract() == 0.0 && float >= 1.0 && float < 9.0e15).then_some(float as u64)
+    (float.fract() == 0.0 && (1.0..9.0e15).contains(&float)).then_some(float as u64)
 }
 
 /// Emits the fixed-shape probe verdict. Nothing page-controlled crosses here:
@@ -2241,10 +2241,10 @@ impl Drop for KumikoWebView {
         // `WebState::drop` is a reliable browser-close boundary; the browserClose
         // command is authoritative. This is only a backstop against leaking a registration
         // if native ownership eventually does destroy the component first.
-        if let Ok(mut state) = self.state.try_borrow_mut() {
-            if let Some(tab) = state.extension_tab.take() {
-                extensions::unregister_tab(&tab);
-            }
+        if let Ok(mut state) = self.state.try_borrow_mut()
+            && let Some(tab) = state.extension_tab.take()
+        {
+            extensions::unregister_tab(&tab);
         }
     }
 }

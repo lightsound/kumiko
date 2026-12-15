@@ -944,14 +944,13 @@ fn did_fail_with_error(inner: &Rc<GeoInner>, error: &AnyObject) {
     // not a location failure: the request is now served by the continuous
     // stream, so consume one expected locationUnknown callback. Authorization
     // errors are never treated as cancellation noise.
-    if code == 0 {
-        if let Some(id) = inner.suppressed_single_error.replace(None) {
-            if inner.requests.borrow().get(&id).is_some_and(|request| {
-                request.stage == Stage::Active && inner.mode.get() == ServiceMode::Continuous
-            }) {
-                return;
-            }
-        }
+    if code == 0
+        && let Some(id) = inner.suppressed_single_error.replace(None)
+        && inner.requests.borrow().get(&id).is_some_and(|request| {
+            request.stage == Stage::Active && inner.mode.get() == ServiceMode::Continuous
+        })
+    {
+        return;
     }
     if code == 1 {
         fail_all_requests(inner, PERMISSION_DENIED, "Location access was denied");

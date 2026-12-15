@@ -23,7 +23,7 @@ fn marker() -> MainThreadMarker {
 thread_local! {
     /// Sheets being shown. The list owns the alert while AppKit does, so the
     /// completion block never has to own it back (which would be a cycle).
-    static SHOWN_ALERTS: RefCell<Vec<Retained<NSAlert>>> = RefCell::new(Vec::new());
+    static SHOWN_ALERTS: RefCell<Vec<Retained<NSAlert>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn take_alert(key: usize) -> Option<Retained<NSAlert>> {

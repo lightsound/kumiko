@@ -237,11 +237,11 @@ impl ExtensionStore {
                     .join("packages")
                     .join(&record.id)
                     .join(format!("slot-{}", record.active_slot));
-                if let Ok(policy) = ext_package::validate_tree(&package) {
-                    if record.unsupported_features != policy.unsupported_features {
-                        record.unsupported_features = policy.unsupported_features;
-                        changed = true;
-                    }
+                if let Ok(policy) = ext_package::validate_tree(&package)
+                    && record.unsupported_features != policy.unsupported_features
+                {
+                    record.unsupported_features = policy.unsupported_features;
+                    changed = true;
                 }
             }
             if changed {

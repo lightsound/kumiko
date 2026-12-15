@@ -481,7 +481,7 @@ impl FillLookupJob {
                     accounts,
                 }
             },
-            |inner, result| complete_fill_lookup(inner, result),
+            complete_fill_lookup,
         );
     }
 }
@@ -508,7 +508,7 @@ impl FillRetrievalJob {
                     secret,
                 }
             },
-            |inner, result| complete_fill_retrieval(inner, result),
+            complete_fill_retrieval,
         );
     }
 }
@@ -886,10 +886,10 @@ fn evaluate_real_owner_auth(
         // the whole evaluation. The atomic swap reclaims that one strong
         // reference even if a malformed host ever invoked the reply twice.
         let context_ptr = context_holder.swap(std::ptr::null_mut(), Ordering::SeqCst);
-        if !context_ptr.is_null() {
-            if let Some(context) = unsafe { Retained::from_raw(context_ptr) } {
-                drop(context);
-            }
+        if !context_ptr.is_null()
+            && let Some(context) = unsafe { Retained::from_raw(context_ptr) }
+        {
+            drop(context);
         }
         let inner_bound = inner_bound.clone();
         let outcome_origin = reply_origin.clone();
@@ -908,7 +908,7 @@ fn evaluate_real_owner_auth(
         (&*context_ptr).evaluatePolicy_localizedReason_reply(
             LAPolicy::DeviceOwnerAuthentication,
             &reason,
-            &*reply,
+            &reply,
         );
     }
 }
@@ -991,7 +991,7 @@ fn complete_fill_retrieval(inner: &Rc<VaultInner>, result: FillRetrievalResult) 
             return;
         }
     };
-    let Some(script) = build_fill_script(&fill.origin, &fill_username(&fill), &secret) else {
+    let Some(script) = build_fill_script(&fill.origin, fill_username(&fill), &secret) else {
         emit_fill_failed(inner, Some(&fill.origin), "invalid-credential-encoding");
         return;
     };
@@ -1117,7 +1117,7 @@ impl LookupJob {
                     existing,
                 }
             },
-            |inner, result| complete_lookup(inner, result),
+            complete_lookup,
         );
     }
 }

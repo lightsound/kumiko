@@ -1,7 +1,10 @@
 //! Saving the displayed page as a PDF through WebKit's documented
 //! `createPDFWithConfiguration:completionHandler:`.
 
-use std::{cell::Cell, path::PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 use nsh_platform_apple::web_download;
 use nsh_platform_macos::ComponentContext;
@@ -102,7 +105,7 @@ fn emit_failed(cx: &ComponentContext, target: &Target, message: &str) {
     );
 }
 
-fn emit_saved(cx: &ComponentContext, target: &Target, path: &PathBuf, bytes: usize) {
+fn emit_saved(cx: &ComponentContext, target: &Target, path: &Path, bytes: usize) {
     cx.emit(
         "pdfSaved",
         json!({
@@ -138,7 +141,7 @@ fn finish_save(cx: &ComponentContext, target: &Target, data: *mut NSData, error:
     // live NSData for the duration of the callback. It is immutable NSData,
     // so its bytes cannot change while they are inspected or written here.
     let data = unsafe { &*data };
-    if data.len() == 0 {
+    if data.is_empty() {
         emit_failed(cx, target, "WebKit returned empty PDF data");
         return;
     }

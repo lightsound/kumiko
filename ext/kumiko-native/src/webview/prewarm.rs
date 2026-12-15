@@ -46,9 +46,7 @@ pub(crate) fn prewarm_later() {
 /// Takes the spare for a component, if warm-up finished one, and queues its
 /// replacement. The tuple is `(configuration, webview)`.
 pub(crate) fn take_spare() -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
-    if MainThreadMarker::new().is_none() {
-        return None;
-    }
+    MainThreadMarker::new()?;
     let spare = WEB_SPARE.with(|spare| spare.borrow_mut().take());
     if spare.is_some() {
         prewarm_later();

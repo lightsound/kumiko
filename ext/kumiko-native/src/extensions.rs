@@ -619,10 +619,9 @@ fn default_app_data_dir() -> Result<PathBuf, String> {
     }
     if let Some(template) =
         nsh_json().and_then(|manifest| manifest.get("dataDir")?.as_str().map(str::to_owned))
+        && let Some(dir) = nsh_engine::resolve_data_dir(&template)
     {
-        if let Some(dir) = nsh_engine::resolve_data_dir(&template) {
-            return Ok(dir);
-        }
+        return Ok(dir);
     }
     nsh_engine::support_dir()
         .map(|root| root.join(kumiko_app_id()))
@@ -952,15 +951,15 @@ fn unsupported_apis_for_context() -> Vec<String> {
     // The comma-separated override exists only so the real-macOS fixture can
     // measure WebKit's documented unsupportedAPIs behavior empirically. It is
     // read only in fixture mode; production always uses the compiled mask.
-    if test_fixture_configured() {
-        if let Ok(configured) = std::env::var(TEST_UNSUPPORTED_APIS_ENV) {
-            return configured
-                .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
+    if test_fixture_configured()
+        && let Ok(configured) = std::env::var(TEST_UNSUPPORTED_APIS_ENV)
+    {
+        return configured
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect();
     }
     PRODUCTION_UNSUPPORTED_APIS
         .iter()
@@ -1698,9 +1697,8 @@ fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String> {
     let package_dir = services_result_mut(|services| {
         extension_store::move_inspection_to_slot(&services.store, &inspection, &install_id, 1)
     })
-    .map_err(|error| {
+    .inspect_err(|_error| {
         crate::ext_package::remove_tree(&inspection.staged_dir).ok();
-        error
     })?;
 
     let now = extension_store::now_secs();
@@ -1741,10 +1739,7 @@ fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String
         return None;
     }
     let package_dir = services_result(|services| services.store.active_path(record)).ok()?;
-    match parse_and_load(record.clone(), package_dir) {
-        Ok(()) => None,
-        Err(error) => Some(error),
-    }
+    parse_and_load(record.clone(), package_dir).err()
 }
 
 fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
@@ -1761,9 +1756,8 @@ fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String
     let package_dir = services_result_mut(|services| {
         extension_store::move_inspection_to_slot(&services.store, &inspection, &id, slot)
     })
-    .map_err(|error| {
+    .inspect_err(|_error| {
         crate::ext_package::remove_tree(&inspection.staged_dir).ok();
-        error
     })?;
 
     let now = extension_store::now_secs();
@@ -1816,10 +1810,10 @@ fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String
     }
     let old_slot =
         services_result(|services| services.store.slot_path(&id, old_record.active_slot));
-    if let Ok(old_slot) = old_slot {
-        if old_slot != package_dir {
-            remove_package_install_quietly(&old_slot);
-        }
+    if let Ok(old_slot) = old_slot
+        && old_slot != package_dir
+    {
+        remove_package_install_quietly(&old_slot);
     }
     list_records()
 }
@@ -1857,9 +1851,7 @@ fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, S
     // the load and repairs the state.
     if enabled {
         let package_dir = services_result(|services| services.store.active_path(&record))?;
-        if let Err(error) = parse_and_load(record.clone(), package_dir) {
-            return Err(error);
-        }
+        parse_and_load(record.clone(), package_dir)?;
         record.enabled = true;
         if let Err(error) =
             services_result_mut(|services| services.store.put_record(record.clone()))
@@ -2022,6 +2014,14 @@ fn uninstall_after_unload(id: &str, record: &ExtensionRecord) -> Result<(), Stri
     Ok(())
 }
 
+type LoadedFixtureContext = (
+    Retained<AnyObject>,
+    Vec<String>,
+    Vec<String>,
+    bool,
+    Vec<String>,
+);
+
 /// Creates, grants and loads the fixture context.
 ///
 /// # Safety
@@ -2031,16 +2031,7 @@ fn uninstall_after_unload(id: &str, record: &ExtensionRecord) -> Result<(), Stri
 unsafe fn load_fixture_context(
     controller: &AnyObject,
     extension_object: &AnyObject,
-) -> Result<
-    (
-        Retained<AnyObject>,
-        Vec<String>,
-        Vec<String>,
-        bool,
-        Vec<String>,
-    ),
-    String,
-> {
+) -> Result<LoadedFixtureContext, String> {
     // SAFETY: documented public WKWebExtensionContext and controller APIs.
     unsafe {
         let context: Retained<AnyObject> = msg_send![

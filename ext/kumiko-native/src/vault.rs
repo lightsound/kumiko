@@ -481,9 +481,9 @@ impl VaultItemMetadata {
             && self.security_domain == KEYCHAIN_SECURITY_DOMAIN
             && self.path == KEYCHAIN_PATH
             && self.port == origin.port
-            && self.protocol == origin.scheme().keychain_protocol().to_string()
+            && self.protocol == origin.scheme().keychain_protocol()
             && self.authentication_type
-                == unsafe { constant_string(kSecAttrAuthenticationTypeHTMLForm) }.to_string()
+                == unsafe { constant_string(kSecAttrAuthenticationTypeHTMLForm) }
     }
 }
 
