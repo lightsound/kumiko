@@ -13,6 +13,7 @@ import { requestCloseTab } from "./closeflow";
 import { isIncognitoTab } from "./state";
 import { claimTabInWindow, windowModels, type BrowserWindowModel, type WindowId } from "./windows";
 import { dockDragActiveForWindow, dockDragPreviewEnded, dockDragPreviewStarted, spaceDragForWindow, tabDragForWindow } from "./dnd";
+import type { TabsTree } from "./tree";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -38,7 +39,7 @@ function focusAddressBar(tabId: string) {
 }
 
 export function defaultBrowserWindowLayout(firstPanelKey: string | null): DockAreaLayout {
-  const group = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
+  const group: DockNode = { type: "tabs", id: newNodeId(), panels: firstPanelKey ? [firstPanelKey] : [], activeIndex: 0 };
   return {
     center: { type: "split", id: newNodeId(), axis: "horizontal", children: [group], sizes: [null] },
     left: {
@@ -60,7 +61,7 @@ export function defaultBrowserWindowLayout(firstPanelKey: string | null): DockAr
       size: 200,
       open: false,
     },
-  } as any;
+  };
 }
 
 function ensureDefaultBrowserWindowLayout(win: BrowserWindowModel): boolean {
@@ -118,7 +119,7 @@ export function focusAddressBarActive(windowId: WindowId) {
 }
 
 // the group keyboard tab commands act on: the tracked focused group, else the first
-function focusedGroup(windowId: WindowId): any {
+function focusedGroup(windowId: WindowId): TabsTree | null {
   const { groups, fg } = centerGroupsAndFocus(windowId);
   return groups.find((x) => x.id === fg) ?? groups[0] ?? null;
 }
@@ -130,7 +131,7 @@ function activateGroupKey(windowId: WindowId, groupId: number, key: string) {
   const l = win?.layout();
   if (!win || !l) return;
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  const apply = (node: any) => {
+  const apply = (node: DockNode | null | undefined) => {
     if (!node) return;
     if (node.type === "tabs" && node.id === groupId) {
       const i = (node.panels ?? []).indexOf(key);
@@ -138,7 +139,7 @@ function activateGroupKey(windowId: WindowId, groupId: number, key: string) {
     }
     if (node.type === "split") for (const c of node.children ?? []) apply(c);
   };
-  apply((copy as any).center);
+  apply(copy.center);
   batch(() => {
     win.layout.set(copy);
     win.focusedGroupId.set(groupId);
@@ -147,7 +148,7 @@ function activateGroupKey(windowId: WindowId, groupId: number, key: string) {
   });
 }
 
-function showGroupKey(windowId: WindowId, g: any, key: string) {
+function showGroupKey(windowId: WindowId, g: TabsTree, key: string) {
   activateGroupKey(windowId, g.id, key);
   const tid = tabIdOf(key);
   if (tid) updateTab(tid, { lastActiveAt: Date.now() });

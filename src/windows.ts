@@ -5,7 +5,7 @@ import {
   forgetTabMru, isIncognitoTab, tabIdOf, tabLoadErrors, tabs, tabOwners,
   type TabEntity, type TabLoadError,
 } from "./state";
-import { walkNodes } from "./tree";
+import { walkNodes, type TabsNode, type Tree } from "./tree";
 import { clearTabMedia } from "./media";
 import { signalBrowserClose, webRefs } from "./webrefs";
 
@@ -152,10 +152,10 @@ export function resetWindowRegistryForTests() {
   incognitoWindowResidence.clear();
 }
 
-function eachLayoutNode(current: DockAreaLayout | null, fn: (node: any) => void) {
+function eachLayoutNode(current: DockAreaLayout | null, fn: (node: Tree) => void) {
   if (!current) return;
-  walkNodes((current as any).center, fn);
-  for (const edge of ["left", "right", "bottom"] as const) walkNodes((current as any)[edge]?.layout, fn);
+  walkNodes(current.center, fn);
+  for (const edge of ["left", "right", "bottom"] as const) walkNodes(current[edge]?.layout, fn);
 }
 
 export function browserPanelKeysInLayout(current: DockAreaLayout | null): string[] {
@@ -200,7 +200,7 @@ export function duplicateBrowserPanels(windows: readonly BrowserWindowLayoutSour
   return duplicates;
 }
 
-function clampActiveIndex(node: any) {
+function clampActiveIndex(node: TabsNode) {
   node.activeIndex = Math.max(0, Math.min((node.panels ?? []).length - 1, node.activeIndex ?? 0));
 }
 

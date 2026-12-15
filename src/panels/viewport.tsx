@@ -746,7 +746,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
       </View>
       {/* find bar */}
       {findOpen() && (
-        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"] as any}>
+        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"]}>
           <View
             class="flex-1"
             style={{ position: "relative" }}
@@ -792,7 +792,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
                 unbindFindKeys = keymap.bind({
                   "enter": () => (findPos() === 0 ? doFind() : stepFind(1)),
                   "shift+enter": () => stepFind(-1),
-                }, { when: "always" } as any);
+                }, { when: "always" });
               }}
               onBlur={() => { unbindFindKeys?.(); unbindFindKeys = null; }}
             />

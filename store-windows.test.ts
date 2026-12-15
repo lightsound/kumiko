@@ -187,7 +187,7 @@ test("close MRU fallback skips tabs owned by another open window", () => {
   closeTab("closing");
 
   const groupAfter = allGroupsInCenter(main.layout())[0];
-  expect(groupAfter.panels[groupAfter.activeIndex]).toBe("tab:local");
+  expect(groupAfter.panels[groupAfter.activeIndex ?? 0]).toBe("tab:local");
   expect(ownerOfTab("foreign")).toBe("win2");
   expect(centerKeys(win2.layout())).toEqual(["tab:foreign"]);
 });
@@ -258,7 +258,7 @@ test("activation of an elsewhere-owned tab selects its panel in the owner withou
 
   const ownerGroup = allGroupsInCenter(win2.layout())[0];
   expect(ownerGroup.panels).toEqual(["tab:other", "tab:foreign"]);
-  expect(ownerGroup.panels[ownerGroup.activeIndex]).toBe("tab:foreign");
+  expect(ownerGroup.panels[ownerGroup.activeIndex ?? 0]).toBe("tab:foreign");
   expect(centerKeys(main.layout())).not.toContain("tab:foreign");
   expect(ownerOfTab("foreign")).toBe("win2");
 });

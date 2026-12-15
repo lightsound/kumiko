@@ -2,7 +2,7 @@
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { batch } from "nsh";
-import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, Tree } from "./tree";
+import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isTabsTree, type SplitNode, type Tree, type TabsTree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, booted,
   isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, panelsOptionsForSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
@@ -257,7 +257,7 @@ export function targetGroupId(windowId: WindowId): number | null {
   const l = win?.layout();
   if (!win || !l) return null;
   const groups = allGroupsInCenter(l);
-  const usable = (g: any) => ((g.panels ?? []) as string[]).some((k) => panelVisibleInWindow(k, win));
+  const usable = (g: TabsTree) => (g.panels ?? []).some((k) => panelVisibleInWindow(k, win));
   const fg = win.focusedGroupId();
   if (fg != null) {
     const g = groups.find((x) => x.id === fg);
@@ -305,12 +305,12 @@ function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | nul
   } else {
     // no usable group: create one in the center, preserving any existing center as a sibling
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    const g: any = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
-    const cur = (copy as any).center;
+    const g: TabsTree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
+    const cur = copy.center;
     if (cur && allGroupsInCenter(copy).length > 0) {
-      (copy as any).center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g, cur], sizes: [null, null] };
+      copy.center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g, cur], sizes: [null, null] };
     } else {
-      (copy as any).center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g], sizes: [null] };
+      copy.center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g], sizes: [null] };
     }
     next = copy;
   }
@@ -520,7 +520,7 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   const newGroup: Tree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
   let done = false;
-  const visit = (node: Tree, parent: Tree | null, indexInParent: number): void => {
+  const visit = (node: Tree, parent: SplitNode | null, indexInParent: number): void => {
     if (done || !node) return;
     if (node.type === "tabs" && node.id === groupId) {
       const at = indexInParent + (after ? 1 : 0);
@@ -533,7 +533,7 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
           : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
         parent.children[indexInParent] = wrapper;
       } else {
-        (copy as any).center = after
+        copy.center = after
           ? { type: "split", id: newNodeId(), axis, children: [node, newGroup], sizes: [null, null] }
           : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
       }
@@ -544,7 +544,7 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
       (node.children ?? []).forEach((c: Tree, i: number) => visit(c, node, i));
     }
   };
-  visit((copy as any).center, null, 0);
+  visit(copy.center, null, 0);
   return done ? copy : null;
 }
 
@@ -598,22 +598,22 @@ export function convertToNormal(id: string, insertIndex: number, windowId: Windo
   else if (next != null) order = next - 0.001;
   else order = 1;
   batch(() => {
-    updateTab(id, { kind: "normal", sleeping: false, spaceId, order, lastActiveAt: Date.now() } as any);
+    updateTab(id, { kind: "normal", sleeping: false, spaceId, order, lastActiveAt: Date.now() });
     openTabInGroup(id, windowId, targetGroupId(windowId));
     scheduleSave();
   });
 }
 
 // remove empty tab groups and single-child splits, bottom-up
-function pruneTree(node: any): any {
+function pruneTree(node: Tree | null | undefined): Tree | null {
   if (!node) return null;
   if (node.type === "tabs") return (node.panels ?? []).length ? node : null;
   if (node.type === "split") {
-    const kids = (node.children ?? []).map(pruneTree).filter(Boolean);
+    const kids = (node.children ?? []).map(pruneTree).filter((kid): kid is Tree => kid !== null);
     if (!kids.length) return null;
     if (kids.length === 1) return kids[0];
     node.children = kids;
-    node.sizes = kids.map((_: any, i: number) => node.sizes?.[i] ?? null);
+    node.sizes = kids.map((_, i) => node.sizes?.[i] ?? null);
     return node;
   }
   return node;
@@ -646,7 +646,7 @@ export function unsplitGroup(windowId: WindowId, sourceId: number): boolean {
     next = withPanelInserted(next, target.id as number, key);
   }
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(next));
-  (copy as any).center = pruneTree((copy as any).center);
+  copy.center = pruneTree(copy.center)!;
   batch(() => {
     wl.win.layout.set(copy);
     wl.win.focusedGroupId.set(target.id as number);
@@ -659,7 +659,7 @@ type MovableTabPlacement = {
   win: BrowserWindowModel;
   key: string;
   l: DockAreaLayout;
-  cur: Tree | null;
+  cur: TabsTree | null;
 };
 
 function movableTabPlacement(id: string, windowId: WindowId): MovableTabPlacement | null {
@@ -735,7 +735,7 @@ function activatePlacedTabInWindow(id: string, win: BrowserWindowModel, groupId:
   return batch(() => {
     if (!claimTabInWindow(id, win.id)) return false;
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    walkNodes((copy as any).center, (n) => {
+    walkNodes(copy.center, (n) => {
       if (n.type === "tabs" && n.id === groupId) {
         const idx = (n.panels ?? []).indexOf(key);
         if (idx >= 0) n.activeIndex = idx;
@@ -853,9 +853,9 @@ export function urlsOfClipboardText(text: string): string[] {
 
 // ---------- spaces ----------
 
-function arrangementTemplateGroups(nextKeys: Set<string>, arrangement: string[][] | null): { groups: Tree[]; placed: Set<string> } {
+function arrangementTemplateGroups(nextKeys: Set<string>, arrangement: string[][] | null): { groups: TabsTree[]; placed: Set<string> } {
   const placed = new Set<string>();
-  const groups: Tree[] = [];
+  const groups: TabsTree[] = [];
   if (!arrangement) return { groups, placed };
   for (const groupKeys of arrangement) {
     const keys = groupKeys.filter((k) => nextKeys.has(k) && !placed.has(k));
@@ -866,7 +866,7 @@ function arrangementTemplateGroups(nextKeys: Set<string>, arrangement: string[][
   return { groups, placed };
 }
 
-function appendRestToFirstGroup(groups: Tree[], rest: string[]) {
+function appendRestToFirstGroup(groups: TabsTree[], rest: string[]) {
   if (!rest.length) return;
   if (groups.length) groups[0].panels.push(...rest);
   else groups.push({ type: "tabs", id: newNodeId(), panels: rest, activeIndex: 0 });
@@ -923,10 +923,10 @@ function rebuiltCenterForSpace(l: DockAreaLayout, nextId: string, arrangement: s
   return { type: "split", id: newNodeId(), axis: "horizontal", children: groups, sizes: groups.map(() => null) };
 }
 
-function firstTabsNode(node: Tree): Tree | null {
-  let found: Tree | null = null;
+function firstTabsNode(node: Tree): TabsTree | null {
+  let found: TabsTree | null = null;
   walkNodes(node, (n) => {
-    if (!found && n.type === "tabs") found = n;
+    if (!found && isTabsTree(n)) found = n;
   });
   return found;
 }
@@ -949,7 +949,7 @@ function newToolGroup(key: string): Tree {
 }
 
 function openDockIfToolPanel(copy: DockAreaLayout, edge: "left" | "right" | "bottom", key: string): boolean {
-  const dock = (copy as any)[edge];
+  const dock = copy[edge];
   if (!dock?.layout || !activatePanelInTree(dock.layout, key)) return false;
   dock.open = true;
   if (edge === "bottom") dock.size = Math.max(typeof dock.size === "number" ? dock.size : 0, 220);
@@ -964,14 +964,14 @@ function activateToolPanelInDocks(copy: DockAreaLayout, key: string): boolean {
   return found;
 }
 
-function appendToToolGroup(group: Tree, key: string) {
+function appendToToolGroup(group: TabsTree, key: string) {
   group.panels = (group.panels ?? []).filter((panel: string) => panel !== key);
   group.panels.push(key);
   group.activeIndex = group.panels.length - 1;
 }
 
 function openBottomToolDock(copy: DockAreaLayout, key: string) {
-  const bottom = ((copy as any).bottom ??= { layout: null, size: 220, open: true });
+  const bottom = (copy.bottom ??= { layout: newToolGroup(key), size: 220, open: true });
   if (!bottom.layout) bottom.layout = newToolGroup(key);
   const group = firstTabsNode(bottom.layout);
   if (!group) bottom.layout = newToolGroup(key);
@@ -989,7 +989,7 @@ export function showToolPanel(windowId: WindowId, key: string): boolean {
   const l = win?.layout();
   if (!win || !l) return false;
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  let found = activatePanelInTree((copy as any).center, key);
+  let found = activatePanelInTree(copy.center, key);
   if (activateToolPanelInDocks(copy, key)) found = true;
   if (!found) openBottomToolDock(copy, key);
   win.layout.set(copy);
@@ -1019,7 +1019,7 @@ export function switchSpace(windowId: WindowId, nextId: string) {
     const center = rebuiltCenterForSpace(l, nextId, arrangements[nextId] ?? null, windowId);
 
     const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    (copy as any).center = center;
+    copy.center = center;
     const nextLayout = sanitizeAndClaimLayoutForWindow(copy, windowId);
     win.arrangementsBySpace.set(arrangements);
     win.layout.set(nextLayout);
@@ -1100,7 +1100,7 @@ function rebuildAfterSpaceDelete(
   if (!l || !shouldRebuild) return;
   const arrangement = arrangementAfterSpaceDelete(cur, nextActiveId, activeArrangement, arrangements);
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  (copy as any).center = rebuiltCenterForSpace(l, nextActiveId, arrangement, win.id);
+  copy.center = rebuiltCenterForSpace(l, nextActiveId, arrangement, win.id);
   win.layout.set(sanitizeAndClaimLayoutForWindow(copy, win.id));
   win.focusedGroupId.set(null);
 }
@@ -1159,7 +1159,7 @@ export function convertToFavorite(id: string) {
     if (dup) {
       deleteTabEntity(id);
     } else {
-      updateTab(id, { kind: "favorite", sleeping: true } as any);
+      updateTab(id, { kind: "favorite", sleeping: true });
     }
     scheduleSave();
   });

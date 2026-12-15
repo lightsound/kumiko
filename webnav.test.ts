@@ -186,7 +186,7 @@ test("openUrlInNewTab places the tab in the source tab's group", () => {
   const g = group(10)!;
   expect(g.panels).toContain(panelKey(id!));
   // foreground: the new panel is active in its own group, not the focused one
-  expect(g.panels[g.activeIndex]).toBe(panelKey(id!));
+  expect(g.panels[g.activeIndex ?? 0]).toBe(panelKey(id!));
   expect(group(20)!.panels).not.toContain(panelKey(id!));
   expect(mainWindow().focusedGroupId()).toBe(10);
 });
@@ -197,7 +197,7 @@ test("openUrlInNewTab background keeps the active panel", () => {
   const second = openUrlInNewTab("https://bg.example", "s1", { background: true });
   const g = group(10)!;
   expect(g.panels).toContain(panelKey(second!));
-  expect(g.panels[g.activeIndex]).toBe(panelKey(first!));
+  expect(g.panels[g.activeIndex ?? 0]).toBe(panelKey(first!));
   expect(mainWindow().focusedGroupId()).toBe(10);
 });
 
@@ -214,7 +214,7 @@ test("handleWebNavMessage opens reported urls as tabs and routes external urls t
   expect(ids.length).toBe(1);
   const g = group(10)!;
   expect(g.panels).toContain(panelKey(ids[0]));
-  expect(g.panels[g.activeIndex]).not.toBe(panelKey(ids[0]));
+  expect(g.panels[g.activeIndex ?? 0]).not.toBe(panelKey(ids[0]));
   // blocked urls never become tabs; a forgeable external message reaches the
   // same confirmation funnel rather than opening a tab or the OS directly
   const opened: string[] = [];

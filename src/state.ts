@@ -86,21 +86,21 @@ export const newNodeId = () => nodeSeq++;
 // give every node without an id a fresh one, and move the allocator past the tree's maximum.
 export function ensureNodeIds(l: DockAreaLayout) {
   let max = 0;
-  const scan = (node: Tree) => {
+  const scan = (node: Tree | null | undefined) => {
     if (!node) return;
     if (typeof node.id === "number") max = Math.max(max, node.id);
     if (node.type === "split") for (const c of node.children ?? []) scan(c);
   };
-  scan((l as any).center);
-  for (const edge of ["left", "right", "bottom"] as const) scan((l as any)[edge]?.layout);
+  scan(l.center);
+  for (const edge of ["left", "right", "bottom"] as const) scan(l[edge]?.layout);
   if (max >= nodeSeq) nodeSeq = max + 1;
-  const fill = (node: Tree) => {
+  const fill = (node: Tree | null | undefined) => {
     if (!node) return;
     if (typeof node.id !== "number") node.id = newNodeId();
     if (node.type === "split") for (const c of node.children ?? []) fill(c);
   };
-  fill((l as any).center);
-  for (const edge of ["left", "right", "bottom"] as const) fill((l as any)[edge]?.layout);
+  fill(l.center);
+  for (const edge of ["left", "right", "bottom"] as const) fill(l[edge]?.layout);
 }
 
 export const TOOL_PANELS = new Set(["tabs", "favorites", "extensions", "history", "downloads"]);

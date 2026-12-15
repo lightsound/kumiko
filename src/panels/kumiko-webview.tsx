@@ -355,7 +355,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
   let native: NativeComponentRef | null = null;
   let evaluationId = 1;
   const evaluations = new Map<number, Evaluation>();
-  const userRef = (props as any).ref;
+  const userRef = props.ref;
 
   const command = (name: string, args?: unknown) => {
     if (!native) return;
@@ -454,10 +454,10 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     settleEvaluations(() => evaluationError("ERR_NSH_WEBVIEW_ABORTED", "the web view went away"));
   });
 
-  const desktopGestures = (props as any).desktop?.allowsBackForwardNavigationGestures;
+  const desktopGestures = props.desktop?.allowsBackForwardNavigationGestures;
   return (
     <KumikoWebViewNative
-      {...(props as any)}
+      {...props}
       allowsBackForwardNavigationGestures={props.allowsBackForwardNavigationGestures ?? desktopGestures}
       downloadDirectory={process.dataDir ?? undefined}
       ref={(r: NativeComponentRef | null) => {

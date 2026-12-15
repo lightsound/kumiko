@@ -70,8 +70,8 @@ function isRecord(value: unknown): value is Record<string, any> {
 function privateTabIdsOf(allTabs: Record<string, TabEntity>): Set<string> {
   const ids = new Set<string>();
   for (const [key, t] of Object.entries(allTabs)) {
-    if ((t as any)?.incognito) {
-      if (typeof (t as any).id === "string") ids.add((t as any).id);
+    if (t?.incognito) {
+      if (typeof t.id === "string") ids.add(t.id);
       ids.add(key);
     }
   }
@@ -97,7 +97,7 @@ function scrubTabPanels(node: any, privateIds: ReadonlySet<string>) {
 }
 
 function edgeLayout(current: DockAreaLayout, edge: "left" | "right" | "bottom") {
-  return (current as any)[edge]?.layout;
+  return current[edge]?.layout;
 }
 
 // a persisted layout must not even carry a private tab's id. only those exact
@@ -108,7 +108,7 @@ function scrubLayoutPrivateTabs(current: DockAreaLayout | null, privateIds: Read
   if (!privateIds.size) return current;
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(current));
   const scrub = (node: any) => scrubTabPanels(node, privateIds);
-  walkNodes((copy as any).center, scrub);
+  walkNodes(copy.center, scrub);
   (["left", "right", "bottom"] as const).forEach((edge) => walkNodes(edgeLayout(copy, edge), scrub));
   return copy;
 }
@@ -140,7 +140,7 @@ function persistentSpacesOf(allSpaces: Space[]): PersistedSpace[] {
 
 function persistentTabsOf(allTabs: Record<string, TabEntity>): Record<string, TabEntity> {
   const persistent: Record<string, TabEntity> = {};
-  for (const [id, tab] of Object.entries(allTabs)) if (!(tab as any)?.incognito) persistent[id] = tab;
+  for (const [id, tab] of Object.entries(allTabs)) if (!tab?.incognito) persistent[id] = tab;
   return persistent;
 }
 

@@ -36,6 +36,9 @@ for path in source_files():
                 violations.append(f"{rel}:{line_number}: forbidden suppression marker {marker!r}")
 
     if rel.parts[0] == "src" and path.suffix in {".ts", ".tsx"}:
+        for line_number, line in enumerate(text.splitlines(), 1):
+            if "as any" in line:
+                violations.append(f"{rel}:{line_number}: production app code must not use `as any`; type the boundary instead")
         if "fs/promises" in text and re.search(
             r"\b(writeFile|appendFile|mkdir|rename|rm|unlink)\s*\(", text
         ):
