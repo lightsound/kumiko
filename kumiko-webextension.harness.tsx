@@ -1,6 +1,8 @@
-// Focused real-macOS harness for the WKWebExtension tab-model (M1) and
-// the user-consented local-package lifecycle (M2). The M1 proof is preserved
-// verbatim; the lifecycle phase runs after it in the same app session.
+// Focused real-macOS harness for the WKWebExtension tab-model (M1), the
+// user-consented local-package lifecycle (M2), and the two-process restart
+// persistence proof. The install phase preserves the complete M1+M2 lifecycle
+// including uninstall, then installs a fresh v1 identity and writes a sentinel
+// for the independent verification process to read back through startup load.
 // It is driven by kumiko-webextension.test.sh, which starts a
 // loopback fixture server and exports KUMIKO_WEBEXTENSION_TEST_FIXTURE before
 // the app starts. The normal tabs are real production ViewportPanel instances
@@ -57,6 +59,7 @@ const Extensions = (KumikoNative as unknown as { Extensions?: ExtensionsModule }
 
 const ORIGIN = "http://127.0.0.1:18081";
 const UNGRANTED_ORIGIN = "http://localhost.:18081";
+const PRODUCTION_UNSUPPORTED_APIS = ["browser.action", "browser.commands"];
 
 type HarnessTabSpec = {
   id: string;
@@ -99,6 +102,7 @@ type SecondFixtureResponse = {
   senderTabUrl?: string | null;
   written?: boolean;
   value?: string;
+  apiTypes?: Record<string, string>;
   error?: string;
 };
 
@@ -164,6 +168,11 @@ type NativeStatus = {
   detail?: string;
   path?: string;
   controllerPersistent?: boolean;
+  controllerIdentifier?: string;
+  restartPhase?: string | null;
+  restartExpectedSentinel?: string | null;
+  unsupportedAPIs?: string[];
+  unsupportedAPIsOverride?: boolean;
   contextLoaded?: boolean;
   extensionLoaded?: boolean;
   permissions?: string[];
@@ -185,6 +194,7 @@ type NativeStatus = {
 
 const status = signal("WEBEXT boot");
 const details = signal("");
+const sentinelLine = signal("");
 const webviewsVisible = signal(false);
 
 let privateWeb: KumikoWebViewRef | null = null;
@@ -362,6 +372,32 @@ function validateNativeStatus(native: NativeStatus) {
   assert(signatures.length >= 14, `incomplete signature report: ${signatures}`);
   const badSignatures = signatures.filter((line) => line.includes("actual=missing") || line.includes("match=false"));
   assert(badSignatures.length === 0, `adapter signature mismatch: ${badSignatures.join(" | ")}`);
+  if (native.unsupportedAPIsOverride !== true) {
+    assert(
+      JSON.stringify(native.unsupportedAPIs || []) === JSON.stringify(PRODUCTION_UNSUPPORTED_APIS),
+      `production unsupported-API mask mismatch: ${JSON.stringify(native.unsupportedAPIs)}`,
+    );
+  }
+}
+
+function assertProductionApiMask(apiTypes: Record<string, string>, label: string, measurementOverride: boolean) {
+  if (measurementOverride) return;
+  for (const key of ["action", "commands"]) {
+    assert(apiTypes[key] === "undefined", `${label}: browser.${key} is not masked: ${JSON.stringify(apiTypes)}`);
+  }
+  for (const key of ["runtime", "storage", "storageLocal", "tabs"]) {
+    assert(apiTypes[key] === "object", `${label}: required extension API ${key} is missing: ${JSON.stringify(apiTypes)}`);
+  }
+  for (const key of ["runtimeGetURL", "storageLocalGet", "tabsCreate"]) {
+    assert(apiTypes[key] === "function", `${label}: required extension API ${key} is missing: ${JSON.stringify(apiTypes)}`);
+  }
+}
+
+function assertFixtureUnsupportedSurfaceDeclarations(plan: ConsentPlan, label: string) {
+  assert(
+    plan.unsupportedFeatures.includes("action buttons and popups") && plan.unsupportedFeatures.includes("extension commands"),
+    `${label} unsupported surface declarations missing: ${JSON.stringify(plan.unsupportedFeatures)}`,
+  );
 }
 
 function parseFixtureResponse(text: string | undefined, label: string): FixtureResponse {
@@ -556,6 +592,229 @@ async function navigateSecondPage(web: KumikoWebViewRef, path: string, expectInj
   return probe;
 }
 
+async function readSecondLoadResponse(
+  web: KumikoWebViewRef,
+  url: string,
+  expectedMarker: "v1" | "v2",
+  label: string,
+): Promise<SecondFixtureResponse> {
+  const loaded = await evaluateUntil(
+    web,
+    label,
+    (entry) => entry.href === url && (!!entry.ext2Response || !!entry.ext2Error),
+    20_000,
+  );
+  assert(loaded.ext2Response, `second fixture load probe missing: ${JSON.stringify(loaded)}`);
+  const response = JSON.parse(loaded.ext2Response || "null") as SecondFixtureResponse | null;
+  assert(response && !response.error, `second fixture load probe failed: ${loaded.ext2Response}`);
+  assert(response.marker === expectedMarker, `second fixture ${expectedMarker} marker mismatch: ${JSON.stringify(response)}`);
+  return response;
+}
+
+function newRestartSentinel(): string {
+  return `restart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+// After the original lifecycle proof uninstalls its extension, install a
+// fresh v1 copy solely as the restart handoff. The fresh random id makes the
+// cross-process storage readback unambiguous: phase 2 cannot be observing a
+// value left in the same process or in the uninstalled identity.
+async function installFreshRestartRecord(
+  secondV1Path: string,
+  uninstalledId: string,
+  consentPlans: ConsentPlan[],
+): Promise<ExtensionRecordLike> {
+  const planCount = consentPlans.length;
+  await installPackageFromPathFlow(secondV1Path);
+  assert(consentPlans.length === planCount + 1, `restart handoff install did not present consent: ${consentPlans.length}`);
+  const records = await Extensions!.list();
+  assert(records.length === 1, `restart handoff record count mismatch: ${JSON.stringify(records)}`);
+  const record = records[0];
+  assertRecordShape(record, "restart handoff install");
+  assert(record.id !== uninstalledId, `restart handoff reused the uninstalled identity: ${record.id}`);
+  assert(record.enabled === true, "restart handoff record is not enabled");
+  assert(record.version === "1.0", `restart handoff version mismatch: ${record.version}`);
+  assert(record.activeSlot === 1, `restart handoff slot mismatch: ${record.activeSlot}`);
+  const installNative = await waitForNativeState(
+    "restart handoff extension loaded",
+    (native) => (native.loadedIds || []).includes(record.id),
+    15_000,
+  );
+  const installs = storeInstalls(installNative);
+  assert(installs.length === 1 && installs[0].id === record.id, `restart handoff package copy missing: ${JSON.stringify(installs)}`);
+  assert(JSON.stringify(installs[0].slots) === JSON.stringify(["slot-1"]), `restart handoff slots mismatch: ${JSON.stringify(installs)}`);
+  return record;
+}
+
+async function writeHandoffSentinel(web: KumikoWebViewRef, sentinel: string) {
+  await navigateSecondPage(web, "/second/b", "v1");
+  const loadResponse = await readSecondLoadResponse(web, `${ORIGIN}/second/b`, "v1", "restart handoff v1 load response");
+  const write = await commandSecondFixture(web, "write", sentinel);
+  assert(write.written === true && write.value === sentinel, `restart sentinel write failed: ${JSON.stringify(write)}`);
+  const probe = await commandSecondFixture(web, "probe");
+  assert(probe.storageValue === sentinel, `restart sentinel did not read back in phase 1: ${JSON.stringify(probe)}`);
+  sentinelLine.set(`WEBEXT SENTINEL ${sentinel}`);
+  return {
+    origin: loadResponse.workerOrigin ?? null,
+    runtimeId: loadResponse.runtimeId ?? null,
+    storageReadback: probe.storageValue ?? null,
+  };
+}
+
+async function installRestartHandoff(
+  web: KumikoWebViewRef,
+  secondV1Path: string,
+  uninstalledId: string,
+  consentPlans: ConsentPlan[],
+) {
+  status.set("WEBEXT restart-install");
+  const record = await installFreshRestartRecord(secondV1Path, uninstalledId, consentPlans);
+  const sentinel = newRestartSentinel();
+  const proof = await writeHandoffSentinel(web, sentinel);
+  return {
+    id: record.id,
+    activeSlot: record.activeSlot,
+    version: record.version,
+    sentinel,
+    ...proof,
+  };
+}
+
+function restartExpectedSentinel(firstNative: NativeStatus): string {
+  const expectedSentinel = firstNative.restartExpectedSentinel;
+  assert(typeof expectedSentinel === "string" && expectedSentinel.length > 0, "restart verification did not receive the phase-1 sentinel");
+  assert(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(firstNative.controllerIdentifier || ""),
+    `controller identifier is not a lowercase UUID: ${firstNative.controllerIdentifier}`,
+  );
+  return expectedSentinel;
+}
+
+async function readRestartRecord(): Promise<ExtensionRecordLike> {
+  const initialRecords = await Extensions!.list();
+  assert(initialRecords.length === 1, `restart verification record count mismatch: ${JSON.stringify(initialRecords)}`);
+  const record = initialRecords[0];
+  assertRecordShape(record, "restart verification");
+  assert(record.enabled === true, `restart verification record is not enabled: ${JSON.stringify(record)}`);
+  assert(record.version === "1.0", `restart verification version mismatch: ${record.version}`);
+  assert(record.activeSlot === 1, `restart verification active slot mismatch: ${record.activeSlot}`);
+  assert(!record.loadError, `restart verification record already carries a load error: ${record.loadError}`);
+  return record;
+}
+
+async function waitForStartupRecord(record: ExtensionRecordLike): Promise<NativeStatus> {
+  const startupNative = await waitForNativeState(
+    "startup-loaded persisted extension",
+    (native) => (native.loadedIds || []).includes(record.id),
+    15_000,
+  );
+  assert(!(startupNative.pendingIds || []).includes(record.id), `startup load is still pending after loaded observation: ${JSON.stringify(startupNative.pendingIds)}`);
+  const recordsAfterLoad = await Extensions!.list();
+  assert(recordsAfterLoad.length === 1 && recordsAfterLoad[0].id === record.id, `restart verification record changed during startup: ${JSON.stringify(recordsAfterLoad)}`);
+  assert(!recordsAfterLoad[0].loadError, `startup load recorded an error: ${recordsAfterLoad[0].loadError}`);
+  return startupNative;
+}
+
+async function probeRestartedExtension(web: KumikoWebViewRef, record: ExtensionRecordLike, expectedSentinel: string) {
+  await navigateSecondPage(web, "/second/a", "v1");
+  const loadResponse = await readSecondLoadResponse(web, `${ORIGIN}/second/a`, "v1", "restart verification v1 load response");
+  const expectedOrigin = `webkit-extension://${record.id}`;
+  assert(loadResponse.workerOrigin === expectedOrigin, `restart origin mismatch: ${loadResponse.workerOrigin} vs ${expectedOrigin}`);
+  assert(loadResponse.runtimeId === record.id, `restart runtime.id mismatch: ${loadResponse.runtimeId} vs ${record.id}`);
+  const probe = await commandSecondFixture(web, "probe");
+  assert(probe.storageValue === expectedSentinel, `cross-process sentinel mismatch: ${JSON.stringify({ expected: expectedSentinel, actual: probe.storageValue })}`);
+  return { loadResponse, probe };
+}
+
+async function probeRestartIncognito(incognito: KumikoWebViewRef): Promise<PageProbe> {
+  incognito.load({ src: `${ORIGIN}/second/a` });
+  const privateProbe = await evaluateUntil(
+    incognito,
+    "restart incognito second-fixture probe",
+    (value) => value.href === `${ORIGIN}/second/a` && value.ready === "complete",
+  );
+  assert(!privateProbe.ext2Ran, `second fixture content script ran in incognito after restart: ${JSON.stringify(privateProbe)}`);
+  return privateProbe;
+}
+
+type RestartEvidenceInput = {
+  record: ExtensionRecordLike;
+  controllerIdentifier?: string;
+  startupLoadedIds?: string[];
+  expectedSentinel: string;
+  storageReadback?: string | null;
+  origin?: string | null;
+  runtimeId?: string | null;
+  incognitoExt2Ran?: string | null;
+  stagingEntries?: number | null;
+  unsupportedAPIs?: string[];
+  apiTypes: Record<string, string>;
+};
+
+function restartEvidence(input: RestartEvidenceInput) {
+  return {
+    restartVerification: {
+      record: {
+        id: input.record.id,
+        enabled: input.record.enabled,
+        version: input.record.version,
+        activeSlot: input.record.activeSlot,
+      },
+      controllerIdentifier: input.controllerIdentifier ?? null,
+      startupLoadedIds: [...(input.startupLoadedIds || [])].sort(),
+      injectionMarker: "v1",
+      storageExpected: input.expectedSentinel,
+      storageReadback: input.storageReadback ?? null,
+      sentinelMatch: input.storageReadback === input.expectedSentinel,
+      origin: input.origin ?? null,
+      runtimeId: input.runtimeId ?? null,
+      incognitoExt2Ran: input.incognitoExt2Ran || null,
+      stagingEntriesAfterStartupSweep: input.stagingEntries,
+      unsupportedAPIs: input.unsupportedAPIs || [],
+      apiTypes: input.apiTypes,
+    },
+  };
+}
+
+// Phase 2 is deliberately verification-only: it never calls inspect, install,
+// update, setEnabled or uninstall. The only lifecycle-independent proof is
+// the startup path itself putting the persisted record id into loadedIds.
+async function runRestartVerificationPhase(incognito: KumikoWebViewRef) {
+  status.set("WEBEXT restart-verify-records");
+  assert(Extensions, "production Extensions module is missing");
+  const firstNative = await readNativeStatus();
+  const expectedSentinel = restartExpectedSentinel(firstNative);
+  const record = await readRestartRecord();
+
+  status.set("WEBEXT restart-verify-startup-load");
+  const startupNative = await waitForStartupRecord(record);
+
+  status.set("WEBEXT restart-verify-injection-storage");
+  const { loadResponse, probe } = await probeRestartedExtension(webFor(TAB_A), record, expectedSentinel);
+
+  status.set("WEBEXT restart-verify-incognito");
+  const privateProbe = await probeRestartIncognito(incognito);
+
+  const finalNative = await readNativeStatus();
+  assertProductionApiMask(probe.apiTypes || {}, "restart verification probe", finalNative.unsupportedAPIsOverride === true);
+  assert(finalNative.store?.stagingEntries === 0, `startup sweep left staging entries: ${JSON.stringify(finalNative.store)}`);
+  const evidence = restartEvidence({
+    record,
+    controllerIdentifier: firstNative.controllerIdentifier,
+    startupLoadedIds: startupNative.loadedIds,
+    expectedSentinel,
+    storageReadback: probe.storageValue,
+    origin: loadResponse.workerOrigin,
+    runtimeId: loadResponse.runtimeId,
+    incognitoExt2Ran: privateProbe.ext2Ran,
+    stagingEntries: finalNative.store?.stagingEntries,
+    unsupportedAPIs: finalNative.unsupportedAPIs,
+    apiTypes: probe.apiTypes || {},
+  });
+  details.set(`WEBEXT DETAILS ${JSON.stringify(evidence)}`);
+  status.set("WEBEXT PASS");
+}
+
 function assertRecordShape(record: ExtensionRecordLike | undefined, label: string): asserts record is ExtensionRecordLike {
   assert(record, `${label}: record missing`);
   assert(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(record.id), `${label}: id is not a lowercase UUID: ${record.id}`);
@@ -577,7 +836,7 @@ function maybeStart() {
 // (capturing the exact plan) and the destructive uninstall confirmation.
 // Inspection, staging, validation, install/update/enable/disable/uninstall,
 // WebKit loading and the store are all the real production path.
-async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath: string) {
+async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath: string, measurementOverride: boolean) {
   // ---------------- milestone-2 lifecycle proof ----------------
   // The same production action flow the panel drives, with only the two
   // user-modal edges scripted: the consent decision (capturing the exact
@@ -623,6 +882,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
     installPlan.requiredHostPatterns.some((pattern) => pattern.includes("127.0.0.1") && pattern.includes("/second/")),
     `consent host patterns missing the content-script host access: ${JSON.stringify(installPlan.requiredHostPatterns)}`,
   );
+  assertFixtureUnsupportedSurfaceDeclarations(installPlan, "install fixture");
   assert(recordsDuringConsent[0] === "empty", `an install happened before the consent decision: ${recordsDuringConsent[0]}`);
   assert((await listRecords()).length === 0, `cancel left an installed record: ${JSON.stringify(await listRecords())}`);
   const cancelNative = await readNativeStatus();
@@ -660,21 +920,18 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   // the navigation probe returns at the content-script marker, but the
   // load-ping roundtrip rides a cold-starting service worker; the response
   // (or a rejection) gets its own wait before it is asserted
-  const v1Loaded = await evaluateUntil(
+  const v1LoadResponse = await readSecondLoadResponse(
     secondProbeWeb,
+    `${ORIGIN}/second/a`,
+    "v1",
     "second fixture v1 load response",
-    (entry) => entry.href === `${ORIGIN}/second/a` && (!!entry.ext2Response || !!entry.ext2Error),
-    20_000,
   );
-  assert(v1Loaded.ext2Response, `second fixture load probe missing: ${JSON.stringify(v1Loaded)}`);
-  const v1LoadResponse = JSON.parse(v1Loaded.ext2Response || "null") as SecondFixtureResponse | null;
-  assert(v1LoadResponse && !v1LoadResponse.error, `second fixture load probe failed: ${v1Loaded.ext2Response}`);
-  assert(v1LoadResponse.marker === "v1", `second fixture v1 marker mismatch: ${JSON.stringify(v1LoadResponse)}`);
   const v1Origin = v1LoadResponse.workerOrigin || "";
   // a serialized origin has no trailing slash: it is scheme + host only;
   // the trailing slash belongs to the base URL path, not the origin
   assert(/^webkit-extension:\/\/[0-9a-f-]{36}$/.test(v1Origin), `unexpected extension origin shape: ${v1Origin}`);
   assert(v1Origin.includes(record.id), `extension origin does not derive from the stable record id: ${v1Origin} vs ${record.id}`);
+  assertProductionApiMask(v1LoadResponse.apiTypes || {}, "second fixture v1 load", measurementOverride);
   const writeResponse = await commandSecondFixture(secondProbeWeb, "write", "survives-update");
   assert(writeResponse.written === true, `storage write failed: ${JSON.stringify(writeResponse)}`);
 
@@ -708,6 +965,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(updatePlan.kind === "update", `update consent kind mismatch: ${updatePlan.kind}`);
   assert(updatePlan.previousVersion === "1.0", `update consent did not carry the replaced version: ${updatePlan.previousVersion}`);
   assert(updatePlan.version === "2.0", `update consent version mismatch: ${updatePlan.version}`);
+  assertFixtureUnsupportedSurfaceDeclarations(updatePlan, "update fixture");
   assert(recordsDuringConsent[2] === `${record.id}:1.0`, `the update mutated the record before consent: ${recordsDuringConsent[2]}`);
   const afterUpdateCancel = await listRecords();
   assert(afterUpdateCancel[0]?.version === "1.0", `cancelled update still changed the record: ${JSON.stringify(afterUpdateCancel)}`);
@@ -736,6 +994,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(v2Probe.marker === "v2", `updated package bytes are not the active ones: ${JSON.stringify(v2Probe)}`);
   assert(v2Probe.storageValue === "survives-update", `extension storage did not survive the update: ${JSON.stringify(v2Probe)}`);
   assert(v2Probe.workerOrigin === v1Origin, `extension origin changed across update: ${v2Probe.workerOrigin} vs ${v1Origin}`);
+  assertProductionApiMask(v2Probe.apiTypes || {}, "second fixture v2 probe", measurementOverride);
 
   // uninstall: cancel keeps everything; confirm removes record, package
   // copy, loaded context and WebKit data (native evidence string)
@@ -758,8 +1017,10 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
     `WebKit data deletion evidence missing after uninstall: ${JSON.stringify(uninstallNative.store)}`,
   );
   await navigateSecondPage(secondProbeWeb, "/second/a", "none");
+  const restart = await installRestartHandoff(secondProbeWeb, secondV1Path, record.id, consentPlans);
   return {
     consentPlanCount: consentPlans.length,
+    restart,
     installPlan: {
       name: installPlan.name,
       version: installPlan.version,
@@ -791,6 +1052,27 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   };
 }
 
+function loadInitialTabs(incognito: KumikoWebViewRef) {
+  for (const spec of TAB_SPECS) {
+    webFor(spec.id).load({ src: urlOf(spec) });
+  }
+  incognito.load({ src: urlOf(TAB_SPECS[0]) });
+}
+
+async function runRestartVerificationIfRequested(
+  configured: Record<string, unknown>,
+  incognito: KumikoWebViewRef,
+): Promise<boolean> {
+  const restartPhase = typeof configured.restartPhase === "string" ? configured.restartPhase : "install";
+  assert(
+    restartPhase === "install" || restartPhase === "verify",
+    `unknown WKWebExtension restart phase: ${restartPhase}`,
+  );
+  if (restartPhase !== "verify") return false;
+  await runRestartVerificationPhase(incognito);
+  return true;
+}
+
 async function run() {
   try {
     status.set("WEBEXT waiting-fixture");
@@ -808,11 +1090,10 @@ async function run() {
     const incognito = privateWeb;
     assert(incognito, "incognito webview was not mounted");
 
+    if (await runRestartVerificationIfRequested(configured, incognito)) return;
+
     status.set("WEBEXT navigating-initial-tabs");
-    for (const spec of TAB_SPECS) {
-      webFor(spec.id).load({ src: urlOf(spec) });
-    }
-    incognito.load({ src: urlOf(TAB_SPECS[0]) });
+    loadInitialTabs(incognito);
 
     const pingResponses = new Map<string, FixtureResponse>();
     for (const spec of TAB_SPECS) {
@@ -1001,7 +1282,7 @@ async function run() {
     assert(finalNative.activeTabCount === 1, `active adapter count should be exactly one after the close: ${finalNative.activeTabCount}`);
 
     // ---------------- milestone-2 lifecycle proof ----------------
-    const lifecycleEvidence = await runLifecyclePhase(incognito, finalNative.path || "");
+    const lifecycleEvidence = await runLifecyclePhase(incognito, finalNative.path || "", finalNative.unsupportedAPIsOverride === true);
 
     const evidence = {
       lifecycle: lifecycleEvidence,
@@ -1088,6 +1369,7 @@ function Harness() {
     <View style={{ flex: 1, backgroundColor: "#ffffff" }}>
       <View style={{ height: 48, padding: 4 }}>
         <Text testID="status">{status()}</Text>
+        <Text testID="restart-sentinel">{sentinelLine()}</Text>
         <Text testID="details" style={{ fontSize: 9 }}>{details()}</Text>
       </View>
       <If when={webviewsVisible()}>

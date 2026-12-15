@@ -4,6 +4,8 @@
   "version": "2.0",
   "description": "lifecycle fixture v2",
   "permissions": ["storage"],
+  "action": {},
+  "commands": {},
   "background": { "service_worker": "bg.js" },
   "content_scripts": [
     {

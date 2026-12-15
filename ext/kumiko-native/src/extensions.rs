@@ -28,7 +28,7 @@ use objc2::{
     sel,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSUUID,
+    NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSURL, NSUUID,
 };
 use serde_json::json;
 
@@ -45,6 +45,14 @@ const GRANTED_EXPLICITLY: isize = 3;
 const FRESH_CONTROLLER_SECONDS: f64 = 5.25;
 const MAX_INSTALLS: usize = 32;
 const TEST_STATE_DIR_ENV: &str = "KUMIKO_WEBEXTENSION_TEST_STATE_DIR";
+const RESTART_PHASE_ENV: &str = "KUMIKO_WEBEXTENSION_RESTART_PHASE";
+const RESTART_SENTINEL_ENV: &str = "KUMIKO_WEBEXTENSION_RESTART_SENTINEL";
+const TEST_UNSUPPORTED_APIS_ENV: &str = "KUMIKO_WEBEXTENSION_TEST_UNSUPPORTED_APIS";
+// Only entries empirically observed to become undefined on this WebKit are
+// production-masked. `browser.runtime.openOptionsPage` and the unprefixed or
+// incorrectly cased variants were measured as silently ignored, so they are
+// deliberately absent rather than pretend masking.
+const PRODUCTION_UNSUPPORTED_APIS: [&str; 2] = ["browser.action", "browser.commands"];
 pub(crate) const TAB_CHANGED_LOADING: usize = 1 << 1;
 pub(crate) const TAB_CHANGED_TITLE: usize = 1 << 7;
 pub(crate) const TAB_CHANGED_URL: usize = 1 << 8;
@@ -413,6 +421,7 @@ struct PendingExtensionLoad {
 struct ExtensionRuntime {
     configuration: Retained<AnyObject>,
     controller: Retained<AnyObject>,
+    controller_identifier: String,
     window: Retained<KumikoExtensionWindow>,
     delegate: Retained<KumikoExtensionControllerDelegate>,
     registry: Rc<TabRegistry>,
@@ -628,11 +637,16 @@ fn adopt_webextension_protocols() -> (bool, bool) {
 }
 
 fn controller_identifier_for_runtime() -> Result<String, String> {
-    if test_fixture_configured() {
-        return Ok(TEST_CONTROLLER_IDENTIFIER.to_owned());
-    }
     let root = services_result(|services| services.root.clone())?;
-    let generated = random_uuid()?;
+    // Fixture mode uses the same controller.json persistence mechanism as
+    // production, seeded with the fixed test UUID so the autoloaded fixture's
+    // WebKit data does not multiply across harness runs. Production generates
+    // a random identity once and then keeps reading it back.
+    let generated = if test_fixture_configured() {
+        TEST_CONTROLLER_IDENTIFIER.to_ascii_lowercase()
+    } else {
+        random_uuid()?
+    };
     extension_store::controller_identifier(&root, || generated)
 }
 
@@ -683,6 +697,7 @@ fn ensure_runtime() -> Result<(), String> {
             *slot.borrow_mut() = Some(ExtensionRuntime {
                 configuration,
                 controller,
+                controller_identifier: identifier,
                 window,
                 delegate,
                 registry,
@@ -831,6 +846,62 @@ unsafe fn grant_requested_match_patterns(
         strings.sort();
         strings
     }
+}
+
+fn unsupported_apis_for_context() -> Vec<String> {
+    // The comma-separated override exists only so the real-macOS fixture can
+    // measure WebKit's documented unsupportedAPIs behavior empirically. It is
+    // read only in fixture mode; production always uses the compiled mask.
+    if test_fixture_configured() {
+        if let Ok(configured) = std::env::var(TEST_UNSUPPORTED_APIS_ENV) {
+            return configured
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+    PRODUCTION_UNSUPPORTED_APIS
+        .iter()
+        .map(|entry| (*entry).to_owned())
+        .collect()
+}
+
+/// Applies the context's unsupported-API mask before loading. Every string is
+/// passed exactly as documented for `WKWebExtensionContext.unsupportedAPIs`;
+/// WebKit silently ignores entries it does not support masking.
+///
+/// # Safety
+///
+/// `context` must be a live, not-yet-loaded WKWebExtensionContext on the main
+/// thread.
+unsafe fn apply_unsupported_apis(context: &AnyObject) {
+    let unsupported = unsupported_apis_for_context();
+    if unsupported.is_empty() {
+        return;
+    }
+    let strings: Vec<Retained<NSString>> = unsupported
+        .iter()
+        .map(|entry| NSString::from_str(entry))
+        .collect();
+    let set = NSSet::from_retained_slice(&strings);
+    // SAFETY: documented WKWebExtensionContext.unsupportedAPIs, set before
+    // load as the header requires.
+    unsafe {
+        let _: () = msg_send![context, setUnsupportedAPIs: &*set];
+    }
+}
+
+fn fixture_env_value(name: &str) -> Option<String> {
+    if !test_fixture_configured() {
+        return None;
+    }
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn unsupported_apis_override_configured() -> bool {
+    test_fixture_configured() && std::env::var(TEST_UNSUPPORTED_APIS_ENV).is_ok()
 }
 
 // --- Production package lifecycle -------------------------------------------
@@ -1110,6 +1181,7 @@ unsafe fn prepare_and_load_context(
             return Err("the extension origin could not be constructed".to_owned());
         }
         let _: () = msg_send![&context, setHasAccessToPrivateData: Bool::NO];
+        apply_unsupported_apis(&context);
 
         let empty: Retained<NSDictionary<AnyObject, AnyObject>> = NSDictionary::new();
         let _: () = msg_send![&context, setGrantedPermissions: &*empty];
@@ -1880,6 +1952,7 @@ unsafe fn load_fixture_context(
         if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(TEST_EXTENSION_ORIGIN)) {
             let _: () = msg_send![&context, setBaseURL: &*base_url];
         }
+        apply_unsupported_apis(&context);
         let permissions = grant_requested_permissions(extension_object, &context);
         let match_patterns = grant_requested_match_patterns(extension_object, &context);
 
@@ -2115,6 +2188,18 @@ pub(crate) fn initialize_from_environment() {
         log::error!("kumiko/extensions: store initialization failed: {error}");
         return;
     }
+    services_result_mut(|services| {
+        services.store.sweep_orphans();
+        Ok(())
+    })
+    .ok();
+    // Installed extensions use the same startup path in fixture mode as in
+    // production: a fresh process must reload persisted enabled records
+    // without any lifecycle call. The fixture autoload below is additional
+    // test surface, not a replacement for that path.
+    if let Err(error) = run_on_main(load_enabled_at_startup) {
+        log::error!("kumiko/extensions: startup extension loading failed: {error}");
+    }
     if test_fixture_configured() {
         let Ok(path) = std::env::var(TEST_FIXTURE_ENV) else {
             return;
@@ -2122,15 +2207,6 @@ pub(crate) fn initialize_from_environment() {
         if let Err(error) = run_on_main(move || start_fixture_load(path)) {
             log::error!("kumiko/extensions: fixture initialization failed: {error}");
         }
-        return;
-    }
-    services_result_mut(|services| {
-        services.store.sweep_orphans();
-        Ok(())
-    })
-    .ok();
-    if let Err(error) = run_on_main(load_enabled_at_startup) {
-        log::error!("kumiko/extensions: production initialization failed: {error}");
     }
 }
 
@@ -2592,6 +2668,10 @@ fn status_json() -> String {
                 "available": available,
                 "phase": if available { "uninitialized" } else { "unavailable" },
                 "controllerDelegateProtocolPresent": AnyProtocol::get(c"WKWebExtensionControllerDelegate").is_some(),
+                "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
+                "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
+                "unsupportedAPIs": unsupported_apis_for_context(),
+                "unsupportedAPIsOverride": unsupported_apis_override_configured(),
                 "store": store_diagnostics(),
             })
             .to_string();
@@ -2607,6 +2687,11 @@ fn status_json() -> String {
             "detail": runtime.fixture.detail,
             "path": runtime.fixture.path,
             "controllerPersistent": persistent.as_bool(),
+            "controllerIdentifier": runtime.controller_identifier.as_str(),
+            "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
+            "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
+            "unsupportedAPIs": unsupported_apis_for_context(),
+            "unsupportedAPIsOverride": unsupported_apis_override_configured(),
             "contextLoaded": runtime.fixture.context.is_some(),
             "extensionLoaded": runtime.fixture.extension.is_some(),
             "permissions": runtime.fixture.permissions,
