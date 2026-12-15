@@ -82,6 +82,12 @@ pub struct ExtensionRecord {
     pub optional_permissions: Vec<String>,
     /// Optional host patterns listed at the latest consent, never granted.
     pub optional_host_patterns: Vec<String>,
+    /// Declared extension surfaces this version of kumiko does not present.
+    /// Version-1 records written before this field existed deserialize as an
+    /// empty vec and are recomputed from the persisted active package when the
+    /// store opens; the migration rewrite below makes that derivation durable.
+    #[serde(default)]
+    pub unsupported_features: Vec<String>,
     /// Unix seconds when the latest install/update consent was accepted.
     pub consent_timestamp: u64,
     /// Unix seconds of first installation.
@@ -213,6 +219,39 @@ impl ExtensionStore {
                         "the extension metadata could not be read and will not be overwritten: {error}"
                     ));
                 }
+            }
+        }
+        if metadata_error.is_none() {
+            // The unsupported-surface list describes the current browser, not
+            // package bytes that can be trusted to mean the same thing forever.
+            // Recompute it from the persisted active slot at every open. This
+            // doubles as the migration for records written before the field
+            // existed: serde first loads them as empty, and a successful
+            // revalidation replaces that placeholder with the truthful list.
+            // If the package cannot be revalidated, the persisted value is
+            // left untouched; startup loading reports that package failure
+            // independently instead of inventing declarations here.
+            let mut changed = false;
+            for record in &mut records {
+                let package = root
+                    .join("packages")
+                    .join(&record.id)
+                    .join(format!("slot-{}", record.active_slot));
+                if let Ok(policy) = ext_package::validate_tree(&package) {
+                    if record.unsupported_features != policy.unsupported_features {
+                        record.unsupported_features = policy.unsupported_features;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                write_json(
+                    &path,
+                    &ExtensionsFile {
+                        version: STORE_FORMAT_VERSION,
+                        extensions: records.clone(),
+                    },
+                )?;
             }
         }
         Ok(Self {
@@ -537,6 +576,7 @@ mod tests {
             required_host_patterns: vec!["http://127.0.0.1/*".to_owned()],
             optional_permissions: Vec::new(),
             optional_host_patterns: Vec::new(),
+            unsupported_features: Vec::new(),
             consent_timestamp: 10,
             installed_at: 10,
             updated_at: 10,
@@ -577,6 +617,61 @@ mod tests {
                 .flatten()
                 .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-"))
         );
+    }
+
+    #[test]
+    fn legacy_records_without_declarations_load_and_recompute_from_the_package() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let slot = store_root.join("packages").join(id).join("slot-1");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(
+            slot.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Legacy","version":"1.0","permissions":["storage"],"action":{},"commands":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            store_root.join("extensions.json"),
+            format!(
+                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Legacy","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash"}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        let records = store.records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].unsupported_features,
+            vec![
+                "action buttons and popups".to_owned(),
+                "extension commands".to_owned()
+            ]
+        );
+        let persisted = fs::read_to_string(store_root.join("extensions.json")).unwrap();
+        assert!(persisted.contains("unsupportedFeatures"));
+        assert!(persisted.contains("action buttons and popups"));
+    }
+
+    #[test]
+    fn legacy_records_with_unrevalidateable_packages_keep_the_empty_placeholder() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        fs::create_dir_all(&store_root).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        fs::write(
+            store_root.join("extensions.json"),
+            format!(
+                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Legacy","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash"}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        let records = store.records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].unsupported_features.is_empty());
     }
 
     #[test]

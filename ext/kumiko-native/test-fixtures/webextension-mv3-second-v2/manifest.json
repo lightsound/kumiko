@@ -3,7 +3,7 @@
   "name": "Kumiko Second Test Extension",
   "version": "2.0",
   "description": "lifecycle fixture v2",
-  "permissions": ["storage"],
+  "permissions": ["storage", "tabs"],
   "action": {},
   "commands": {},
   "background": { "service_worker": "bg.js" },

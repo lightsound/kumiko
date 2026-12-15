@@ -38,6 +38,7 @@ pages = {
     "/second/b": ("SECOND-B", "second extension fixture probe B"),
     "/second/c": ("SECOND-C", "second extension fixture probe C"),
     "/second/d": ("SECOND-D", "second extension fixture probe D"),
+    "/mutation/target": ("MUTATION-TARGET", "extension mutation navigation target"),
 }
 
 class Handler(BaseHTTPRequestHandler):

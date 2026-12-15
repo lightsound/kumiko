@@ -43,6 +43,7 @@ type ExtensionRecordLike = {
   activeSlot: number;
   requiredPermissions: string[];
   requiredHostPatterns: string[];
+  unsupportedFeatures: string[];
   consentTimestamp: number;
   installedAt: number;
   updatedAt: number;
@@ -90,14 +91,53 @@ type PageProbe = {
   ext2Response?: string;
   ext2ProbeResponse?: string;
   ext2WriteResponse?: string;
+  ext2MutationResponse?: string;
   ext2Error?: string;
+  mutationNonce?: string;
+  ext2Injected?: string;
+  ext2ProbeEvents?: string;
+  ext2ListenersReady?: string;
+  ext2ListenerError?: string;
+  mwProbeSeen?: string;
+  mwDirectMarker?: string;
+  mwDispatchRet?: string;
+  probeBeat?: string;
+  ext2DocToken?: string;
+  all?: Record<string, string>;
+};
+
+type MutationBrowserState = {
+  tabs?: TabSummary[] | null;
+  tabCount?: number | null;
+  tabUrls?: string[] | null;
+  windowIds?: number[] | null;
+  windows?: Array<Record<string, unknown>> | null;
+  windowCount?: number | null;
+  tabsError?: string | null;
+  windowsError?: string | null;
+};
+
+type MutationMeasurement = {
+  marker?: string;
+  timeoutMs?: number;
+  postGraceMs?: number;
+  hijackUrl?: string;
+  senderTabId?: number | null;
+  senderWindowId?: number | null;
+  mutationTargetId?: number | null;
+  before?: MutationBrowserState;
+  calls?: Array<Record<string, unknown>>;
+  after?: MutationBrowserState;
 };
 
 type SecondFixtureResponse = {
   probe?: boolean;
   marker?: string;
   storageValue?: string | null;
+  mutationMeasurement?: MutationMeasurement | null;
+  mutation?: MutationMeasurement;
   runtimeId?: string | null;
+  contentRuntimeId?: string | null;
   workerOrigin?: string | null;
   senderTabUrl?: string | null;
   written?: boolean;
@@ -114,6 +154,7 @@ type TabSummary = {
   active?: boolean;
   selected?: boolean;
   highlighted?: boolean;
+  pinned?: boolean;
   windowId?: number;
   status?: string;
 };
@@ -152,6 +193,8 @@ type NativeTabDiagnostic = {
   browserActive?: boolean;
   active?: boolean;
   webAlive?: boolean;
+  url?: string | null;
+  pageZoom?: number | null;
 };
 
 type NativeStoreDiagnostics = {
@@ -169,6 +212,7 @@ type NativeStatus = {
   path?: string;
   controllerPersistent?: boolean;
   controllerIdentifier?: string;
+  controllerAgeSeconds?: number;
   restartPhase?: string | null;
   restartExpectedSentinel?: string | null;
   unsupportedAPIs?: string[];
@@ -201,6 +245,10 @@ let privateWeb: KumikoWebViewRef | null = null;
 let started = false;
 const privateNavStates: KumikoWebViewNavigation[] = [];
 const nativeErrors: string[] = [];
+// Captured before mutation-inertness assertions run so that a regression (or
+// the pre-fix measurement) still leaves the exact per-call evidence in the
+// WEBEXT ERROR output instead of dying with only the first failed comparison.
+const mutationEvidenceForReport: Record<string, unknown> = {};
 
 function makeEntity(spec: HarnessTabSpec): TabEntity {
   return {
@@ -280,7 +328,19 @@ function probeScript(): string {
     ext2Response: document.documentElement.dataset.ext2Response || "",
     ext2ProbeResponse: document.documentElement.dataset.ext2ProbeResponse || "",
     ext2WriteResponse: document.documentElement.dataset.ext2WriteResponse || "",
+    ext2MutationResponse: document.documentElement.dataset.ext2MutationResponse || "",
     ext2Error: document.documentElement.dataset.ext2Error || "",
+    mutationNonce: document.documentElement.dataset.mutationNonce || "",
+    ext2Injected: document.documentElement.dataset.ext2Injected || "",
+    ext2ProbeEvents: document.documentElement.dataset.ext2ProbeEvents || "",
+    ext2ListenersReady: document.documentElement.dataset.ext2ListenersReady || "",
+    ext2ListenerError: document.documentElement.dataset.ext2ListenerError || "",
+    mwProbeSeen: document.documentElement.dataset.mwProbeSeen || "",
+    mwDirectMarker: document.documentElement.dataset.mwDirectMarker || "",
+    mwDispatchRet: document.documentElement.dataset.mwDispatchRet || "",
+    probeBeat: (document.documentElement.dataset.probeBeat = String((parseInt(document.documentElement.dataset.probeBeat || "0", 10) || 0) + 1)),
+    ext2DocToken: document.documentElement.dataset.ext2DocToken || "",
+    all: (() => { const out = {}; const ds = document.documentElement.dataset; for (const key of Object.keys(ds)) { if (typeof ds[key] === "string") out[key] = ds[key]; } return out; })(),
     ready: document.readyState,
   }))()`;
 }
@@ -546,42 +606,91 @@ function relevantEvents(events: ExtensionEvent[]) {
   }));
 }
 
-async function commandSecondFixture(
+function secondResponseKey(kind: "p" | "w" | "m", runtimeId: string): string {
+  return `x2${kind}r${runtimeId.replace(/[^0-9a-z]/g, "")}`;
+}
+
+async function commandSecondEvent(
   web: KumikoWebViewRef,
-  kind: "probe" | "write",
-  value?: string,
+  kind: "probe" | "write" | "mutation",
+  kindKey: "p" | "w" | "m",
+  eventName: string,
+  detailValue: Record<string, string>,
+  runtimeId: string,
+  timeoutMs = 15_000,
 ): Promise<SecondFixtureResponse> {
-  const field: "ext2ProbeResponse" | "ext2WriteResponse" = kind === "probe" ? "ext2ProbeResponse" : "ext2WriteResponse";
-  const eventName = kind === "probe" ? "kumiko-second-probe-event" : "kumiko-second-write-event";
+  // Every command targets exactly one runtime and reads exactly that copy's
+  // response key: with several copies injected into one page a shared scalar
+  // response field races hopelessly, and an untargeted command has no
+  // well-defined responder at all.
+  const field = secondResponseKey(kindKey, runtimeId);
   let before = "";
   try {
     const result = await web.evaluate(probeScript(), { timeout: 2_000 });
-    before = ((result.value || {}) as PageProbe)[field] || "";
+    before = (((result.value || {}) as PageProbe).all || {})[field] || "";
   } catch {
     before = "";
   }
-  const detail = kind === "write" ? `, { detail: { value: ${JSON.stringify(value ?? "harness-written")} } }` : "";
+  const detailObject = { ...detailValue, runtimeId };
+  const detail = `, { detail: ${JSON.stringify(detailObject)} }`;
   await web.evaluate(`window.dispatchEvent(new CustomEvent(${JSON.stringify(eventName)}${detail})); true`, { timeout: 2_000 });
   const probe = await evaluateUntil(
     web,
     `second fixture ${kind} response`,
-    (entry) => !!entry[field] && entry[field] !== before,
-    15_000,
+    (entry) => {
+      const value = (entry.all || {})[field] || "";
+      return !!value && value !== before;
+    },
+    timeoutMs,
   );
   assert(!probe.ext2Error, `second fixture command failed in the page: ${probe.ext2Error}`);
-  const response = JSON.parse(probe[field] || "null") as SecondFixtureResponse | null;
+  const raw = (probe.all || {})[field] || "";
+  const response = JSON.parse(raw || "null") as SecondFixtureResponse | null;
   assert(response, `invalid second fixture response for ${kind}`);
   assert(!response.error, `second fixture response for ${kind} failed: ${response.error}`);
+  assert(response.runtimeId === runtimeId, `${kind} answered by the wrong extension runtime: ${JSON.stringify(response)}`);
+  assert(response.contentRuntimeId === runtimeId, `${kind} answered from the wrong content-script runtime: ${JSON.stringify(response)}`);
   return response;
+}
+
+async function commandSecondFixture(
+  web: KumikoWebViewRef,
+  kind: "probe" | "write",
+  runtimeId: string,
+  value?: string,
+): Promise<SecondFixtureResponse> {
+  const eventName = kind === "probe" ? "kumiko-second-probe-event" : "kumiko-second-write-event";
+  const detail: Record<string, string> = kind === "write" ? { value: value ?? "harness-written" } : {};
+  return commandSecondEvent(web, kind, kind === "probe" ? "p" : "w", eventName, detail, runtimeId);
+}
+
+async function commandSecondMutation(web: KumikoWebViewRef, runtimeId: string): Promise<MutationMeasurement> {
+  // The measurement budget must exceed the fixture's worst case: twelve
+  // bounded calls (1.2 s each when a promise never settles) plus the post
+  // grace and round-trip overhead.
+  const response = await commandSecondEvent(web, "mutation", "m", "kumiko-second-mutation-event", {}, runtimeId, 30_000);
+  assert(response.mutation, `mutation measurement missing from response: ${JSON.stringify(response)}`);
+  return response.mutation;
 }
 
 async function navigateSecondPage(web: KumikoWebViewRef, path: string, expectInjected: "v1" | "v2" | "none"): Promise<PageProbe> {
   const url = `${ORIGIN}${path}`;
+  // Freshness is proven by the document identity token, never by the URL:
+  // navigating to the same URL must still produce a fresh document, and the
+  // only honest signal is that the injected token changed (or, for pages
+  // without injection, that the old injected document's token disappeared).
+  let beforeToken = "";
+  try {
+    const prior = await web.evaluate(probeScript(), { timeout: 2_000 });
+    beforeToken = ((prior.value || {}) as PageProbe).ext2DocToken || "";
+  } catch {
+    beforeToken = "";
+  }
   web.load({ src: url });
   const probe = await evaluateUntil(
     web,
     `${path} navigation`,
-    (entry) => entry.href === url && entry.ready === "complete" && (expectInjected === "none" || !!entry.ext2Ran),
+    (entry) => entry.href === url && entry.ready === "complete" && entry.ext2DocToken !== beforeToken && (expectInjected === "none" || !!entry.ext2Ran),
     20_000,
   );
   if (expectInjected === "none") {
@@ -615,43 +724,12 @@ function newRestartSentinel(): string {
   return `restart-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-// After the original lifecycle proof uninstalls its extension, install a
-// fresh v1 copy solely as the restart handoff. The fresh random id makes the
-// cross-process storage readback unambiguous: phase 2 cannot be observing a
-// value left in the same process or in the uninstalled identity.
-async function installFreshRestartRecord(
-  secondV1Path: string,
-  uninstalledId: string,
-  consentPlans: ConsentPlan[],
-): Promise<ExtensionRecordLike> {
-  const planCount = consentPlans.length;
-  await installPackageFromPathFlow(secondV1Path);
-  assert(consentPlans.length === planCount + 1, `restart handoff install did not present consent: ${consentPlans.length}`);
-  const records = await Extensions!.list();
-  assert(records.length === 1, `restart handoff record count mismatch: ${JSON.stringify(records)}`);
-  const record = records[0];
-  assertRecordShape(record, "restart handoff install");
-  assert(record.id !== uninstalledId, `restart handoff reused the uninstalled identity: ${record.id}`);
-  assert(record.enabled === true, "restart handoff record is not enabled");
-  assert(record.version === "1.0", `restart handoff version mismatch: ${record.version}`);
-  assert(record.activeSlot === 1, `restart handoff slot mismatch: ${record.activeSlot}`);
-  const installNative = await waitForNativeState(
-    "restart handoff extension loaded",
-    (native) => (native.loadedIds || []).includes(record.id),
-    15_000,
-  );
-  const installs = storeInstalls(installNative);
-  assert(installs.length === 1 && installs[0].id === record.id, `restart handoff package copy missing: ${JSON.stringify(installs)}`);
-  assert(JSON.stringify(installs[0].slots) === JSON.stringify(["slot-1"]), `restart handoff slots mismatch: ${JSON.stringify(installs)}`);
-  return record;
-}
-
-async function writeHandoffSentinel(web: KumikoWebViewRef, sentinel: string) {
+async function writeHandoffSentinel(web: KumikoWebViewRef, sentinel: string, runtimeId: string) {
   await navigateSecondPage(web, "/second/b", "v1");
   const loadResponse = await readSecondLoadResponse(web, `${ORIGIN}/second/b`, "v1", "restart handoff v1 load response");
-  const write = await commandSecondFixture(web, "write", sentinel);
+  const write = await commandSecondFixture(web, "write", runtimeId, sentinel);
   assert(write.written === true && write.value === sentinel, `restart sentinel write failed: ${JSON.stringify(write)}`);
-  const probe = await commandSecondFixture(web, "probe");
+  const probe = await commandSecondFixture(web, "probe", runtimeId);
   assert(probe.storageValue === sentinel, `restart sentinel did not read back in phase 1: ${JSON.stringify(probe)}`);
   sentinelLine.set(`WEBEXT SENTINEL ${sentinel}`);
   return {
@@ -661,22 +739,354 @@ async function writeHandoffSentinel(web: KumikoWebViewRef, sentinel: string) {
   };
 }
 
-async function installRestartHandoff(
-  web: KumikoWebViewRef,
-  secondV1Path: string,
-  uninstalledId: string,
-  consentPlans: ConsentPlan[],
-) {
-  status.set("WEBEXT restart-install");
-  const record = await installFreshRestartRecord(secondV1Path, uninstalledId, consentPlans);
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+const EXPECTED_MUTATION_CALLS = [
+  "browser.tabs.create",
+  "browser.tabs.update(url)",
+  "browser.tabs.update(active)",
+  "browser.tabs.update(pinned)",
+  "browser.tabs.setZoom",
+  "browser.tabs.reload",
+  "browser.tabs.goBack",
+  "browser.tabs.goForward",
+  "browser.windows.create",
+  "browser.windows.update(state=minimized)",
+  "browser.tabs.remove",
+  "browser.windows.remove",
+  "browser.tabs.captureVisibleTab",
+];
+
+function assertMutationMeasurement(measurement: MutationMeasurement) {
+  assert(measurement.timeoutMs === 1200, `mutation measurement timeout mismatch: ${JSON.stringify(measurement)}`);
+  assert(measurement.postGraceMs === 750, `mutation measurement grace mismatch: ${JSON.stringify(measurement)}`);
+  assert(typeof measurement.senderTabId === "number", `mutation sender tab id missing: ${JSON.stringify(measurement)}`);
+  assert(typeof measurement.senderWindowId === "number", `mutation sender window id missing: ${JSON.stringify(measurement)}`);
+  assert(typeof measurement.mutationTargetId === "number", `mutation target tab id missing: ${JSON.stringify(measurement)}`);
+  assert(measurement.mutationTargetId !== measurement.senderTabId, `mutations were not aimed at the other tab: ${JSON.stringify(measurement)}`);
+  const calls = measurement.calls || [];
+  assert(
+    sameJson(calls.map((call) => call.call), EXPECTED_MUTATION_CALLS),
+    `mutation call set/order mismatch: ${JSON.stringify(calls.map((call) => call.call))}`,
+  );
+  for (const call of calls) {
+    assert(typeof call.outcome === "string" && call.outcome.length > 0, `mutation call lacks an outcome: ${JSON.stringify(call)}`);
+    if (String(call.outcome).startsWith("unsettled-after-")) {
+      assert(call.outcome === `unsettled-after-${measurement.timeoutMs}ms`, `imprecise unsettled label: ${JSON.stringify(call)}`);
+    }
+  }
+  const before = measurement.before;
+  const after = measurement.after;
+  assert(before && after, `mutation measurement lacks before/after browser state: ${JSON.stringify(measurement)}`);
+  assert(!before.tabsError && !after.tabsError, `mutation tab query evidence is incomplete: ${JSON.stringify({ before: before.tabsError, after: after.tabsError })}`);
+  // windows.getAll availability is itself measured: when the API is absent on
+  // this WebKit the recorded error is the honest evidence, and the tabs.query
+  // windowIds comparison carries the window-level inertness proof instead.
+  const windowsQueryable = !before.windowsError && !after.windowsError;
+  assert(before.tabCount === 2 && after.tabCount === 2, `mutation browser tab count changed or baseline is wrong: ${JSON.stringify({ before: before.tabCount, after: after.tabCount })}`);
+  assert(sameJson(before.tabUrls, after.tabUrls), `mutation changed extension-visible tab URLs: ${JSON.stringify({ before: before.tabUrls, after: after.tabUrls })}`);
+  assert(sameJson(before.tabs, after.tabs), `mutation changed extension-visible tab state: ${JSON.stringify({ before: before.tabs, after: after.tabs })}`);
+  assert(sameJson(before.windowIds, after.windowIds), `mutation changed extension-visible window ids: ${JSON.stringify({ before: before.windowIds, after: after.windowIds })}`);
+  // `focused` is environmental (it tracks the user's window focus, which the
+  // harness does not control), so the mutation comparison excludes it while
+  // still comparing the extension-mutatable state/type/id fields exactly.
+  const withoutFocus = (windows: Array<Record<string, unknown>> | null | undefined) =>
+    (windows || []).map((entry) => {
+      const rest = { ...entry };
+      delete rest.focused;
+      return rest;
+    });
+  if (windowsQueryable) {
+    assert(before.windowCount === 1 && after.windowCount === 1, `mutation browser window count changed or baseline is wrong: ${JSON.stringify({ before: before.windowCount, after: after.windowCount })}`);
+    assert(
+      sameJson(withoutFocus(before.windows), withoutFocus(after.windows)),
+      `mutation changed extension-visible window state: ${JSON.stringify({ before: before.windows, after: after.windows })}`,
+    );
+  }
+  assert(!(after.tabUrls || []).includes(measurement.hijackUrl || ""), `the hijack URL is present after mutation attempts: ${JSON.stringify(after.tabUrls)}`);
+}
+
+async function probeOnce(web: KumikoWebViewRef, label: string): Promise<PageProbe> {
+  const result = await web.evaluate(probeScript(), { timeout: 3_000 });
+  const probe = (result.value || {}) as PageProbe;
+  assert(typeof probe.href === "string" && probe.href.length > 0, `${label}: probe returned no page state: ${JSON.stringify(result.value)}`);
+  return probe;
+}
+
+function compactMutationOutcomes(measurement: MutationMeasurement) {
+  return (measurement.calls || []).map((call) => ({
+    call: call.call,
+    outcome: call.outcome,
+    errorText: typeof call.errorText === "string" ? call.errorText : undefined,
+    valueType: (call.value as Record<string, unknown> | undefined)?.type,
+    elapsedMs: call.elapsedMs,
+  }));
+}
+
+async function measureMutationSurface(web: KumikoWebViewRef, runtimeId: string) {
+  // Exactly one copy of the second fixture is installed when this runs: the
+  // measurement is the single-extension security proof and does not depend on
+  // the multi-copy phase in any way.
+  const otherWeb = webFor(TAB_SPECS[2].id);
+  const senderUrl = `${ORIGIN}/second/a`;
+  const targetUrl = ungrantedUrlOf(TAB_SPECS[2]);
+  const nonce = `mutation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await web.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
+  await otherWeb.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
+  const nativeBefore = await readNativeStatus();
+  const measurement = await commandSecondMutation(web, runtimeId);
+  const probeOrError = (error: unknown): PageProbe & { probeError?: string } => ({ probeError: errorMessage(error) });
+  const directSender: PageProbe & { probeError?: string } = await probeOnce(web, "post-mutation sender probe").catch(probeOrError);
+  const directTarget: PageProbe & { probeError?: string } = await probeOnce(otherWeb, "post-mutation target probe").catch(probeOrError);
+  const native = await readNativeStatus();
+  const outcomes = compactMutationOutcomes(measurement);
+  const direct = {
+    nonce,
+    senderHref: directSender.href ?? null,
+    senderNonce: directSender.mutationNonce ?? null,
+    targetHref: directTarget.href ?? null,
+    targetNonce: directTarget.mutationNonce ?? null,
+    probeErrors: [directSender.probeError, directTarget.probeError].filter(Boolean),
+    nativeTabCount: native.tabCount ?? null,
+    nativeTabUrls: (native.tabs || []).map((tab) => tab.url ?? null),
+    nativePageZooms: (native.tabs || []).map((tab) => tab.pageZoom ?? null),
+  };
+  mutationEvidenceForReport.mutationMeasurement = { outcomes, direct, measurement };
+  assertMutationMeasurement(measurement);
+  assert(directSender.href === senderUrl, `the sender tab URL changed during mutation measurement: ${JSON.stringify(direct)}`);
+  assert(directSender.mutationNonce === nonce, `the sender tab navigated or reloaded despite mutation denial: ${JSON.stringify(direct)}`);
+  assert(directTarget.href === targetUrl, `the mutation target tab URL changed — navigation hijack evidence: ${JSON.stringify(direct)}`);
+  assert(directTarget.mutationNonce === nonce, `the mutation target tab navigated or reloaded despite mutation denial: ${JSON.stringify(direct)}`);
+  assert(
+    native.tabCount === nativeBefore.tabCount
+      && sameJson((native.tabs || []).map((tab) => tab.url), (nativeBefore.tabs || []).map((tab) => tab.url)),
+    `native browser truth changed across mutation measurement: ${JSON.stringify({ before: nativeBefore.tabs, after: native.tabs })}`,
+  );
+  assert(
+    (native.tabs || []).every((tab) => typeof tab.url === "string" && tab.url !== measurement.hijackUrl),
+    `native browser truth shows the hijack URL in a tab: ${JSON.stringify(native.tabs)}`,
+  );
+  assert(
+    (native.tabs || []).every((tab) => tab.pageZoom === 1),
+    `native browser truth shows a changed page zoom factor: ${JSON.stringify(native.tabs)}`,
+  );
+  return { measurement, outcomes, direct };
+}
+
+async function installFourSecondFixtures(secondV1Path: string, consentPlans: ConsentPlan[]) {
+  const controllerBefore = await readNativeStatus();
+  const startedAt = Date.now();
+  const seen = new Set((await Extensions!.list()).map((record) => record.id));
+  const records: ExtensionRecordLike[] = [];
+  const installMs: number[] = [];
+  for (let index = 0; index < 4; index += 1) {
+    const planCount = consentPlans.length;
+    const installStarted = Date.now();
+    await installPackageFromPathFlow(secondV1Path);
+    installMs.push(Date.now() - installStarted);
+    assert(consentPlans.length === planCount + 1, `multi install ${index + 1} did not present consent: ${consentPlans.length}`);
+    assertFixtureUnsupportedSurfaceDeclarations(consentPlans[consentPlans.length - 1], `multi install ${index + 1}`);
+    const current = await Extensions!.list();
+    assert(current.length === index + 1, `multi install ${index + 1} record count mismatch: ${JSON.stringify(current)}`);
+    const record = current.find((entry) => !seen.has(entry.id));
+    assertRecordShape(record, `multi install ${index + 1}`);
+    assertRecordUnsupportedDeclarations(record, `multi install ${index + 1}`);
+    assert(record.id !== "", `multi install ${index + 1} produced an empty id`);
+    seen.add(record.id);
+    records.push(record);
+  }
+  assert(new Set(records.map((record) => record.id)).size === 4, `multi install ids are not distinct: ${JSON.stringify(records.map((record) => record.id))}`);
+  const loadedNative = await waitForNativeState(
+    "four simultaneous extension contexts",
+    (native) => records.every((record) => (native.loadedIds || []).includes(record.id)),
+    20_000,
+  );
+  const totalInstallAndLoadMs = Date.now() - startedAt;
+  assert((loadedNative.pendingIds || []).length === 0, `multi installs left pending loads: ${JSON.stringify(loadedNative.pendingIds)}`);
+  const installs = storeInstalls(loadedNative);
+  assert(installs.length === 4, `multi install package-copy count mismatch: ${JSON.stringify(installs)}`);
+  for (const record of records) {
+    const install = installs.find((entry) => entry.id === record.id);
+    assert(install, `multi install package copy missing for ${record.id}: ${JSON.stringify(installs)}`);
+    assert(sameJson(install.slots, ["slot-1"]), `multi install slots mismatch for ${record.id}: ${JSON.stringify(install.slots)}`);
+  }
+  return {
+    records,
+    loadedNative,
+    evidence: {
+      ids: records.map((record) => record.id),
+      origins: records.map((record) => `webkit-extension://${record.id}`),
+      installMs,
+      totalInstallAndLoadMs,
+      controllerAgeSecondsBeforeInstalls: controllerBefore.controllerAgeSeconds ?? null,
+      simultaneousLoadedIds: [...(loadedNative.loadedIds || [])].sort(),
+      pendingIds: loadedNative.pendingIds || [],
+      installs,
+    },
+  };
+}
+
+async function proveMultiInjectionAndIsolation(web: KumikoWebViewRef, records: ExtensionRecordLike[]) {
+  await navigateSecondPage(web, "/second/a", "v1");
+  // ext2Ran is written by whichever copy injects first, so navigation
+  // completion alone does not prove the target copy of a runtime-targeted
+  // command is listening yet. The per-copy accumulation proves every copy
+  // injected before any targeted command is dispatched, and records which
+  // runtime identity each copy captured.
+  const injectionProbe = await evaluateUntil(
+    web,
+    "simultaneous four-copy content-script injection",
+    (entry) => records.every((record) => (entry.ext2Injected || "").includes(`${record.id};`)),
+    15_000,
+  );
+  assert(
+    !(injectionProbe.ext2Injected || "").includes("empty-runtime-id"),
+    `a copy injected without its runtime id: ${injectionProbe.ext2Injected}`,
+  );
+  assert(
+    records.every((record) => (injectionProbe.ext2ListenersReady || "").includes(`${record.id};`)),
+    `not every copy completed listener registration: ${JSON.stringify({ ready: injectionProbe.ext2ListenersReady, errors: injectionProbe.ext2ListenerError })}`,
+  );
+  const injection: Array<Record<string, unknown>> = [];
+  for (const record of records) {
+    const probe = await commandSecondFixture(web, "probe", record.id);
+    assert(probe.workerOrigin === `webkit-extension://${record.id}`, `multi injection origin mismatch for ${record.id}: ${JSON.stringify(probe)}`);
+    assert(probe.senderTabUrl === `${ORIGIN}/second/a`, `multi injection sender URL mismatch for ${record.id}: ${JSON.stringify(probe)}`);
+    assert(probe.storageValue === null, `fresh multi install ${record.id} unexpectedly had storage: ${JSON.stringify(probe)}`);
+    injection.push({
+      id: record.id,
+      runtimeId: probe.runtimeId,
+      contentRuntimeId: probe.contentRuntimeId,
+      workerOrigin: probe.workerOrigin,
+      senderTabUrl: probe.senderTabUrl,
+    });
+  }
+  const isolationValues = [
+    `isolation-one-${records[0].id.slice(0, 8)}`,
+    `isolation-two-${records[1].id.slice(0, 8)}`,
+  ];
+  const writeOne = await commandSecondFixture(web, "write", records[0].id, isolationValues[0]);
+  assert(writeOne.written === true && writeOne.value === isolationValues[0], `first isolation write failed: ${JSON.stringify(writeOne)}`);
+  const writeTwo = await commandSecondFixture(web, "write", records[1].id, isolationValues[1]);
+  assert(writeTwo.written === true && writeTwo.value === isolationValues[1], `second isolation write failed: ${JSON.stringify(writeTwo)}`);
+  const expectedValues = [isolationValues[0], isolationValues[1], null, null];
+  const isolation: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const probe = await commandSecondFixture(web, "probe", records[index].id);
+    assert(probe.storageValue === expectedValues[index], `storage isolation mismatch for ${records[index].id}: ${JSON.stringify({ expected: expectedValues[index], actual: probe.storageValue })}`);
+    isolation.push({ id: records[index].id, storageValue: probe.storageValue });
+  }
+  return { injection, isolationValues, isolation };
+}
+
+async function seedCleanupStorage(web: KumikoWebViewRef, records: ExtensionRecordLike[]) {
+  const writes: Array<Record<string, unknown>> = [];
+  for (const record of records.slice(2)) {
+    const value = `cleanup-${record.id.slice(0, 8)}`;
+    const write = await commandSecondFixture(web, "write", record.id, value);
+    assert(write.written === true && write.value === value, `cleanup storage write failed for ${record.id}: ${JSON.stringify(write)}`);
+    writes.push({ id: record.id, value });
+  }
+  return writes;
+}
+
+async function uninstallAllButOne(records: ExtensionRecordLike[], keepId: string) {
+  const evidence: Array<Record<string, unknown>> = [];
+  let expectedCount = records.length;
+  for (const record of records.filter((entry) => entry.id !== keepId)) {
+    await uninstallExtensionFlow(record.id);
+    expectedCount -= 1;
+    const remainingRecords = await Extensions!.list();
+    assert(remainingRecords.length === expectedCount, `multi uninstall record count mismatch after ${record.id}: ${JSON.stringify(remainingRecords)}`);
+    assert(!remainingRecords.some((entry) => entry.id === record.id), `multi uninstall left record ${record.id}: ${JSON.stringify(remainingRecords)}`);
+    const native = await waitForNativeState(
+      `multi uninstall ${record.id}`,
+      (status) =>
+        !(status.loadedIds || []).includes(record.id) &&
+        storeInstalls(status).length === expectedCount &&
+        !storeInstalls(status).some((install) => install.id === record.id),
+      10_000,
+    );
+    const deletion = native.store?.lastDataDeletion;
+    assert(typeof deletion === "string" && deletion.length > 0, `multi uninstall data evidence missing for ${record.id}: ${JSON.stringify(native.store)}`);
+    evidence.push({
+      id: record.id,
+      dataDeletion: deletion,
+      remainingIds: remainingRecords.map((entry) => entry.id),
+      installs: storeInstalls(native),
+    });
+  }
+  const finalRecords = await Extensions!.list();
+  assert(finalRecords.length === 1 && finalRecords[0].id === keepId, `multi uninstall did not keep exactly ${keepId}: ${JSON.stringify(finalRecords)}`);
+  assertRecordUnsupportedDeclarations(finalRecords[0], "multi retained record");
+  const finalNative = await waitForNativeState(
+    "exactly one retained extension context",
+    (native) => (native.loadedIds || []).includes(keepId) && storeInstalls(native).length === 1,
+    10_000,
+  );
+  assert(sameJson(finalNative.loadedIds, [keepId]), `retained loaded id set mismatch: ${JSON.stringify(finalNative.loadedIds)}`);
+  assert(storeInstalls(finalNative)[0]?.id === keepId, `retained package copy mismatch: ${JSON.stringify(storeInstalls(finalNative))}`);
+  return { evidence, finalRecord: finalRecords[0], finalNative };
+}
+
+async function prepareRestartHandoffFromRetainedRecord(web: KumikoWebViewRef, record: ExtensionRecordLike, uninstalledId: string) {
+  assert(record.id !== uninstalledId, `retained restart handoff reused the original uninstalled identity: ${record.id}`);
   const sentinel = newRestartSentinel();
-  const proof = await writeHandoffSentinel(web, sentinel);
+  const proof = await writeHandoffSentinel(web, sentinel, record.id);
+  assert(proof.runtimeId === record.id, `restart handoff runtime id mismatch: ${JSON.stringify(proof)} vs ${record.id}`);
+  assert(proof.origin === `webkit-extension://${record.id}`, `restart handoff origin mismatch: ${JSON.stringify(proof)} vs ${record.id}`);
   return {
     id: record.id,
     activeSlot: record.activeSlot,
     version: record.version,
+    unsupportedFeatures: record.unsupportedFeatures,
     sentinel,
     ...proof,
+  };
+}
+
+async function runMultiExtensionPhase(
+  web: KumikoWebViewRef,
+  secondV1Path: string,
+  originalUninstalledId: string,
+  consentPlans: ConsentPlan[],
+) {
+  status.set("WEBEXT multi-install-four");
+  const installed = await installFourSecondFixtures(secondV1Path, consentPlans);
+
+  status.set("WEBEXT multi-injection-isolation");
+  const isolationEvidence = await proveMultiInjectionAndIsolation(web, installed.records);
+
+  const cleanupWrites = await seedCleanupStorage(web, installed.records);
+  status.set("WEBEXT multi-uninstall-three");
+  const keepId = installed.records[1].id;
+  const uninstalled = await uninstallAllButOne(installed.records, keepId);
+  const retainedProbe = await commandSecondFixture(web, "probe", keepId);
+  assert(retainedProbe.storageValue === isolationEvidence.isolationValues[1], `retained extension storage changed across multi-uninstall: ${JSON.stringify(retainedProbe)}`);
+
+  status.set("WEBEXT restart-handoff-sentinel");
+  const restart = await prepareRestartHandoffFromRetainedRecord(web, uninstalled.finalRecord, originalUninstalledId);
+  return {
+    restart,
+    multiExtension: {
+      install: installed.evidence,
+      injection: isolationEvidence.injection,
+      isolation: isolationEvidence.isolation,
+      cleanupWrites,
+      uninstall: uninstalled.evidence,
+      retained: {
+        id: keepId,
+        storageAfterUninstalls: retainedProbe.storageValue,
+        loadedIds: uninstalled.finalNative.loadedIds || [],
+        installs: storeInstalls(uninstalled.finalNative),
+      },
+      resourceNotes: {
+        simultaneousContextsObserved: 4,
+        workerProcessMeasurement: "documented WKWebExtension API exposes no per-extension worker process, CPU, or memory identity; none is reported",
+      },
+    },
   };
 }
 
@@ -695,6 +1105,7 @@ async function readRestartRecord(): Promise<ExtensionRecordLike> {
   assert(initialRecords.length === 1, `restart verification record count mismatch: ${JSON.stringify(initialRecords)}`);
   const record = initialRecords[0];
   assertRecordShape(record, "restart verification");
+  assertRecordUnsupportedDeclarations(record, "restart verification");
   assert(record.enabled === true, `restart verification record is not enabled: ${JSON.stringify(record)}`);
   assert(record.version === "1.0", `restart verification version mismatch: ${record.version}`);
   assert(record.activeSlot === 1, `restart verification active slot mismatch: ${record.activeSlot}`);
@@ -721,7 +1132,7 @@ async function probeRestartedExtension(web: KumikoWebViewRef, record: ExtensionR
   const expectedOrigin = `webkit-extension://${record.id}`;
   assert(loadResponse.workerOrigin === expectedOrigin, `restart origin mismatch: ${loadResponse.workerOrigin} vs ${expectedOrigin}`);
   assert(loadResponse.runtimeId === record.id, `restart runtime.id mismatch: ${loadResponse.runtimeId} vs ${record.id}`);
-  const probe = await commandSecondFixture(web, "probe");
+  const probe = await commandSecondFixture(web, "probe", record.id);
   assert(probe.storageValue === expectedSentinel, `cross-process sentinel mismatch: ${JSON.stringify({ expected: expectedSentinel, actual: probe.storageValue })}`);
   return { loadResponse, probe };
 }
@@ -820,6 +1231,13 @@ function assertRecordShape(record: ExtensionRecordLike | undefined, label: strin
   assert(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(record.id), `${label}: id is not a lowercase UUID: ${record.id}`);
 }
 
+function assertRecordUnsupportedDeclarations(record: ExtensionRecordLike, label: string) {
+  assert(
+    JSON.stringify(record.unsupportedFeatures) === JSON.stringify(["action buttons and popups", "extension commands"]),
+    `${label}: persisted unsupported declarations mismatch: ${JSON.stringify(record.unsupportedFeatures)}`,
+  );
+}
+
 function storeInstalls(native: NativeStatus): { id: string; slots: string[] }[] {
   return native.store?.installs || [];
 }
@@ -878,6 +1296,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(installPlan.name.includes("Kumiko Second Test Extension"), `consent name mismatch: ${installPlan.name}`);
   assert(installPlan.version === "1.0", `consent version mismatch: ${installPlan.version}`);
   assert(installPlan.requiredPermissions.includes("storage"), `consent permissions missing storage: ${installPlan.requiredPermissions}`);
+  assert(installPlan.requiredPermissions.includes("tabs"), `consent permissions missing tabs: ${installPlan.requiredPermissions}`);
   assert(
     installPlan.requiredHostPatterns.some((pattern) => pattern.includes("127.0.0.1") && pattern.includes("/second/")),
     `consent host patterns missing the content-script host access: ${JSON.stringify(installPlan.requiredHostPatterns)}`,
@@ -900,6 +1319,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(afterInstall.length === 1, `install did not produce exactly one record: ${JSON.stringify(afterInstall)}`);
   const record = afterInstall[0];
   assertRecordShape(record, "install");
+  assertRecordUnsupportedDeclarations(record, "install");
   assert(record.enabled === true, "installed record is not enabled");
   assert(record.version === "1.0", `installed record version mismatch: ${record.version}`);
   assert(record.activeSlot === 1, `installed record slot mismatch: ${record.activeSlot}`);
@@ -932,7 +1352,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(/^webkit-extension:\/\/[0-9a-f-]{36}$/.test(v1Origin), `unexpected extension origin shape: ${v1Origin}`);
   assert(v1Origin.includes(record.id), `extension origin does not derive from the stable record id: ${v1Origin} vs ${record.id}`);
   assertProductionApiMask(v1LoadResponse.apiTypes || {}, "second fixture v1 load", measurementOverride);
-  const writeResponse = await commandSecondFixture(secondProbeWeb, "write", "survives-update");
+  const writeResponse = await commandSecondFixture(secondProbeWeb, "write", record.id, "survives-update");
   assert(writeResponse.written === true, `storage write failed: ${JSON.stringify(writeResponse)}`);
 
   // incognito stays inert even for a now-enabled second extension
@@ -980,6 +1400,7 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   assert(updated.installedAt === record.installedAt, `update rewrote the install time: ${updated.installedAt} vs ${record.installedAt}`);
   assert(updated.updatedAt >= record.updatedAt, `update did not advance the update time: ${updated.updatedAt} vs ${record.updatedAt}`);
   assert(updated.treeHash !== record.treeHash, `update did not change the package tree hash: ${updated.treeHash}`);
+  assertRecordUnsupportedDeclarations(updated, "update");
   const updateNative = await waitForNativeState(
     "updated extension package slots",
     (native) => {
@@ -990,11 +1411,20 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
   );
   assert((updateNative.loadedIds || []).includes(record.id), `updated extension is not loaded: ${JSON.stringify(updateNative.loadedIds)}`);
   await navigateSecondPage(secondProbeWeb, "/second/d", "v2");
-  const v2Probe = await commandSecondFixture(secondProbeWeb, "probe");
+  const v2Probe = await commandSecondFixture(secondProbeWeb, "probe", record.id);
   assert(v2Probe.marker === "v2", `updated package bytes are not the active ones: ${JSON.stringify(v2Probe)}`);
   assert(v2Probe.storageValue === "survives-update", `extension storage did not survive the update: ${JSON.stringify(v2Probe)}`);
   assert(v2Probe.workerOrigin === v1Origin, `extension origin changed across update: ${v2Probe.workerOrigin} vs ${v1Origin}`);
   assertProductionApiMask(v2Probe.apiTypes || {}, "second fixture v2 probe", measurementOverride);
+
+  // Mutation-surface measurement on exactly one installed copy: extension
+  // code drives every documented browser mutation API at the real tab model,
+  // and both the extension-visible outcomes and the browser-level before/after
+  // truth are asserted inert. This is the security proof of the milestone and
+  // deliberately does not depend on the multi-copy phase.
+  status.set("WEBEXT mutation-surface-measurement");
+  await navigateSecondPage(secondProbeWeb, "/second/a", "v2");
+  const mutation = await measureMutationSurface(secondProbeWeb, record.id);
 
   // uninstall: cancel keeps everything; confirm removes record, package
   // copy, loaded context and WebKit data (native evidence string)
@@ -1017,10 +1447,11 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
     `WebKit data deletion evidence missing after uninstall: ${JSON.stringify(uninstallNative.store)}`,
   );
   await navigateSecondPage(secondProbeWeb, "/second/a", "none");
-  const restart = await installRestartHandoff(secondProbeWeb, secondV1Path, record.id, consentPlans);
+  const multi = await runMultiExtensionPhase(secondProbeWeb, secondV1Path, record.id, consentPlans);
   return {
     consentPlanCount: consentPlans.length,
-    restart,
+    restart: multi.restart,
+    multiExtension: multi.multiExtension,
     installPlan: {
       name: installPlan.name,
       version: installPlan.version,
@@ -1043,6 +1474,10 @@ async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath:
       treeHash: updated.treeHash,
       storageAfterUpdate: v2Probe.storageValue,
       originAfterUpdate: v2Probe.workerOrigin,
+    },
+    mutation: {
+      outcomes: mutation.outcomes,
+      direct: mutation.direct,
     },
     uninstall: {
       prompts: uninstallPrompts.length,
@@ -1357,6 +1792,7 @@ async function run() {
     status.set(`WEBEXT FAIL ${message}`);
     details.set(`WEBEXT ERROR ${JSON.stringify({
       message,
+      mutationEvidence: mutationEvidenceForReport,
       privateNavStates,
       nativeErrors,
       nativeDebug,

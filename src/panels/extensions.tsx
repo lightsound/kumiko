@@ -16,6 +16,7 @@ import {
   refreshExtensions,
   setExtensionEnabled,
   uninstallExtensionFlow,
+  unsupportedFeaturesCopy,
   updateExtensionFlow,
 } from "../extensions";
 import { compactTimestamp } from "./rowformat";
@@ -31,6 +32,7 @@ function recordMeta(record: ExtensionRecord): string {
 function ExtensionRow(props: { record: ExtensionRecord }) {
   const record = () => props.record;
   const busy = () => extensionsBusy();
+  const unsupported = () => unsupportedFeaturesCopy(record().unsupportedFeatures || []);
   return (
     <View class="w-full flex-col gap-1 px-2 py-1.5 rounded hover:bg-muted" testID={`extension-row-${record().id}`}>
       <View class="w-full flex-row items-center gap-2">
@@ -49,6 +51,9 @@ function ExtensionRow(props: { record: ExtensionRecord }) {
       </View>
       {!!record().loadError && (
         <Text class="w-full text-xs text-destructive" style={{ numberOfLines: 2 }}>{record().loadError}</Text>
+      )}
+      {!!unsupported() && (
+        <Text class="w-full text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>Not supported, inert: {unsupported()}</Text>
       )}
       <View class="w-full flex-row items-center gap-2">
         <Button

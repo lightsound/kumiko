@@ -14,6 +14,7 @@ import {
   displayName,
   hostAccessCopy,
   patternReachesEveryWebsite,
+  unsupportedFeaturesCopy,
 } from "./src/extensions";
 import { v5StorageOf } from "./test-persistence-seed";
 
@@ -93,6 +94,12 @@ test("consent copy is browser-owned, honest about host access and optionals", ()
   expect(copy.confirmLabel).toBe("Install Extension");
 });
 
+
+test("unsupported declaration copy strips unsafe characters", () => {
+  expect(unsupportedFeaturesCopy(["action buttons and popups", "bad\u202efeature"])).toBe("action buttons and popups, badfeature");
+  expect(unsupportedFeaturesCopy([])).toBe("");
+});
+
 test("update consent copy names both versions", () => {
   const plan = consentPlanFromInspection("update", inspectedFixture({ version: "2.0" }), "1.0");
   const copy = consentCopy(plan);
@@ -122,6 +129,7 @@ function makeRecord(inspected: InspectedExtension, id: string, slot: number, ena
     requiredHostPatterns: [...inspected.requiredHostPatterns],
     optionalPermissions: [...inspected.optionalPermissions],
     optionalHostPatterns: [...inspected.optionalHostPatterns],
+    unsupportedFeatures: [...inspected.unsupportedFeatures],
     consentTimestamp: installedAt,
     installedAt,
     updatedAt: installedAt,
@@ -367,4 +375,47 @@ test("the picker being cancelled starts nothing", async () => {
   expect(mock.state.calls).toContain("pickPackage");
   expect(mock.state.calls.some((call) => call.startsWith("inspect:"))).toBe(false);
   expect(dialogCount).toBe(0);
+}, 30_000);
+
+test("panel rows render unsupported declarations only when present and keep load errors visible", async () => {
+  const mock = memoryExtensions(null, FIXTURE_INSPECTED);
+  const base = { ...FIXTURE_INSPECTED, token: "seeded" };
+  const declared = makeRecord(
+    { ...base, name: "Declared Extension", unsupportedFeatures: ["action buttons and popups", "extension commands"] },
+    "00000000-0000-4000-8000-0000000000d1",
+    1,
+    true,
+    1000,
+  );
+  const clean = makeRecord(
+    { ...base, name: "Clean Extension", unsupportedFeatures: [] },
+    "00000000-0000-4000-8000-0000000000c1",
+    1,
+    true,
+    1000,
+  );
+  const broken = {
+    ...makeRecord(
+      { ...base, name: "Broken Extension", unsupportedFeatures: [] },
+      "00000000-0000-4000-8000-0000000000b1",
+      1,
+      true,
+      1000,
+    ),
+    loadError: "the active extension package is missing",
+  };
+  mock.state.records = [declared, clean, broken];
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, platform: "macos",
+    storage: baseStorage(),
+    modules: { "kumiko-native": mock.functions },
+  });
+  app.onDialog(() => "Cancel");
+  await app.wait(1000);
+  await openExtensionsPanel(app);
+  await app.waitFor("text:Declared Extension");
+  expect(app.shows("text:Clean Extension")).toBe(true);
+  expect(app.shows("text:the active extension package is missing")).toBe(true);
+  const declarationLines = app.texts().filter((text: string) => text.startsWith("Not supported, inert:"));
+  expect(declarationLines).toEqual(["Not supported, inert: action buttons and popups, extension commands"]);
 }, 30_000);

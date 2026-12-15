@@ -59,4 +59,4 @@ test("WKWebExtension tab-model integration and local-package lifecycle", async (
   if (!harnessMayPass(line, texts)) return;
   expect(line).toBe("WEBEXT PASS");
   printHarnessEvidence(line, texts);
-}, 150_000);
+}, 300_000);

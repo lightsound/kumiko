@@ -51,6 +51,16 @@ export function displayName(value: string): string {
   return cleaned || "Unnamed extension";
 }
 
+// One compact, extension-controlled-string-safe list of declared surfaces
+// kumiko does not present. Empty entries cannot survive validation, but the
+// filter keeps legacy/foreign record shapes from rendering stray separators.
+export function unsupportedFeaturesCopy(features: string[]): string {
+  return features
+    .map((feature) => cleanDisplayText(feature, 40))
+    .filter(Boolean)
+    .join(", ");
+}
+
 // The v1 API allowlist's honest copy. Unknown entries are impossible here —
 // native validation rejects them before consent — but the fallback stays
 // honest rather than silent.

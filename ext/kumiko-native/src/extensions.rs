@@ -211,6 +211,42 @@ impl KumikoExtensionWindow {
     }
 }
 
+/// The error every extension-driven browser mutation is answered with.
+/// Kumiko's extension integration is read-only by design: extension code can
+/// observe the tab model but must never drive it. Simply omitting the mutation
+/// methods of `WKWebExtensionTab` is not enough, because WebKit documents a
+/// direct `WKWebView` fallback for the navigation/reload/zoom methods when the
+/// adapter does not implement them — and this adapter vends its real web view
+/// through `webViewForWebExtensionContext:`. Implementing them as explicit
+/// denials closes that fallback: WebKit calls the method, the completion
+/// handler answers with this error, the extension API promise rejects and the
+/// browser is never touched.
+fn mutation_denied_error() -> Retained<NSError> {
+    // SAFETY: documented public NSError construction; the domain is a static
+    // string and NSError copies it.
+    NSError::new(1, &NSString::from_str("KumikoWebExtensionMutationDenied"))
+}
+
+/// Answers one mutation completion handler with the denial error. The
+/// documented contract for these methods requires the completion handler to
+/// be called exactly once.
+fn deny_browser_mutation(completion: &block2::Block<dyn Fn(*mut AnyObject)>) {
+    let error = mutation_denied_error();
+    completion.call((&*error as *const NSError as *mut AnyObject,));
+}
+
+/// Answers the snapshot completion handler with no image and the denial
+/// error. Capturing the visible tab is an exfiltration surface rather than a
+/// mutation, but it is closed for the same reason: the documented fallback
+/// would otherwise read pixel content straight out of the real web view.
+fn deny_snapshot_capture(completion: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>) {
+    let error = mutation_denied_error();
+    completion.call((
+        std::ptr::null_mut(),
+        &*error as *const NSError as *mut AnyObject,
+    ));
+}
+
 pub struct KumikoExtensionTabIvars {
     web: Weak<AnyObject>,
     window: Retained<KumikoExtensionWindow>,
@@ -285,6 +321,70 @@ define_class!(
                     .active_tab()
                     .is_some_and(|active| std::ptr::eq(&*active, self)),
             )
+        }
+
+        // Mutation surface: every one of these is answered with the denial
+        // error and nothing else. Without these implementations WebKit would
+        // fall back to driving the tab's web view directly (`loadRequest:`,
+        // `reload`/`reloadFromOrigin`, `goBack`/`goForward`, `pageZoom`), so
+        // the omission that looks inert in the other adapter methods is a
+        // real browser-mutation leak here.
+        #[unsafe(method(loadURL:forWebExtensionContext:completionHandler:))]
+        fn load_url_for_context(
+            &self,
+            _url: &AnyObject,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            deny_browser_mutation(completion);
+        }
+
+        #[unsafe(method(reloadFromOrigin:forWebExtensionContext:completionHandler:))]
+        fn reload_from_origin_for_context(
+            &self,
+            _from_origin: Bool,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            deny_browser_mutation(completion);
+        }
+
+        #[unsafe(method(goBackForWebExtensionContext:completionHandler:))]
+        fn go_back_for_context(
+            &self,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            deny_browser_mutation(completion);
+        }
+
+        #[unsafe(method(goForwardForWebExtensionContext:completionHandler:))]
+        fn go_forward_for_context(
+            &self,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            deny_browser_mutation(completion);
+        }
+
+        #[unsafe(method(setZoomFactor:forWebExtensionContext:completionHandler:))]
+        fn set_zoom_factor_for_context(
+            &self,
+            _zoom_factor: f64,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            deny_browser_mutation(completion);
+        }
+
+        #[unsafe(method(takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:))]
+        fn take_snapshot_for_context(
+            &self,
+            _configuration: &AnyObject,
+            _context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+        ) {
+            deny_snapshot_capture(completion);
         }
     }
 );
@@ -1615,6 +1715,7 @@ fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String> {
         required_host_patterns: inspection.metadata.required_host_patterns.clone(),
         optional_permissions: inspection.metadata.optional_permissions.clone(),
         optional_host_patterns: inspection.metadata.optional_host_patterns.clone(),
+        unsupported_features: inspection.metadata.unsupported_features.clone(),
         consent_timestamp: now,
         installed_at: now,
         updated_at: now,
@@ -1677,6 +1778,7 @@ fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String
         required_host_patterns: inspection.metadata.required_host_patterns.clone(),
         optional_permissions: inspection.metadata.optional_permissions.clone(),
         optional_host_patterns: inspection.metadata.optional_host_patterns.clone(),
+        unsupported_features: inspection.metadata.unsupported_features.clone(),
         consent_timestamp: now,
         installed_at: old_record.installed_at,
         updated_at: now,
@@ -2552,6 +2654,48 @@ fn signature_report() -> Vec<String> {
             sel!(isSelectedForWebExtensionContext:),
         ),
         signature_line(
+            "tab",
+            "loadURL:forWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(loadURL:forWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
+            "tab",
+            "reloadFromOrigin:forWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(reloadFromOrigin:forWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
+            "tab",
+            "goBackForWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(goBackForWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
+            "tab",
+            "goForwardForWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(goForwardForWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
+            "tab",
+            "setZoomFactor:forWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(setZoomFactor:forWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
+            "tab",
+            "takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:",
+            tab,
+            tab_protocol,
+            sel!(takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:),
+        ),
+        signature_line(
             "window",
             "tabsForWebExtensionContext:",
             window,
@@ -2611,6 +2755,19 @@ fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
         .enumerate()
         .map(|(index, tab)| {
             let order_key = tab.ivars().order_key.get();
+            let web = tab.ivars().web.load();
+            // Browser-truth mutation evidence: the URL and zoom factor are
+            // read straight off the real WKWebView through documented getters
+            // so fixture assertions do not have to trust the extension-facing
+            // tabs.query mirror of the same state.
+            let url: Option<Retained<NSURL>> = web.as_ref().and_then(|web| {
+                // SAFETY: WKWebView's documented URL getter.
+                unsafe { msg_send![&**web, URL] }
+            });
+            let zoom: Option<f64> = web.as_ref().map(|web| {
+                // SAFETY: WKWebView's documented pageZoom getter.
+                unsafe { msg_send![&**web, pageZoom] }
+            });
             json!({
                 "index": index,
                 "orderKey": order_key.is_finite().then_some(order_key),
@@ -2619,7 +2776,9 @@ fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
                 "active": active
                     .as_ref()
                     .is_some_and(|active| std::ptr::eq(&**active, &**tab)),
-                "webAlive": tab.ivars().web.load().is_some(),
+                "webAlive": web.is_some(),
+                "url": url.map(|url| url.absoluteString().map_or_else(String::new, |text| text.to_string())),
+                "pageZoom": zoom,
             })
         })
         .collect()
@@ -2688,6 +2847,7 @@ fn status_json() -> String {
             "path": runtime.fixture.path,
             "controllerPersistent": persistent.as_bool(),
             "controllerIdentifier": runtime.controller_identifier.as_str(),
+            "controllerAgeSeconds": runtime.created.elapsed().as_secs_f64(),
             "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
             "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
             "unsupportedAPIs": unsupported_apis_for_context(),
