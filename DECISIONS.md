@@ -2,6 +2,8 @@
 
 各判断は「複数案を比較し、長期的に最良と考えたもの」を記録。夜間自律作業中に下した判断を含む。
 
+> 2026-12-16 時点の注意: D1-D13、直後の「夜間作業の状態」、および v0.1 時点の「既知の問題(ISSUES)」は歴史記録である。現在の機能状態・検証方法・制約は `AGENTS.md` が正典なので、これらの節を未解決問題や現行仕様として扱わない。
+
 ## D1. space切替時にwebviewを殺さない方式: 「駐車グループ」方式
 
 **問題**: DockAreaはレイアウトから外れたパネルのコンテンツ(webview)を破棄する。space切替でビューポート構成を入れ替えると、全ページが破壊されてしまう。
@@ -43,9 +45,9 @@ WKWebViewネイティブの`findInteraction`(macOS 13+)は正規の解だが、n
 
 sleep直前にJS注入で取得する方式は、injectJavaScriptの戻り値を受け取れない可能性とタイミング競合がある。代わりに`injectedJavaScript`でスクロールリスナー(400ms throttle)を仕掛け、`window.nsh.postMessage`で常時entityに記録する。コストは軽微。復活時はonLoad後に`window.scrollTo`を注入
 
-## D8. 検索エンジンはGoogle直書き(v0.1)
+## D8. 検索エンジンはGoogle直書き(v0.1) — 廃止済み
 
-アドレスバーにURLでない文字列が入力された場合`google.com/search?q=`に流す。設定化は将来。DuckDuckGo等への変更は1行で可能な構造
+v0.1 当時は、アドレスバーにURLでない文字列が入力された場合`google.com/search?q=`に流していた。現行実装は `src/searchengine.ts` のプリセット方式であり、この節は歴史記録として残す。
 
 ## D9. v0.1から除外/後回しにしたもの(夜間判断)
 
