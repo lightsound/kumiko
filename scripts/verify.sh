@@ -1,0 +1,203 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ARTIFACT_DIR=${KUMIKO_VERIFY_ARTIFACTS:-$ROOT/.nsh/verification}
+mkdir -p "$ARTIFACT_DIR"
+
+usage() {
+  cat <<'EOF'
+usage: scripts/verify.sh <command>
+
+commands:
+  map                 print the feature/entry-point map
+  guard               static guardrails, shell syntax, harness-lock self-test
+  check               nsh check
+  build               nsh build
+  rust-fmt            cargo fmt --check for the native module
+  rust-clippy         cargo clippy -D warnings for the native module
+  rust-test           cargo test for the native module
+  test                headless NSH suite with JUnit evidence
+  coverage            headless NSH suite with coverage evidence
+  fallow              fallow audit (FALLOW_BASE overrides the base ref, default HEAD)
+  quick               guard + rust-fmt + check + fallow
+  ci                  guard + rust gates + check + build + NSH/coverage tests + fallow
+  all                 alias for ci
+  real-webview        real macOS webview/TLS/vault/content-blocking harness
+  real-multiwindow    real macOS multi-window/popup harness
+  real-webextension   real macOS WKWebExtension two-process harness
+
+artifacts are written to .nsh/verification (override with KUMIKO_VERIFY_ARTIFACTS)
+EOF
+}
+
+print_log() {
+  lines=$(wc -l <"$1" | tr -d ' ')
+  if [ "$lines" -le 160 ]; then
+    cat "$1"
+  else
+    echo "[showing last 120 of $lines lines; full log: $1]"
+    tail -120 "$1"
+  fi
+}
+
+run_step() {
+  name=$1
+  shift
+  log="$ARTIFACT_DIR/$name.log"
+  printf '\n== %s ==\n' "$name"
+  set +e
+  (cd "$ROOT" && "$@") >"$log" 2>&1
+  status=$?
+  set -e
+  print_log "$log"
+  if [ "$status" -eq 0 ]; then
+    echo "VERIFY $name PASS"
+  else
+    echo "VERIFY $name FAIL ($status); log: $log" >&2
+    exit "$status"
+  fi
+}
+
+guard() {
+  run_step static-guardrails python3 scripts/check-static-guardrails.py
+  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh kumiko-webview.tls-test.sh kumiko-multiwindow-real.test.sh kumiko-webextension.test.sh; do sh -n "$file"; done'
+  run_step harness-lock sh scripts/test-real-harness-lock.sh
+}
+
+print_map() {
+  cat <<'EOF'
+kumiko feature/entry-point map
+
+browser shell
+  App.tsx                    application menu, quit/reopen, declarative main window
+  src/browser-window.tsx     per-window chrome, command routing, viewport composition
+  src/store.ts               tab/space/dock mutation verbs (highest-churn edit surface)
+  src/state.ts               entities and root signals
+  src/tree.ts                pure dock-layout tree operations
+  src/persist.ts             session snapshot, v4/v5 migration, incognito scrubbing
+
+windows and close protection
+  src/windows.ts             window registry, tab ownership, layout normalization
+  src/window-lifecycle.tsx   open/close/reopen lifecycle
+  src/closeflow.ts           beforeunload batch state machine
+  ext/kumiko-native/src/webview/close_probe.rs
+                              native beforeunload probe
+
+web platform surface
+  src/panels/kumiko-webview.tsx
+                              TypeScript wrapper/event boundary for the native webview
+  ext/kumiko-native/src/webview.rs and webview/
+                              WKWebView component, dialogs, downloads, popups, permissions
+  src/webnav.ts              navigation/context-menu bridge
+  src/injectedscript.ts      coverage-safe serialization for document-start installers
+
+password vault
+  src/vaultcapture.ts        document-start capture/fill shim (plaintext only on page-native bridge)
+  ext/kumiko-native/src/vault.rs
+                              origin canonicalization, keychain, owner-auth policy
+  ext/kumiko-native/src/webview/vault.rs
+                              webview integration and metadata-only events
+
+extensions
+  src/extensions.ts + src/panels/extensions.tsx
+                              consent UI and management panel
+  ext/kumiko-native/src/extensions.rs
+                              WKWebExtension controller/adapters
+  ext/kumiko-native/src/ext_package.rs
+                              MV3 package validation
+  ext/kumiko-native/src/extension_store.rs
+                              atomic install records, staging, package slots
+
+other verticals
+  src/contentblocking*.ts <-> ext/.../webview/content_blocking.rs, filter_convert.rs
+  src/dnd.ts + src/panels/{tabs,favorites,viewport}.tsx
+  src/downloads.ts/history.ts/sitesettings.ts/media.ts/zoom.ts
+
+verification
+  scripts/verify.sh quick    fast static/type/diff gate
+  scripts/verify.sh test     headless behavior suite
+  scripts/verify.sh coverage headless behavior suite plus LCOV
+  scripts/verify.sh real-*   serialized real-macOS evidence harnesses
+EOF
+}
+
+rust_fmt() {
+  run_step rust-fmt cargo fmt --manifest-path ext/kumiko-native/Cargo.toml --check
+}
+
+rust_clippy() {
+  run_step rust-clippy cargo clippy --manifest-path ext/kumiko-native/Cargo.toml --locked --all-targets -- -D warnings
+}
+
+rust_test() {
+  run_step rust-test cargo test --manifest-path ext/kumiko-native/Cargo.toml --locked
+}
+
+check() {
+  run_step check nsh check
+}
+
+build() {
+  run_step build nsh build
+}
+
+headless_test() {
+  run_step headless-test nsh test --junit "$ARTIFACT_DIR/headless-junit.xml" -j "${KUMIKO_TEST_JOBS:-4}"
+}
+
+coverage_test() {
+  run_step coverage-test nsh test --coverage --junit "$ARTIFACT_DIR/coverage-junit.xml" -j "${KUMIKO_TEST_JOBS:-4}"
+  if [ -f "$ROOT/.nsh/coverage/lcov.info" ]; then
+    cp "$ROOT/.nsh/coverage/lcov.info" "$ARTIFACT_DIR/lcov.info"
+    echo "coverage artifact: $ARTIFACT_DIR/lcov.info"
+  fi
+}
+
+fallow_audit() {
+  run_step fallow-audit bunx fallow audit --base "${FALLOW_BASE:-HEAD}" --format compact --quiet
+}
+
+quick() {
+  guard
+  rust_fmt
+  check
+  fallow_audit
+}
+
+ci() {
+  guard
+  rust_fmt
+  check
+  build
+  rust_clippy
+  rust_test
+  headless_test
+  coverage_test
+  fallow_audit
+}
+
+command=${1:-}
+case "$command" in
+  map) print_map ;;
+  guard) guard ;;
+  check) check ;;
+  build) build ;;
+  rust-fmt) rust_fmt ;;
+  rust-clippy) rust_clippy ;;
+  rust-test) rust_test ;;
+  test) headless_test ;;
+  coverage) coverage_test ;;
+  fallow) fallow_audit ;;
+  quick) quick ;;
+  ci) ci ;;
+  all) ci ;;
+  real-webview) run_step real-webview ./kumiko-webview.tls-test.sh ;;
+  real-multiwindow) run_step real-multiwindow ./kumiko-multiwindow-real.test.sh ;;
+  real-webextension) run_step real-webextension ./kumiko-webextension.test.sh ;;
+  -h|--help|help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

@@ -2,6 +2,12 @@
   "name": "kumiko",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "verify": "sh scripts/verify.sh all",
+    "verify:quick": "sh scripts/verify.sh quick",
+    "verify:ci": "sh scripts/verify.sh ci"
+  },
   "devDependencies": {
     "fallow": "^3.56.0"
   }

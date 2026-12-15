@@ -1,75 +1,41 @@
 # kumiko
 
-A TSX app extended with Rust. `App.tsx` is the app (split it into modules under `src/` as it grows), and its Rust lives
-in `ext/`: `ext/kumiko-native` is an [nshm](https://nsh.dev/docs/nshm) of the app's own, listed in `nsh.json` `"dependencies"` by
-path, whose `#[native_module("kumiko-native")]` exports a component (`Badge`), a module (`Format`) and a class
-(`Counter`) that `App.tsx` imports from `kumiko-native`.
+kumiko is a local-only macOS browser built as an NSH mixed app: a TypeScript browser shell plus the Rust native module in `ext/kumiko-native`.
 
-```text
-App.tsx              the entry
-src/                 the app's TSX modules
-ext/                 the app's Rust: one nshm crate per directory
-└── kumiko-native/
-    ├── Cargo.toml
-    └── src/lib.rs
-nsh.json             "dependencies": { "kumiko-native": { "path": "ext/kumiko-native" } }
-```
+## Find the right entry point
 
-Add another crate with `cargo new --lib ext/<name>` and `nsh add --path ext/<name>`.
+Run:
 
 ```sh
-nsh run                      # this machine's backend; --target ios, android, web, macos, linux, windows or gpui
-nsh check                    # type checks App.tsx against the declarations generated from it
-nsh test                     # App.test.tsx, headless (cargo test in ext/<crate> for the Rust); --target to run it on a platform
-nsh package --target web     # or ios, android, macos, linux, windows
+scripts/verify.sh map
 ```
 
-`nsh` describes the crate's exports with a small program of the crate and builds the app's hosts with it linked in.
-TSX edits are hot updates; Rust edits rebuild and restart the app. The first build writes the crate's TypeScript declarations into
-`.nsh/types/kumiko-native.d.ts`, doc comments included.
+The map connects high-churn features to their TypeScript/native implementation boundaries and to the verification lane that exercises them.
 
-A function or a member runs the way its Rust signature says: one that is not `async` runs inside the TSX call and
-returns its value (`Format.times(2)`, `counter.count`); an `async fn` returns a Promise and runs as a task with NSH's
-services; a module function taking `cx: &mut ModuleCx` reaches the platform in order with the UI and returns a Promise.
-Register more in `ext/kumiko-native/src/lib.rs` with `registry.register::<…>()` (components), `registry.module::<…>()` and
-`registry.class::<…>()`.
-
-The `nsh` commands build the app's hosts with the nshm linked in, from the NSH crates its `Cargo.toml` depends on: crates.io's at the version of the
-`nsh` you run (keep the `nsh-*` dependencies at that version when you upgrade `nsh`), or an NSH checkout's by path.
-
-## A title bar of your own
-
-The window keeps the system's title bar. To draw your own in its place (the window's background up to its top edge,
-your controls beside the window's), hide the system's and lay out a `TitleBar` row at the top: it moves the window
-and keeps its content clear of the window controls where it meets them, so a bar over each pane of a split view only
-steps aside on the pane at the window's edge.
-
-```tsx
-import { mount, Text, View } from "nsh";
-import { TitleBar } from "nsh/base";
-import { Window } from "nsh/desktop";
-
-mount(() => (
-  <Window id="main" titleBar={{ style: "hidden" }}>
-    <View class="flex-1">
-      <TitleBar class="h-11 border-b border-border">
-        <Text class="px-3 font-semibold">kumiko</Text>
-      </TitleBar>
-    </View>
-  </Window>
-));
-```
-
-Its own padding goes on a view inside it; see [TitleBar](https://nsh.dev/elements/title-bar).
-
-NSH-generated files stay in `.nsh/`: runner sources in `.nsh/rust/` and default packages in `.nsh/out/`.
-Cargo keeps its normal `target/` directory and respects your existing `CARGO_TARGET_DIR`.
-
-We recommend building with [huacnlee/cargo](https://github.com/huacnlee/cargo), the Cargo NSH is developed with: a
-drop-in fork that builds each dependency once for all your projects and Git worktrees and keeps its build directory
-under a size limit on its own, with nothing to configure. It builds under `~/.cargo/targets/` and still puts the
-binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how to put rustup's back.
+## Verify
 
 ```sh
-curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
+bun install
+scripts/verify.sh quick       # static guardrails, rustfmt, nsh check, fallow diff audit
+scripts/verify.sh test        # headless behavior suite with JUnit evidence
+scripts/verify.sh coverage    # headless suite with LCOV evidence
+scripts/verify.sh ci          # the CI lane
 ```
+
+Verification logs and machine-readable artifacts are written under `.nsh/verification/`.
+
+Real macOS evidence harnesses are separate because they drive real windows, WebKit, Keychain-adjacent code and loopback fixtures:
+
+```sh
+scripts/verify.sh real-webview
+scripts/verify.sh real-multiwindow
+scripts/verify.sh real-webextension
+```
+
+Those wrappers share `scripts/real-harness-lock.sh`; concurrent harness invocations fail immediately instead of corrupting window focus or fixture state.
+
+## Repository memory
+
+- `AGENTS.md` is the current operational authority for verification commands, measured platform behavior, security boundaries and feature status.
+- `SPEC.md` describes the product direction.
+- `DECISIONS.md` is a design-history log. Its early v0.1 sections are historical rather than current feature status; follow the caveat at the top of that file.
