@@ -247,6 +247,29 @@ type BrowserWindowContext = {
   model: BrowserWindowModel;
 };
 
+function GripPill(props: { testID: string }) {
+  return (
+    <View
+      testID={props.testID}
+      class="bg-muted-foreground/45"
+      style={{ width: 28, height: 3, borderRadius: 2, pointerEvents: "none" }}
+    />
+  );
+}
+
+function ToolGripStrip(props: { windowId: WindowId; panel: string }) {
+  return (
+    <View
+      testID={`win:${props.windowId}:tool-strip:${props.panel}`}
+      accessibilityLabel={TOOL_TITLES[props.panel] ?? props.panel}
+      class="items-center justify-center"
+      style={{ height: 12, width: 60, backgroundColor: "transparent", cursor: "grab" }}
+    >
+      <GripPill testID={`win:${props.windowId}:tool-grip:${props.panel}`} />
+    </View>
+  );
+}
+
 export function BrowserWindow(props: { windowId: WindowId }) {
   const nshWindow = currentWindow();
   const model = modelOf(props.windowId);
@@ -368,20 +391,12 @@ function DragIcon(props: { tabId: string }) {
     // browser panels never show horizontal tab ui — the vertical tab list is
     // their ui — but the first one keeps a zero-width twelve-point spacer so
     // the tab bar row itself remains as the island's top inset. tool panels
-    // get a slim transparent grab strip
+    // get a slim grab strip with a small visible grip
     if (tid) {
       if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
       return <View style={{ height: 12, width: 0, backgroundColor: "transparent" }} />;
     }
-    return (
-      <View
-        style={{
-          height: 12,
-          width: "100%",
-          backgroundColor: "transparent",
-        }}
-      />
-    );
+    return <ToolGripStrip windowId={ctx.id} panel={tab.panel} />;
   };
 
   const titleStrip = (testID: string) => (
@@ -426,6 +441,7 @@ function DragIcon(props: { tabId: string }) {
         testID="focus-ring-cap"
         {...viewportHandleDragHandlers(ctx.id, tid, () => ctx.model.selectedTabIds())}
         onPress={() => ctx.model.focusedGroupId.set(tab.group)}
+        class="items-center justify-center"
         style={{
           height: 12,
           borderTopWidth: 2,
@@ -434,8 +450,11 @@ function DragIcon(props: { tabId: string }) {
           borderColor: ctx.model.focusedGroupId() === tab.group ? "#3b82f6" : "transparent",
           borderTopLeftRadius: ISLAND_RADIUS,
           borderTopRightRadius: ISLAND_RADIUS,
+          cursor: "grab",
         }}
-      />
+      >
+        <GripPill testID={`win:${ctx.id}:browser-grip`} />
+      </View>
     );
   };
 
