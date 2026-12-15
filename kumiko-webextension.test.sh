@@ -13,6 +13,9 @@ cleanup() {
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
+  # installed package slots are deliberately read-only sealed; unseal the
+  # throwaway tree before removal or the cleanup itself fails noisily
+  chmod -R u+w "$TMPDIR_WEBEXT" 2>/dev/null || true
   rm -rf "$TMPDIR_WEBEXT"
 }
 trap cleanup EXIT INT TERM
@@ -29,6 +32,10 @@ pages = {
     "/extension/b": ("BETA", "extension fixture probe B"),
     "/extension/b2": ("BETA-TWO", "extension fixture probe B two"),
     "/extension/c": ("GAMMA", "extension fixture probe C"),
+    "/second/a": ("SECOND-A", "second extension fixture probe A"),
+    "/second/b": ("SECOND-B", "second extension fixture probe B"),
+    "/second/c": ("SECOND-C", "second extension fixture probe C"),
+    "/second/d": ("SECOND-D", "second extension fixture probe D"),
 }
 
 class Handler(BaseHTTPRequestHandler):
@@ -87,9 +94,10 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 export KUMIKO_WEBEXTENSION_TEST_FIXTURE="$ROOT/ext/kumiko-native/test-fixtures/webextension-mv3"
+# The lifecycle phase installs/updates/uninstalls the second fixture through
+# the production store code; the isolated test root keeps that off the real
+# profile and lets the harness prove on-disk package slot evidence.
+export KUMIKO_WEBEXTENSION_TEST_STATE_DIR="$TMPDIR_WEBEXT/extension-state"
+mkdir -p "$KUMIKO_WEBEXTENSION_TEST_STATE_DIR"
 cd "$ROOT"
-# The fixture module's describe-time visibility is fixed by the development
-# host build. An env-less `nsh test`/`nsh build` can otherwise leave a host
-# that makes this harness take its skip branch and prove nothing.
-touch "$ROOT/ext/kumiko-native/src/lib.rs"
 nsh test --target macos kumiko-webextension.test.tsx

@@ -1,5 +1,7 @@
-// Focused real-macOS harness for milestone-1 WKWebExtension tab-model
-// integration. It is driven by kumiko-webextension.test.sh, which starts a
+// Focused real-macOS harness for the WKWebExtension tab-model (M1) and
+// the user-consented local-package lifecycle (M2). The M1 proof is preserved
+// verbatim; the lifecycle phase runs after it in the same app session.
+// It is driven by kumiko-webextension.test.sh, which starts a
 // loopback fixture server and exports KUMIKO_WEBEXTENSION_TEST_FIXTURE before
 // the app starts. The normal tabs are real production ViewportPanel instances
 // over the real tab store; the harness keeps open background panels mounted so
@@ -19,11 +21,36 @@ import {
   type TabEntity,
 } from "./src/state";
 import { activateTab, closeTab, reorderRowsWithinSection } from "./src/store";
+import {
+  installPackageFromPathFlow,
+  setExtensionConsentPresenter,
+  setExtensionEnabled,
+  setExtensionUninstallConfirmer,
+  uninstallExtensionFlow,
+  updatePackageFromPathFlow,
+  type ConsentPlan,
+} from "./src/extensions";
 import { webRefs } from "./src/webrefs";
 import { ensureMainBrowserWindow } from "./src/windows";
 
+type ExtensionRecordLike = {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  activeSlot: number;
+  requiredPermissions: string[];
+  requiredHostPatterns: string[];
+  consentTimestamp: number;
+  installedAt: number;
+  updatedAt: number;
+  treeHash: string;
+  loadError?: string | null;
+};
+
 type ExtensionsModule = {
   testStatus(): Promise<string>;
+  list(): Promise<ExtensionRecordLike[]>;
 };
 
 const Extensions = (KumikoNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
@@ -56,6 +83,23 @@ type PageProbe = {
   clearResponse?: string;
   error?: string;
   ready?: string;
+  ext2Ran?: string;
+  ext2Response?: string;
+  ext2ProbeResponse?: string;
+  ext2WriteResponse?: string;
+  ext2Error?: string;
+};
+
+type SecondFixtureResponse = {
+  probe?: boolean;
+  marker?: string;
+  storageValue?: string | null;
+  runtimeId?: string | null;
+  workerOrigin?: string | null;
+  senderTabUrl?: string | null;
+  written?: boolean;
+  value?: string;
+  error?: string;
 };
 
 type TabSummary = {
@@ -106,10 +150,19 @@ type NativeTabDiagnostic = {
   webAlive?: boolean;
 };
 
+type NativeStoreDiagnostics = {
+  root?: string;
+  installs?: { id: string; slots: string[] }[];
+  stagingEntries?: number;
+  lastDataDeletion?: string | null;
+  error?: string;
+};
+
 type NativeStatus = {
   available?: boolean;
   phase?: string;
   detail?: string;
+  path?: string;
   controllerPersistent?: boolean;
   contextLoaded?: boolean;
   extensionLoaded?: boolean;
@@ -125,6 +178,9 @@ type NativeStatus = {
   windowProtocolConforms?: boolean;
   controllerDelegateProtocolPresent?: boolean;
   signatures?: string[];
+  loadedIds?: string[];
+  pendingIds?: string[];
+  store?: NativeStoreDiagnostics;
 };
 
 const status = signal("WEBEXT boot");
@@ -210,6 +266,11 @@ function probeScript(): string {
     probeResponse: document.documentElement.dataset.extProbeResponse || "",
     clearResponse: document.documentElement.dataset.extClearResponse || "",
     error: document.documentElement.dataset.extError || "",
+    ext2Ran: document.documentElement.dataset.ext2Ran || "",
+    ext2Response: document.documentElement.dataset.ext2Response || "",
+    ext2ProbeResponse: document.documentElement.dataset.ext2ProbeResponse || "",
+    ext2WriteResponse: document.documentElement.dataset.ext2WriteResponse || "",
+    ext2Error: document.documentElement.dataset.ext2Error || "",
     ready: document.readyState,
   }))()`;
 }
@@ -449,15 +510,298 @@ function relevantEvents(events: ExtensionEvent[]) {
   }));
 }
 
+async function commandSecondFixture(
+  web: KumikoWebViewRef,
+  kind: "probe" | "write",
+  value?: string,
+): Promise<SecondFixtureResponse> {
+  const field: "ext2ProbeResponse" | "ext2WriteResponse" = kind === "probe" ? "ext2ProbeResponse" : "ext2WriteResponse";
+  const eventName = kind === "probe" ? "kumiko-second-probe-event" : "kumiko-second-write-event";
+  let before = "";
+  try {
+    const result = await web.evaluate(probeScript(), { timeout: 2_000 });
+    before = ((result.value || {}) as PageProbe)[field] || "";
+  } catch {
+    before = "";
+  }
+  const detail = kind === "write" ? `, { detail: { value: ${JSON.stringify(value ?? "harness-written")} } }` : "";
+  await web.evaluate(`window.dispatchEvent(new CustomEvent(${JSON.stringify(eventName)}${detail})); true`, { timeout: 2_000 });
+  const probe = await evaluateUntil(
+    web,
+    `second fixture ${kind} response`,
+    (entry) => !!entry[field] && entry[field] !== before,
+    15_000,
+  );
+  assert(!probe.ext2Error, `second fixture command failed in the page: ${probe.ext2Error}`);
+  const response = JSON.parse(probe[field] || "null") as SecondFixtureResponse | null;
+  assert(response, `invalid second fixture response for ${kind}`);
+  assert(!response.error, `second fixture response for ${kind} failed: ${response.error}`);
+  return response;
+}
+
+async function navigateSecondPage(web: KumikoWebViewRef, path: string, expectInjected: "v1" | "v2" | "none"): Promise<PageProbe> {
+  const url = `${ORIGIN}${path}`;
+  web.load({ src: url });
+  const probe = await evaluateUntil(
+    web,
+    `${path} navigation`,
+    (entry) => entry.href === url && entry.ready === "complete" && (expectInjected === "none" || !!entry.ext2Ran),
+    20_000,
+  );
+  if (expectInjected === "none") {
+    assert(!probe.ext2Ran, `second fixture injected while disabled/uninstalled on ${path}: ${JSON.stringify(probe)}`);
+  } else {
+    assert(probe.ext2Ran === expectInjected, `second fixture marker mismatch on ${path}: ${JSON.stringify(probe)}`);
+  }
+  return probe;
+}
+
+function assertRecordShape(record: ExtensionRecordLike | undefined, label: string): asserts record is ExtensionRecordLike {
+  assert(record, `${label}: record missing`);
+  assert(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(record.id), `${label}: id is not a lowercase UUID: ${record.id}`);
+}
+
+function storeInstalls(native: NativeStatus): { id: string; slots: string[] }[] {
+  return native.store?.installs || [];
+}
+
 function maybeStart() {
   if (!privateWeb || started) return;
   started = true;
   setTimeout(() => void run(), 100);
 }
 
+// The milestone-2 lifecycle proof, extracted from `run` so neither function
+// grows past readability: the same production action flow the panel drives,
+// with only the two user-modal edges scripted — the consent decision
+// (capturing the exact plan) and the destructive uninstall confirmation.
+// Inspection, staging, validation, install/update/enable/disable/uninstall,
+// WebKit loading and the store are all the real production path.
+async function runLifecyclePhase(incognito: KumikoWebViewRef, fixtureNativePath: string) {
+  // ---------------- milestone-2 lifecycle proof ----------------
+  // The same production action flow the panel drives, with only the two
+  // user-modal edges scripted: the consent decision (capturing the exact
+  // plan) and the destructive uninstall confirmation. Inspection, staging,
+  // validation, install/update/enable/disable/uninstall, WebKit loading and
+  // the store are all the real production path.
+  status.set("WEBEXT lifecycle-cancel-consent");
+  const fixtureDir = fixtureNativePath.replace(/\/webextension-mv3$/, "");
+  assert(fixtureDir.endsWith("test-fixtures"), `unexpected fixture path for lifecycle fixtures: ${fixtureNativePath}`);
+  const secondV1Path = `${fixtureDir}/webextension-mv3-second-v1`;
+  const secondV2Path = `${fixtureDir}/webextension-mv3-second-v2`;
+  assert(Extensions, "production Extensions module is missing");
+  const listRecords = () => Extensions!.list();
+
+  const consentPlans: ConsentPlan[] = [];
+  const recordsDuringConsent: string[] = [];
+  let consentDecision = false;
+  setExtensionConsentPresenter(async (plan) => {
+    consentPlans.push(plan);
+    // no install/update may happen before the decision: capture what the
+    // record list looks like in the middle of the consent presentation.
+    const during = await listRecords();
+    recordsDuringConsent.push(during.map((entry) => `${entry.id}:${entry.version}`).join(",") || "empty");
+    return consentDecision;
+  });
+  const uninstallPrompts: string[] = [];
+  let uninstallDecision = false;
+  setExtensionUninstallConfirmer(async (name) => {
+    uninstallPrompts.push(name);
+    return uninstallDecision;
+  });
+
+  // cancel: no record, no package copy, nothing loaded, staging reclaimed
+  consentDecision = false;
+  await installPackageFromPathFlow(secondV1Path);
+  assert(consentPlans.length === 1, `cancel inspect did not reach exactly one consent plan: ${consentPlans.length}`);
+  const installPlan = consentPlans[0];
+  assert(installPlan.kind === "install", `unexpected consent kind: ${installPlan.kind}`);
+  assert(installPlan.name.includes("Kumiko Second Test Extension"), `consent name mismatch: ${installPlan.name}`);
+  assert(installPlan.version === "1.0", `consent version mismatch: ${installPlan.version}`);
+  assert(installPlan.requiredPermissions.includes("storage"), `consent permissions missing storage: ${installPlan.requiredPermissions}`);
+  assert(
+    installPlan.requiredHostPatterns.some((pattern) => pattern.includes("127.0.0.1") && pattern.includes("/second/")),
+    `consent host patterns missing the content-script host access: ${JSON.stringify(installPlan.requiredHostPatterns)}`,
+  );
+  assert(recordsDuringConsent[0] === "empty", `an install happened before the consent decision: ${recordsDuringConsent[0]}`);
+  assert((await listRecords()).length === 0, `cancel left an installed record: ${JSON.stringify(await listRecords())}`);
+  const cancelNative = await readNativeStatus();
+  assert(storeInstalls(cancelNative).length === 0, `cancel left a package copy behind: ${JSON.stringify(cancelNative.store)}`);
+  assert((cancelNative.loadedIds || []).length === 0, `cancel left a loaded context: ${JSON.stringify(cancelNative.loadedIds)}`);
+  assert((cancelNative.pendingIds || []).length === 0, `cancel left a pending load: ${JSON.stringify(cancelNative.pendingIds)}`);
+  assert(cancelNative.store?.stagingEntries === 0, `cancelled inspection staging was not reclaimed: ${JSON.stringify(cancelNative.store)}`);
+
+  // accept: installs, loads, and the record is a lowercase uuid in slot-1
+  status.set("WEBEXT lifecycle-install");
+  consentDecision = true;
+  await installPackageFromPathFlow(secondV1Path);
+  assert((consentPlans.length as number) === 2, `install did not present a second consent plan: ${consentPlans.length}`);
+  const afterInstall = await listRecords();
+  assert(afterInstall.length === 1, `install did not produce exactly one record: ${JSON.stringify(afterInstall)}`);
+  const record = afterInstall[0];
+  assertRecordShape(record, "install");
+  assert(record.enabled === true, "installed record is not enabled");
+  assert(record.version === "1.0", `installed record version mismatch: ${record.version}`);
+  assert(record.activeSlot === 1, `installed record slot mismatch: ${record.activeSlot}`);
+  assert(!record.loadError, `installed record carries a load error: ${record.loadError}`);
+  const installNative = await waitForNativeState(
+    "second extension loaded after install",
+    (native) => (native.loadedIds || []).includes(record.id),
+    15_000,
+  );
+  const installSlots = storeInstalls(installNative);
+  assert(installSlots.length === 1 && installSlots[0].id === record.id, `package copy missing after install: ${JSON.stringify(installSlots)}`);
+  assert(JSON.stringify(installSlots[0].slots) === JSON.stringify(["slot-1"]), `unexpected slots after install: ${JSON.stringify(installSlots)}`);
+
+  // injection on the granted host/path, then a storage write to survive the update
+  status.set("WEBEXT lifecycle-injection");
+  const secondProbeWeb = webFor(TAB_A);
+  await navigateSecondPage(secondProbeWeb, "/second/a", "v1");
+  // the navigation probe returns at the content-script marker, but the
+  // load-ping roundtrip rides a cold-starting service worker; the response
+  // (or a rejection) gets its own wait before it is asserted
+  const v1Loaded = await evaluateUntil(
+    secondProbeWeb,
+    "second fixture v1 load response",
+    (entry) => entry.href === `${ORIGIN}/second/a` && (!!entry.ext2Response || !!entry.ext2Error),
+    20_000,
+  );
+  assert(v1Loaded.ext2Response, `second fixture load probe missing: ${JSON.stringify(v1Loaded)}`);
+  const v1LoadResponse = JSON.parse(v1Loaded.ext2Response || "null") as SecondFixtureResponse | null;
+  assert(v1LoadResponse && !v1LoadResponse.error, `second fixture load probe failed: ${v1Loaded.ext2Response}`);
+  assert(v1LoadResponse.marker === "v1", `second fixture v1 marker mismatch: ${JSON.stringify(v1LoadResponse)}`);
+  const v1Origin = v1LoadResponse.workerOrigin || "";
+  // a serialized origin has no trailing slash: it is scheme + host only;
+  // the trailing slash belongs to the base URL path, not the origin
+  assert(/^webkit-extension:\/\/[0-9a-f-]{36}$/.test(v1Origin), `unexpected extension origin shape: ${v1Origin}`);
+  assert(v1Origin.includes(record.id), `extension origin does not derive from the stable record id: ${v1Origin} vs ${record.id}`);
+  const writeResponse = await commandSecondFixture(secondProbeWeb, "write", "survives-update");
+  assert(writeResponse.written === true, `storage write failed: ${JSON.stringify(writeResponse)}`);
+
+  // incognito stays inert even for a now-enabled second extension
+  incognito.load({ src: `${ORIGIN}/second/a` });
+  const privateSecond = await evaluateUntil(
+    incognito,
+    "incognito second-fixture probe",
+    (value) => value.href === `${ORIGIN}/second/a` && value.ready === "complete",
+  );
+  assert(!privateSecond.ext2Ran, `second fixture content script ran in incognito: ${JSON.stringify(privateSecond)}`);
+
+  // disable: no new injection; enable: injection returns
+  status.set("WEBEXT lifecycle-disable-enable");
+  await setExtensionEnabled(record.id, false);
+  const afterDisable = await listRecords();
+  assert(afterDisable[0]?.enabled === false, `disable did not persist: ${JSON.stringify(afterDisable)}`);
+  await waitForNativeState("second extension unloaded after disable", (native) => !(native.loadedIds || []).includes(record.id));
+  await navigateSecondPage(secondProbeWeb, "/second/b", "none");
+  await setExtensionEnabled(record.id, true);
+  await waitForNativeState("second extension reloaded after enable", (native) => (native.loadedIds || []).includes(record.id), 15_000);
+  await navigateSecondPage(secondProbeWeb, "/second/c", "v1");
+
+  // update: cancel keeps v1; accept replaces the package atomically under
+  // the same stable id/origin, and extension storage survives
+  status.set("WEBEXT lifecycle-update");
+  consentDecision = false;
+  await updatePackageFromPathFlow(record.id, secondV2Path);
+  assert((consentPlans.length as number) === 3, `update cancel did not present a consent plan: ${consentPlans.length}`);
+  const updatePlan = consentPlans[2];
+  assert(updatePlan.kind === "update", `update consent kind mismatch: ${updatePlan.kind}`);
+  assert(updatePlan.previousVersion === "1.0", `update consent did not carry the replaced version: ${updatePlan.previousVersion}`);
+  assert(updatePlan.version === "2.0", `update consent version mismatch: ${updatePlan.version}`);
+  assert(recordsDuringConsent[2] === `${record.id}:1.0`, `the update mutated the record before consent: ${recordsDuringConsent[2]}`);
+  const afterUpdateCancel = await listRecords();
+  assert(afterUpdateCancel[0]?.version === "1.0", `cancelled update still changed the record: ${JSON.stringify(afterUpdateCancel)}`);
+  consentDecision = true;
+  await updatePackageFromPathFlow(record.id, secondV2Path);
+  const afterUpdate = await listRecords();
+  assert(afterUpdate.length === 1, `update produced the wrong record count: ${JSON.stringify(afterUpdate)}`);
+  const updated = afterUpdate[0];
+  assert(updated.id === record.id, `update changed the stable id: ${updated.id} vs ${record.id}`);
+  assert(updated.version === "2.0", `update did not move to v2: ${updated.version}`);
+  assert(updated.activeSlot === 2, `update did not move to the next slot: ${updated.activeSlot}`);
+  assert(updated.installedAt === record.installedAt, `update rewrote the install time: ${updated.installedAt} vs ${record.installedAt}`);
+  assert(updated.updatedAt >= record.updatedAt, `update did not advance the update time: ${updated.updatedAt} vs ${record.updatedAt}`);
+  assert(updated.treeHash !== record.treeHash, `update did not change the package tree hash: ${updated.treeHash}`);
+  const updateNative = await waitForNativeState(
+    "updated extension package slots",
+    (native) => {
+      const installs = storeInstalls(native);
+      return installs.length === 1 && installs[0].id === record.id && JSON.stringify(installs[0].slots) === JSON.stringify(["slot-2"]);
+    },
+    10_000,
+  );
+  assert((updateNative.loadedIds || []).includes(record.id), `updated extension is not loaded: ${JSON.stringify(updateNative.loadedIds)}`);
+  await navigateSecondPage(secondProbeWeb, "/second/d", "v2");
+  const v2Probe = await commandSecondFixture(secondProbeWeb, "probe");
+  assert(v2Probe.marker === "v2", `updated package bytes are not the active ones: ${JSON.stringify(v2Probe)}`);
+  assert(v2Probe.storageValue === "survives-update", `extension storage did not survive the update: ${JSON.stringify(v2Probe)}`);
+  assert(v2Probe.workerOrigin === v1Origin, `extension origin changed across update: ${v2Probe.workerOrigin} vs ${v1Origin}`);
+
+  // uninstall: cancel keeps everything; confirm removes record, package
+  // copy, loaded context and WebKit data (native evidence string)
+  status.set("WEBEXT lifecycle-uninstall");
+  uninstallDecision = false;
+  await uninstallExtensionFlow(record.id);
+  assert(uninstallPrompts.length === 1, `uninstall cancel did not prompt: ${uninstallPrompts.length}`);
+  assert((await listRecords()).length === 1, "cancelled uninstall removed the record");
+  uninstallDecision = true;
+  await uninstallExtensionFlow(record.id);
+  assert((uninstallPrompts.length as number) === 2, `uninstall confirm did not prompt again: ${uninstallPrompts.length}`);
+  assert((await listRecords()).length === 0, `uninstall left a record: ${JSON.stringify(await listRecords())}`);
+  const uninstallNative = await waitForNativeState(
+    "uninstall evidence",
+    (native) => storeInstalls(native).length === 0 && !(native.loadedIds || []).includes(record.id),
+    10_000,
+  );
+  assert(
+    typeof uninstallNative.store?.lastDataDeletion === "string" && uninstallNative.store.lastDataDeletion.length > 0,
+    `WebKit data deletion evidence missing after uninstall: ${JSON.stringify(uninstallNative.store)}`,
+  );
+  await navigateSecondPage(secondProbeWeb, "/second/a", "none");
+  return {
+    consentPlanCount: consentPlans.length,
+    installPlan: {
+      name: installPlan.name,
+      version: installPlan.version,
+      requiredPermissions: installPlan.requiredPermissions,
+      requiredHostPatterns: installPlan.requiredHostPatterns,
+      optionalPermissions: installPlan.optionalPermissions,
+      optionalHostPatterns: installPlan.optionalHostPatterns,
+    },
+    recordsDuringConsent,
+    install: {
+      id: record.id,
+      activeSlot: record.activeSlot,
+      treeHash: record.treeHash,
+      origin: v1Origin,
+      runtimeId: v1LoadResponse.runtimeId ?? null,
+    },
+    update: {
+      activeSlot: updated.activeSlot,
+      version: updated.version,
+      treeHash: updated.treeHash,
+      storageAfterUpdate: v2Probe.storageValue,
+      originAfterUpdate: v2Probe.workerOrigin,
+    },
+    uninstall: {
+      prompts: uninstallPrompts.length,
+      dataDeletion: uninstallNative.store?.lastDataDeletion ?? null,
+      installsAfter: storeInstalls(uninstallNative),
+    },
+  };
+}
+
 async function run() {
   try {
     status.set("WEBEXT waiting-fixture");
+    // The module is registered in every build now, so presence cannot
+    // discriminate fixture mode: production-mode test_status is only the
+    // minimal harmless shape, while fixture mode always carries a `phase`.
+    const configured = JSON.parse(await Extensions!.testStatus()) as Record<string, unknown>;
+    if (!("phase" in configured)) {
+      status.set("WEBEXT SKIP: fixture environment is not configured");
+      return;
+    }
     const initialNative = await waitForFixtureLoaded();
     validateNativeStatus(initialNative);
     await waitForWebviews();
@@ -656,7 +1000,11 @@ async function run() {
     assert(finalNative.tabCount === 2, `registered tab count should be exactly two after the close: ${finalNative.tabCount}`);
     assert(finalNative.activeTabCount === 1, `active adapter count should be exactly one after the close: ${finalNative.activeTabCount}`);
 
+    // ---------------- milestone-2 lifecycle proof ----------------
+    const lifecycleEvidence = await runLifecyclePhase(incognito, finalNative.path || "");
+
     const evidence = {
+      lifecycle: lifecycleEvidence,
       initial: {
         tabs: initial.tabs,
         activeTabs: initial.activeTabs,

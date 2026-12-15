@@ -3,10 +3,8 @@ import * as KumikoNative from "kumiko-native";
 
 const Extensions = (KumikoNative as unknown as { Extensions?: { testStatus(): Promise<string> } }).Extensions;
 
-test("WKWebExtension milestone-1 tab-model integration", async () => {
+test("WKWebExtension tab-model integration and local-package lifecycle", async () => {
   if (!Extensions) {
-    // The fixture module is intentionally registered only when the wrapper
-    // shell script exports KUMIKO_WEBEXTENSION_TEST_FIXTURE.
     console.log("WEBEXT SKIP: fixture environment is not configured");
     return;
   }
@@ -14,11 +12,16 @@ test("WKWebExtension milestone-1 tab-model integration", async () => {
   const app = await open("./kumiko-webextension.harness.tsx", { width: 720, height: 480, platform: "macos" });
   let line: string | undefined;
   for (let step = 0; step < 600 && !line; step += 1) {
-    line = app.texts().find((text) => text.startsWith("WEBEXT PASS") || text.startsWith("WEBEXT FAIL"));
+    line = app.texts().find((text) => text.startsWith("WEBEXT PASS") || text.startsWith("WEBEXT FAIL") || text.startsWith("WEBEXT SKIP"));
     if (!line) await app.wait(100);
   }
   if (!line) throw new Error(`timed out waiting for WEBEXT result: ${JSON.stringify(app.texts())}`);
 
+  if (line.startsWith("WEBEXT SKIP")) {
+    // fixture environment absent (plain headless suite, production builds)
+    console.log(line);
+    return;
+  }
   if (line.includes("HEADLESS_NO_NAVIGATION")) {
     // The meaningful proof is the focused real-macOS command:
     // ./kumiko-webextension.test.sh
@@ -30,4 +33,4 @@ test("WKWebExtension milestone-1 tab-model integration", async () => {
   }
   expect(line).toBe("WEBEXT PASS");
   console.log("WEBEXT DETAILS:", JSON.stringify(app.texts()));
-}, 90_000);
+}, 150_000);

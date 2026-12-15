@@ -8,8 +8,11 @@ publish = false
 
 [dependencies]
 nsh-core = "0.9.0"
+nsh-engine = "0.9.0"
 nsh-base = { version = "0.9.0", default-features = false }
 sha2 = "0.11.3"
+zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+unicode-normalization = "=0.1.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.9.0", default-features = false }
@@ -32,3 +35,4 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 
 [dev-dependencies]
 regex = "1.13.2"
+tempfile = "3.27.0"

@@ -48,7 +48,8 @@
     "kumiko-webview.harness.tsx",
     "kumiko-webview.test.tsx",
     "kumiko-webextension.harness.tsx",
-    "kumiko-webextension.test.tsx"
+    "kumiko-webextension.test.tsx",
+    "extensions.test.tsx"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
   "includeEntryExports": true,

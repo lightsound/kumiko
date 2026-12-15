@@ -6,6 +6,10 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 #[cfg(target_os = "macos")]
+mod ext_package;
+#[cfg(target_os = "macos")]
+mod extension_store;
+#[cfg(target_os = "macos")]
 mod extensions;
 #[cfg(target_os = "macos")]
 mod files;
@@ -17,7 +21,7 @@ mod webview;
 /// The native components this crate registers on macOS.
 #[native_components(macos)]
 fn components(components: &nsh_platform_macos::Components) {
-    extensions::initialize_test_fixture_from_environment();
+    extensions::initialize_from_environment();
     webview::prewarm_later();
     components.register(
         "kumiko/webview",
@@ -37,9 +41,7 @@ fn native(registry: &mut Registry) {
         registry
             .module::<files::Files>()
             .module::<webview::content_blocking::ContentBlocking>();
-        if extensions::test_fixture_configured() {
-            registry.module::<extensions::Extensions>();
-        }
+        registry.module::<extensions::Extensions>();
     }
 }
 

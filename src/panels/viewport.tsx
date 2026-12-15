@@ -344,7 +344,7 @@ function nativeExternalNavigation(tabId: string) {
   };
 }
 
-export function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
+function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
   return (
     <Button onPress={props.onPress} class="px-1.5 py-0.5 rounded hover:bg-muted" accessibilityLabel={props.label}>
       <Text class={"text-sm " + (props.dim ? "text-muted-foreground" : "text-foreground")}>{props.label}</Text>

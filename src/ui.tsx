@@ -15,7 +15,7 @@ export { TabsPanel } from "./panels/tabs";
 export { FavoritesPanel } from "./panels/favorites";
 export { HistoryPanel } from "./panels/history";
 export { DownloadsPanel } from "./panels/downloads";
-import { IconBtn, savePdfForTab, webRefs } from "./panels/viewport";
+import { savePdfForTab, webRefs } from "./panels/viewport";
 export { tabDragPos, spaceDragPos, viewportHandleDragHandlers } from "./dnd";
 
 // ---------------- vertical tabs panel ----------------
@@ -84,6 +84,7 @@ function forgetSitePaletteAction(siteKey: string | null): PaletteAction | null {
 const TOOL_PANEL_PALETTE_ACTIONS: PaletteAction[] = [
   paletteAction("show-history", "Show History Panel", ["history", "panel", "manager"]),
   paletteAction("show-downloads", "Show Downloads Panel", ["downloads", "files", "panel", "manager"]),
+  paletteAction("show-extensions", "Show Extensions Panel", ["extensions", "panel", "manager", "addons"]),
 ];
 
 function browserPaletteActions(
@@ -219,6 +220,7 @@ function selectPaletteItem(win: BrowserWindowModel, id: string) {
     "forget-site-settings": () => { forgetFocusedSiteSettings(win.id); },
     "show-history": () => showToolPanel(win.id, "history"),
     "show-downloads": () => showToolPanel(win.id, "downloads"),
+    "show-extensions": () => showToolPanel(win.id, "extensions"),
   };
   const action = actions[id];
   if (action) {
@@ -261,21 +263,7 @@ export function CommandPaletteOverlay(props: { window: BrowserWindowModel }) {
 }
 
 
-// ---------------- extensions tray (v0.1 placeholder) ----------------
-
-export function ExtensionsPanel() {
-  const act = (fn: () => void) => fn;
-  const focusedWeb = () => {
-    // active tab of focused group
-    return null; // wired in App via shortcuts for v0.1
-  };
-  return (
-    <View class="flex-row items-center gap-1 px-2 py-1 bg-background">
-      <Text class="text-xs text-muted-foreground px-1">Extensions:</Text>
-      <IconBtn label="📷" onPress={act(() => {})} />
-      <IconBtn label="🌐" onPress={act(() => {})} />
-      <IconBtn label="📖" onPress={act(() => {})} />
-      <IconBtn label="➕" onPress={act(() => {})} />
-    </View>
-  );
-}
+// ---------------- extensions panel ----------------
+// The real panel lives in panels/extensions.tsx; re-exported here like the
+// other tool panels so browser-window.tsx keeps one import surface.
+export { ExtensionsPanel } from "./panels/extensions";

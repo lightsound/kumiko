@@ -1,16 +1,21 @@
-//! Process-wide WKWebExtension wiring for kumiko.
+//! Process-wide WKWebExtension wiring for kumiko: the persistent production
+//! controller, the user-consented local package lifecycle (inspect, install,
+//! update, enable, disable, uninstall) and the adapter that maps kumiko's real
+//! tab model onto WebKit's extension tab/window protocols.
 //!
-//! This milestone-1 slice deliberately exposes only a test hook: the focused
-//! real-macOS harness points `KUMIKO_WEBEXTENSION_TEST_FIXTURE` at a tiny MV3
-//! package before native component registration. Production package
-//! management, consent, enablement, and UI state are milestone-2+ work.
+//! The fixture environment (`KUMIKO_WEBEXTENSION_TEST_FIXTURE`) keeps its M1
+//! isolation: a fixed test controller UUID, a separate extension-store root
+//! and the autoloaded fixture package. Without it this module is real product
+//! surface with a persistent random controller UUID and native-owned records.
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     ffi::{CStr, c_char},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc,
+    sync::{Mutex, OnceLock, mpsc},
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -22,9 +27,14 @@ use objc2::{
     runtime::{AnyClass, AnyObject, AnyProtocol, Bool, Sel},
     sel,
 };
-use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSUUID};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSUUID,
+};
 use serde_json::json;
 
+use crate::extension_store::{
+    self, ExtensionRecord, ExtensionStore, InspectedExtension, Inspection,
+};
 use crate::webview::{class, webkit};
 
 const TEST_FIXTURE_ENV: &str = "KUMIKO_WEBEXTENSION_TEST_FIXTURE";
@@ -32,6 +42,9 @@ const TEST_CONTROLLER_IDENTIFIER: &str = "76B6C24E-5F5E-4D64-9E4F-3357511221DB";
 const TEST_EXTENSION_IDENTIFIER: &str = "B81D9F22-F1B8-4CC6-9C79-A1AE9F3B2410";
 const TEST_EXTENSION_ORIGIN: &str = "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/";
 const GRANTED_EXPLICITLY: isize = 3;
+const FRESH_CONTROLLER_SECONDS: f64 = 5.25;
+const MAX_INSTALLS: usize = 32;
+const TEST_STATE_DIR_ENV: &str = "KUMIKO_WEBEXTENSION_TEST_STATE_DIR";
 pub(crate) const TAB_CHANGED_LOADING: usize = 1 << 1;
 pub(crate) const TAB_CHANGED_TITLE: usize = 1 << 7;
 pub(crate) const TAB_CHANGED_URL: usize = 1 << 8;
@@ -372,6 +385,31 @@ impl FixtureState {
     }
 }
 
+struct LoadedExtension {
+    /// The record this context was loaded for; kept so diagnostics can tell
+    /// which package generation a live context belongs to.
+    #[allow(dead_code)]
+    record: ExtensionRecord,
+    /// The package directory the context was loaded from.
+    #[allow(dead_code)]
+    package_dir: PathBuf,
+    /// Retained for the context's lifetime: WebKit does not document whether
+    /// a context strongly retains its extension object, and unloading must
+    /// never leave a context whose extension was freed underneath it.
+    #[allow(dead_code)]
+    extension: Retained<AnyObject>,
+    context: Retained<AnyObject>,
+}
+
+struct PendingExtensionLoad {
+    record: ExtensionRecord,
+    package_dir: PathBuf,
+    generation: u64,
+    extension: Option<Retained<AnyObject>>,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
+    auto_finish: bool,
+}
+
 struct ExtensionRuntime {
     configuration: Retained<AnyObject>,
     controller: Retained<AnyObject>,
@@ -379,6 +417,188 @@ struct ExtensionRuntime {
     delegate: Retained<KumikoExtensionControllerDelegate>,
     registry: Rc<TabRegistry>,
     fixture: FixtureState,
+    created: Instant,
+    next_generation: u64,
+    loaded: HashMap<String, LoadedExtension>,
+    pending: HashMap<String, PendingExtensionLoad>,
+}
+
+/// Native-owned extension persistence plus runtime load errors. The store is
+/// process-global because the one normal-browser controller is process-global.
+struct ExtensionServices {
+    root: PathBuf,
+    store: ExtensionStore,
+    load_errors: HashMap<String, String>,
+    /// Evidence of the most recent WebKit extension-data deletion, kept for
+    /// the fixture harness's uninstall proof. In-memory only.
+    last_data_deletion: Option<String>,
+}
+
+static SERVICES: OnceLock<Mutex<Result<ExtensionServices, String>>> = OnceLock::new();
+static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+
+fn random_uuid() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("a random extension id could not be generated: {error}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    ))
+}
+
+fn nsh_json() -> Option<serde_json::Value> {
+    include_str!("../../../nsh.json")
+        .parse::<serde_json::Value>()
+        .ok()
+}
+
+fn kumiko_app_id() -> String {
+    nsh_json()
+        .and_then(|manifest| manifest.get("id")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "com.example.kumiko".to_owned())
+}
+
+fn command_line_data_dir() -> Option<PathBuf> {
+    let mut args = std::env::args_os();
+    while let Some(arg) = args.next() {
+        if arg == "--data-dir" {
+            return args.next().map(PathBuf::from);
+        }
+        if let Some(value) = arg.to_str().and_then(|arg| arg.strip_prefix("--data-dir=")) {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+/// The production data root at component-registration time. `nsh_core::data_dir`
+/// is engine-context dependent and is not entered yet when native components
+/// are registered (NSH registers them while constructing `AppView`, before an
+/// engine context exists). This reproduces the runner's documented resolution
+/// exactly: an explicit `--data-dir` (how `nsh test` isolates each app), then
+/// nsh.json `"dataDir"`, then `<support_dir>/<app id>`. In normal engine
+/// contexts `nsh_core::data_dir` still wins if it is already available.
+fn default_app_data_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = nsh_core::data_dir() {
+        return Ok(dir);
+    }
+    if let Some(dir) = command_line_data_dir() {
+        if dir.is_absolute() {
+            return Ok(dir);
+        }
+        return Err("--data-dir is not an absolute path".to_owned());
+    }
+    if let Some(template) =
+        nsh_json().and_then(|manifest| manifest.get("dataDir")?.as_str().map(str::to_owned))
+    {
+        if let Some(dir) = nsh_engine::resolve_data_dir(&template) {
+            return Ok(dir);
+        }
+    }
+    nsh_engine::support_dir()
+        .map(|root| root.join(kumiko_app_id()))
+        .ok_or_else(|| "the application data directory is unavailable".to_owned())
+}
+
+fn extension_store_root(fixture_mode: bool) -> Result<PathBuf, String> {
+    if fixture_mode {
+        if let Ok(dir) = std::env::var(TEST_STATE_DIR_ENV) {
+            let dir = PathBuf::from(dir);
+            if !dir.is_absolute() {
+                return Err(format!("{TEST_STATE_DIR_ENV} must be an absolute path"));
+            }
+            return Ok(dir.join("Extensions"));
+        }
+        return Ok(default_app_data_dir()?
+            .join("TestExtensions")
+            .join("Extensions"));
+    }
+    Ok(default_app_data_dir()?.join("Extensions"))
+}
+
+fn open_extension_services() -> Result<ExtensionServices, String> {
+    let fixture_mode = test_fixture_configured();
+    let root = extension_store_root(fixture_mode)?;
+    let store = ExtensionStore::open(root.clone())?;
+    Ok(ExtensionServices {
+        root,
+        store,
+        load_errors: HashMap::new(),
+        last_data_deletion: None,
+    })
+}
+
+fn services() -> &'static Mutex<Result<ExtensionServices, String>> {
+    SERVICES.get_or_init(|| Mutex::new(open_extension_services()))
+}
+
+fn lock_services() -> std::sync::MutexGuard<'static, Result<ExtensionServices, String>> {
+    services().lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn services_result<R>(f: impl FnOnce(&ExtensionServices) -> R) -> Result<R, String> {
+    let guard = lock_services();
+    match &*guard {
+        Ok(services) => Ok(f(services)),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn services_result_mut<R>(
+    f: impl FnOnce(&mut ExtensionServices) -> Result<R, String>,
+) -> Result<R, String> {
+    let mut guard = lock_services();
+    match &mut *guard {
+        Ok(services) => f(services),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+fn records_with_errors(services: &ExtensionServices) -> Result<Vec<ExtensionRecord>, String> {
+    let mut records = services.store.records()?;
+    for record in &mut records {
+        record.load_error = services.load_errors.get(&record.id).cloned();
+    }
+    Ok(records)
+}
+
+fn list_records() -> Result<Vec<ExtensionRecord>, String> {
+    services_result(records_with_errors)?
+}
+
+fn set_load_error(id: &str, error: Option<String>) {
+    services_result_mut(|services| {
+        match error {
+            Some(error) => {
+                services.load_errors.insert(id.to_owned(), error);
+            }
+            None => {
+                services.load_errors.remove(id);
+            }
+        }
+        Ok(())
+    })
+    .ok();
 }
 
 thread_local! {
@@ -407,6 +627,15 @@ fn adopt_webextension_protocols() -> (bool, bool) {
     )
 }
 
+fn controller_identifier_for_runtime() -> Result<String, String> {
+    if test_fixture_configured() {
+        return Ok(TEST_CONTROLLER_IDENTIFIER.to_owned());
+    }
+    let root = services_result(|services| services.root.clone())?;
+    let generated = random_uuid()?;
+    extension_store::controller_identifier(&root, || generated)
+}
+
 fn ensure_runtime() -> Result<(), String> {
     if EXTENSION_RUNTIME.with(|slot| slot.borrow().is_some()) {
         return Ok(());
@@ -426,8 +655,9 @@ fn ensure_runtime() -> Result<(), String> {
     // reached dynamically only after the macOS 15.4 classes were found. All
     // objects live and are used on the main thread.
     unsafe {
-        let uuid = NSUUID::from_string(&NSString::from_str(TEST_CONTROLLER_IDENTIFIER))
-            .ok_or_else(|| "test controller identifier is not a valid UUID".to_owned())?;
+        let identifier = controller_identifier_for_runtime()?;
+        let uuid = NSUUID::from_string(&NSString::from_str(&identifier))
+            .ok_or_else(|| "the extension controller identifier is not a valid UUID".to_owned())?;
         let configuration: Option<Retained<AnyObject>> = msg_send![
             class(c"WKWebExtensionControllerConfiguration").expect("checked above"),
             configurationWithIdentifier: &*uuid
@@ -457,6 +687,10 @@ fn ensure_runtime() -> Result<(), String> {
                 delegate,
                 registry,
                 fixture: FixtureState::missing(),
+                created: Instant::now(),
+                next_generation: 0,
+                loaded: HashMap::new(),
+                pending: HashMap::new(),
             });
         });
     }
@@ -597,6 +831,1021 @@ unsafe fn grant_requested_match_patterns(
         strings.sort();
         strings
     }
+}
+
+// --- Production package lifecycle -------------------------------------------
+
+fn fresh_controller_wait(created: Instant) -> Duration {
+    let elapsed = created.elapsed().as_secs_f64();
+    if elapsed >= FRESH_CONTROLLER_SECONDS {
+        Duration::ZERO
+    } else {
+        Duration::from_secs_f64(FRESH_CONTROLLER_SECONDS - elapsed)
+    }
+}
+
+/// The generation discipline of the pending-load map, factored as pure logic
+/// so cargo tests can pin it without WebKit: entries carry a monotonic
+/// generation, and a stale actor — above all the uncancellable scheduled
+/// finish of a superseded load — must never disturb a newer generation's
+/// entry.
+trait LoadGeneration {
+    fn load_generation(&self) -> u64;
+}
+
+/// Claims a pending-load entry for finishing: removes and returns it only
+/// when it exists AND its generation matches exactly. Every other outcome —
+/// missing entry, newer generation in place — errors without touching the
+/// map, so a stale finish cannot destroy the load that superseded it.
+fn claim_pending_entry<V: LoadGeneration>(
+    pending: &mut HashMap<String, V>,
+    id: &str,
+    generation: u64,
+) -> Result<V, String> {
+    let Some(current) = pending.get(id) else {
+        return Err("the extension load was superseded".to_owned());
+    };
+    if current.load_generation() != generation {
+        return Err("the extension load was superseded".to_owned());
+    }
+    Ok(pending
+        .remove(id)
+        .expect("presence checked immediately above"))
+}
+
+/// Invalidates a pending entry only while its generation still matches —
+/// used to reap zombie entries after a failed load without ever touching a
+/// newer legitimate entry for the same id. Returns whether anything was
+/// removed.
+fn invalidate_pending_entry<V: LoadGeneration>(
+    pending: &mut HashMap<String, V>,
+    id: &str,
+    generation: u64,
+) -> bool {
+    let current = pending
+        .get(id)
+        .is_some_and(|entry| entry.load_generation() == generation);
+    if !current {
+        return false;
+    }
+    pending.remove(id);
+    true
+}
+
+impl LoadGeneration for PendingExtensionLoad {
+    fn load_generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+fn finish_pending_load(id: &str, generation: u64) -> Result<(), String> {
+    EXTENSION_RUNTIME.with(|slot| {
+        let mut borrowed = slot.borrow_mut();
+        let Some(runtime) = borrowed.as_mut() else {
+            return Err("the extension controller is not initialized".to_owned());
+        };
+        let pending = claim_pending_entry(&mut runtime.pending, id, generation)?;
+        let Some(extension) = pending.extension.clone() else {
+            runtime.pending.insert(id.to_owned(), pending);
+            return Err("the extension package has not finished parsing".to_owned());
+        };
+        // SAFETY: main-thread public WKWebExtension objects and documented
+        // context/controller APIs.
+        let result = unsafe {
+            prepare_and_load_context(
+                &runtime.controller,
+                &runtime.window,
+                &runtime.registry,
+                &pending.record,
+                &extension,
+            )
+        };
+        match result {
+            Ok(context) => {
+                runtime.loaded.insert(
+                    id.to_owned(),
+                    LoadedExtension {
+                        record: pending.record,
+                        package_dir: pending.package_dir,
+                        extension,
+                        context,
+                    },
+                );
+                set_load_error(id, None);
+                Ok(())
+            }
+            Err(error) => {
+                set_load_error(id, Some(error.clone()));
+                Err(error)
+            }
+        }
+    })
+}
+
+fn schedule_pending_finish(id: String, generation: u64, wait: Duration) {
+    if wait.is_zero() {
+        if let Err(error) = finish_pending_load(&id, generation) {
+            log::error!("kumiko/extensions: startup extension load failed: {error}");
+        }
+        return;
+    }
+    let when = dispatch2::DispatchTime::try_from(wait).unwrap_or(dispatch2::DispatchTime::NOW);
+    let scheduled = DispatchQueue::main().after(when, move || {
+        if let Err(error) = finish_pending_load(&id, generation) {
+            log::error!("kumiko/extensions: startup extension load failed: {error}");
+        }
+    });
+    if let Err(error) = scheduled {
+        log::error!("kumiko/extensions: startup extension load could not be scheduled: {error:?}");
+    }
+}
+
+fn finish_extension_parse(
+    id: String,
+    generation: u64,
+    extension_ptr: *mut AnyObject,
+    error_ptr: *mut AnyObject,
+) {
+    // SAFETY: WebKit's completion contract passes either a live autoreleased
+    // extension object or null, and either a live autoreleased error or null,
+    // on the main thread. Retaining the extension makes it safe to store.
+    let (extension, error) = unsafe {
+        (
+            Retained::retain(extension_ptr),
+            error_ptr.as_ref().map(object_description),
+        )
+    };
+    let mut finish: Option<(String, u64, Duration)> = None;
+    EXTENSION_RUNTIME.with(|slot| {
+        let mut borrowed = slot.borrow_mut();
+        let Some(runtime) = borrowed.as_mut() else {
+            return;
+        };
+        let current = runtime
+            .pending
+            .get(&id)
+            .is_some_and(|pending| pending.generation == generation);
+        if !current {
+            return;
+        }
+        if let Some(error) = error {
+            let pending = runtime.pending.remove(&id);
+            set_load_error(&id, Some(error.clone()));
+            if let Some(reply) = pending.and_then(|pending| pending.reply) {
+                let _ = reply.send(Err(error));
+            }
+            return;
+        }
+        let Some(extension) = extension else {
+            let pending = runtime.pending.remove(&id);
+            let error = "WKWebExtension loading returned no extension".to_owned();
+            set_load_error(&id, Some(error.clone()));
+            if let Some(reply) = pending.and_then(|pending| pending.reply) {
+                let _ = reply.send(Err(error));
+            }
+            return;
+        };
+        let mut reply = None;
+        if let Some(pending) = runtime.pending.get_mut(&id) {
+            pending.extension = Some(extension);
+            reply = pending.reply.clone();
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(Ok(()));
+        }
+        if runtime
+            .pending
+            .get(&id)
+            .is_some_and(|pending| pending.auto_finish)
+        {
+            finish = Some((
+                id.clone(),
+                generation,
+                fresh_controller_wait(runtime.created),
+            ));
+        }
+    });
+    if let Some((id, generation, wait)) = finish {
+        schedule_pending_finish(id, generation, wait);
+    }
+}
+
+/// Starts WebKit's asynchronous package parse on the main thread. Completion
+/// is generation-checked before it may become a loaded context, so a disable,
+/// update or uninstall supersedes stale work.
+fn start_pending_load(
+    record: ExtensionRecord,
+    package_dir: PathBuf,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
+    auto_finish: bool,
+) -> Result<u64, String> {
+    ensure_runtime()?;
+    EXTENSION_RUNTIME.with(|slot| {
+        let mut borrowed = slot.borrow_mut();
+        let runtime = borrowed
+            .as_mut()
+            .expect("ensure_runtime leaves the runtime initialized");
+        runtime.next_generation = runtime.next_generation.wrapping_add(1).max(1);
+        let generation = runtime.next_generation;
+        runtime.pending.insert(
+            record.id.clone(),
+            PendingExtensionLoad {
+                record: record.clone(),
+                package_dir: package_dir.clone(),
+                generation,
+                extension: None,
+                reply,
+                auto_finish,
+            },
+        );
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&package_dir.to_string_lossy()));
+        let id = record.id.clone();
+        let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
+            finish_extension_parse(id.clone(), generation, extension, error);
+        });
+        // SAFETY: documented public +[WKWebExtension
+        // extensionWithResourceBaseURL:completionHandler:], on the main thread,
+        // with a file URL and a copied completion block.
+        unsafe {
+            let _: () = msg_send![
+                class(c"WKWebExtension").expect("checked during runtime setup"),
+                extensionWithResourceBaseURL: &*url,
+                completionHandler: &*completion
+            ];
+        }
+        Ok(generation)
+    })
+}
+
+/// Grants exactly the persisted install-time consent on a fresh context. The
+/// granted and denied dictionaries are emptied first, so neither WebKit state
+/// nor a stale package can widen what the user accepted; optional permissions
+/// and host patterns are never granted.
+///
+/// # Safety
+///
+/// All objects must be live public WKWebExtension objects on the main thread.
+unsafe fn prepare_and_load_context(
+    controller: &AnyObject,
+    window: &Retained<KumikoExtensionWindow>,
+    registry: &TabRegistry,
+    record: &ExtensionRecord,
+    extension_object: &AnyObject,
+) -> Result<Retained<AnyObject>, String> {
+    // SAFETY: documented public WKWebExtensionContext and controller APIs.
+    unsafe {
+        let context: Retained<AnyObject> = msg_send![
+            class(c"WKWebExtensionContext").ok_or_else(|| "WKWebExtensionContext missing".to_owned())?,
+            contextForExtension: extension_object
+        ];
+        let identifier = record.id.to_ascii_lowercase();
+        let _: () = msg_send![
+            &context,
+            setUniqueIdentifier: &*NSString::from_str(&identifier)
+        ];
+        let origin = format!("webkit-extension://{identifier}/");
+        if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(&origin)) {
+            let _: () = msg_send![&context, setBaseURL: &*base_url];
+        } else {
+            return Err("the extension origin could not be constructed".to_owned());
+        }
+        let _: () = msg_send![&context, setHasAccessToPrivateData: Bool::NO];
+
+        let empty: Retained<NSDictionary<AnyObject, AnyObject>> = NSDictionary::new();
+        let _: () = msg_send![&context, setGrantedPermissions: &*empty];
+        let _: () = msg_send![&context, setDeniedPermissions: &*empty];
+        let _: () = msg_send![&context, setGrantedPermissionMatchPatterns: &*empty];
+        let _: () = msg_send![&context, setDeniedPermissionMatchPatterns: &*empty];
+
+        let requested: Option<Retained<AnyObject>> =
+            msg_send![extension_object, requestedPermissions];
+        if let Some(requested) = requested {
+            for permission in set_objects(&requested) {
+                let name = object_description(&permission);
+                if record
+                    .required_permissions
+                    .iter()
+                    .any(|allowed| allowed == &name)
+                {
+                    let _: () = msg_send![
+                        &context,
+                        setPermissionStatus: GRANTED_EXPLICITLY,
+                        forPermission: &*permission
+                    ];
+                }
+            }
+        }
+
+        let requested_patterns: Option<Retained<AnyObject>> =
+            msg_send![extension_object, allRequestedMatchPatterns];
+        if let Some(requested_patterns) = requested_patterns {
+            for pattern in set_objects(&requested_patterns) {
+                let string: Option<Retained<NSString>> = msg_send![&*pattern, string];
+                let name = string.map_or_else(|| object_description(&pattern), |s| s.to_string());
+                if record
+                    .required_host_patterns
+                    .iter()
+                    .any(|allowed| allowed == &name)
+                {
+                    let _: () = msg_send![
+                        &context,
+                        setPermissionStatus: GRANTED_EXPLICITLY,
+                        forMatchPattern: &*pattern
+                    ];
+                }
+            }
+        }
+
+        let mut error: Option<Retained<NSError>> = None;
+        let loaded: Bool = msg_send![
+            controller,
+            loadExtensionContext: &*context,
+            error: Some(&mut error)
+        ];
+        if !loaded.as_bool() {
+            return Err(error.map_or_else(
+                || "loadExtensionContext failed".to_owned(),
+                |error| error.localizedDescription().to_string(),
+            ));
+        }
+        sync_context_tab_state(&context, window, registry);
+        Ok(context)
+    }
+}
+
+fn cancel_pending_in_runtime(runtime: &mut ExtensionRuntime, id: &str) {
+    runtime.next_generation = runtime.next_generation.wrapping_add(1).max(1);
+    runtime.pending.remove(id);
+}
+
+/// Cancels pending work and unloads the live context for `id`. A missing
+/// context is success: disable/uninstall are state transitions, not dependent
+/// on a startup load having succeeded.
+fn unload_extension_in_runtime(runtime: &mut ExtensionRuntime, id: &str) -> Result<(), String> {
+    cancel_pending_in_runtime(runtime, id);
+    let Some(loaded) = runtime.loaded.get(id) else {
+        return Ok(());
+    };
+    let context = loaded.context.clone();
+    // SAFETY: main-thread public WKWebExtension objects and documented
+    // context/controller lifecycle APIs.
+    unsafe {
+        close_context_tab_state(&context, &runtime.registry);
+        let mut error: Option<Retained<NSError>> = None;
+        let unloaded: Bool = msg_send![
+            &runtime.controller,
+            unloadExtensionContext: &*context,
+            error: Some(&mut error)
+        ];
+        if !unloaded.as_bool() {
+            sync_context_tab_state(&context, &runtime.window, &runtime.registry);
+            return Err(error.map_or_else(
+                || "unloadExtensionContext failed".to_owned(),
+                |error| error.localizedDescription().to_string(),
+            ));
+        }
+    }
+    runtime.loaded.remove(id);
+    Ok(())
+}
+
+fn unload_extension_on_main(id: &str) -> Result<(), String> {
+    let id = id.to_owned();
+    run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            let mut borrowed = slot.borrow_mut();
+            let Some(runtime) = borrowed.as_mut() else {
+                return Err("the extension controller is not initialized".to_owned());
+            };
+            unload_extension_in_runtime(runtime, &id)
+        })
+    })
+}
+
+fn parse_and_load(record: ExtensionRecord, package_dir: PathBuf) -> Result<(), String> {
+    let (sender, receiver) = mpsc::channel();
+    let parse_record = record.clone();
+    let parse_dir = package_dir.clone();
+    let generation =
+        run_on_main(move || start_pending_load(parse_record, parse_dir, Some(sender), false))?;
+    let result = finish_parse_and_load(&record.id, generation, receiver);
+    if result.is_err() {
+        // every post-start failure must reap the pending entry it armed: a
+        // zombie entry would swallow the late parse completion into a load
+        // that never finishes. The reap is generation-aware, so a newer
+        // legitimate load for the same id is never disturbed.
+        invalidate_pending_on_main(&record.id, generation);
+    }
+    result
+}
+
+fn finish_parse_and_load(
+    id: &str,
+    generation: u64,
+    receiver: mpsc::Receiver<Result<(), String>>,
+) -> Result<(), String> {
+    receiver
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| "the extension package did not finish parsing".to_owned())??;
+    let wait = run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            Ok(slot
+                .borrow()
+                .as_ref()
+                .map(|runtime| fresh_controller_wait(runtime.created))
+                .unwrap_or(Duration::ZERO))
+        })
+    })?;
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
+    let finish_id = id.to_owned();
+    run_on_main(move || finish_pending_load(&finish_id, generation))?;
+    Ok(())
+}
+
+/// Reaps a pending entry left behind by a failed parse_and_load, strictly
+/// through the generation-aware path: when the entry has already been
+/// consumed, removed or legitimately replaced, nothing happens.
+fn invalidate_pending_on_main(id: &str, generation: u64) {
+    let id = id.to_owned();
+    let _ = run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            if let Some(runtime) = slot.borrow_mut().as_mut() {
+                invalidate_pending_entry(&mut runtime.pending, &id, generation);
+            }
+            Ok(())
+        })
+    });
+}
+
+fn load_enabled_at_startup() -> Result<(), String> {
+    ensure_runtime()?;
+    let records = list_records()?;
+    for record in records.into_iter().filter(|record| record.enabled) {
+        let package_dir = services_result(|services| services.store.active_path(&record))?;
+        if !package_dir.join("manifest.json").is_file() {
+            set_load_error(
+                &record.id,
+                Some("the active extension package is missing".to_owned()),
+            );
+            continue;
+        }
+        if let Err(error) = start_pending_load(record.clone(), package_dir, None, true) {
+            set_load_error(&record.id, Some(error));
+        }
+    }
+    Ok(())
+}
+
+fn remove_package_install_quietly(path: &Path) {
+    if let Err(error) = crate::ext_package::remove_tree(path) {
+        log::error!(
+            "kumiko/extensions: could not remove inactive package tree {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn consume_inspection(token: &str) -> Result<Inspection, String> {
+    if !extension_store::valid_token(token) {
+        return Err("invalid inspection token".to_owned());
+    }
+    services_result_mut(|services| services.store.consume_inspection(token))
+}
+
+#[derive(Clone, Debug, Default)]
+struct ParsedExtensionAccess {
+    required_permissions: Vec<String>,
+    required_host_patterns: Vec<String>,
+    optional_permissions: Vec<String>,
+    optional_host_patterns: Vec<String>,
+    display_name: Option<String>,
+    display_version: Option<String>,
+    all_urls_matches_file: bool,
+}
+
+/// Reads a match-pattern set as its canonical WebKit pattern strings.
+///
+/// # Safety
+///
+/// `set` must be a live NSSet of WKWebExtensionMatchPattern objects on the
+/// main thread.
+unsafe fn match_pattern_strings(set: &AnyObject) -> Vec<String> {
+    // SAFETY: the caller guarantees the object set and thread.
+    unsafe {
+        let mut strings: Vec<String> = set_objects(set)
+            .iter()
+            .map(|pattern| {
+                let string: Option<Retained<NSString>> = msg_send![&**pattern, string];
+                string.map_or_else(|| object_description(pattern), |s| s.to_string())
+            })
+            .collect();
+        strings.sort();
+        strings.dedup();
+        strings
+    }
+}
+
+/// Reads a permission set as strings.
+///
+/// # Safety
+///
+/// `set` must be a live NSSet of permission strings on the main thread.
+unsafe fn permission_strings(set: &AnyObject) -> Vec<String> {
+    // SAFETY: the caller guarantees the object set and thread.
+    unsafe {
+        let mut strings: Vec<String> = set_objects(set)
+            .iter()
+            .map(|permission| object_description(permission))
+            .collect();
+        strings.sort();
+        strings.dedup();
+        strings
+    }
+}
+
+/// Parses the staged package with WebKit without creating or loading a
+/// context. Inspection uses WebKit's own canonical permission/match-pattern
+/// sets because those are exactly what a later context can request; parsing
+/// alone does not inject, emit events or write extension storage.
+fn parse_extension_for_inspection(package_dir: &Path) -> Result<ParsedExtensionAccess, String> {
+    if !web_extension_available() {
+        return Err("WKWebExtension is unavailable on this macOS version".to_owned());
+    }
+    let path = package_dir.to_path_buf();
+    let (sender, receiver) = mpsc::channel();
+    run_on_main(move || {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let completion = RcBlock::new(
+            move |extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject| {
+                // SAFETY: WebKit completion objects are live on the main thread
+                // for the duration of this callback.
+                let result = unsafe {
+                    if let Some(error) = error_ptr.as_ref() {
+                        Err(object_description(error))
+                    } else if let Some(extension) = Retained::retain(extension_ptr) {
+                        let requested: Option<Retained<AnyObject>> =
+                            msg_send![&extension, requestedPermissions];
+                        let optional: Option<Retained<AnyObject>> =
+                            msg_send![&extension, optionalPermissions];
+                        let required_patterns: Option<Retained<AnyObject>> =
+                            msg_send![&extension, allRequestedMatchPatterns];
+                        let optional_patterns: Option<Retained<AnyObject>> =
+                            msg_send![&extension, optionalPermissionMatchPatterns];
+                        let all_urls: Option<Retained<AnyObject>> = msg_send![
+                            class(c"WKWebExtensionMatchPattern")
+                                .expect("checked by web_extension_available"),
+                            allURLsMatchPattern
+                        ];
+                        let file_url =
+                            NSURL::URLWithString(&NSString::from_str("file:///etc/passwd"));
+                        let all_urls_matches_file = all_urls.is_some_and(|pattern| {
+                            file_url.is_some_and(|url| {
+                                let matches: Bool = msg_send![&*pattern, matchesURL: &*url];
+                                matches.as_bool()
+                            })
+                        });
+                        Ok(ParsedExtensionAccess {
+                            required_permissions: requested
+                                .as_deref()
+                                .map_or_else(Vec::new, |set| permission_strings(set)),
+                            required_host_patterns: required_patterns
+                                .as_deref()
+                                .map_or_else(Vec::new, |set| match_pattern_strings(set)),
+                            optional_permissions: optional
+                                .as_deref()
+                                .map_or_else(Vec::new, |set| permission_strings(set)),
+                            optional_host_patterns: optional_patterns
+                                .as_deref()
+                                .map_or_else(Vec::new, |set| match_pattern_strings(set)),
+                            display_name: {
+                                let value: Option<Retained<NSString>> =
+                                    msg_send![&extension, displayName];
+                                value
+                                    .map(|value| value.to_string())
+                                    .filter(|value| !value.is_empty())
+                            },
+                            display_version: {
+                                let value: Option<Retained<NSString>> =
+                                    msg_send![&extension, displayVersion];
+                                value
+                                    .map(|value| value.to_string())
+                                    .filter(|value| !value.is_empty())
+                            },
+                            all_urls_matches_file,
+                        })
+                    } else {
+                        Err("WKWebExtension loading returned no extension".to_owned())
+                    }
+                };
+                let _ = sender.send(result);
+            },
+        );
+        // SAFETY: documented public WKWebExtension parse API; no context is
+        // created or loaded from the object.
+        unsafe {
+            let _: () = msg_send![
+                class(c"WKWebExtension").expect("checked by web_extension_available"),
+                extensionWithResourceBaseURL: &*url,
+                completionHandler: &*completion
+            ];
+        }
+        Ok(())
+    })?;
+    receiver
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| "the extension package did not finish parsing".to_owned())?
+}
+
+fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
+    let source = PathBuf::from(path);
+    let token = random_uuid()?;
+    let root = services_result(|services| services.root.clone())?;
+    let (mut inspection, _) = extension_store::stage_package(&root, &source, &token)?;
+    let parsed = match parse_extension_for_inspection(&inspection.staged_dir) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+            return Err(format!(
+                "WebKit could not parse the extension package: {error}"
+            ));
+        }
+    };
+    if parsed.all_urls_matches_file
+        && (parsed
+            .required_host_patterns
+            .iter()
+            .chain(parsed.optional_host_patterns.iter())
+            .any(|pattern| pattern == "<all_urls>")
+            || inspection
+                .metadata
+                .required_host_patterns
+                .iter()
+                .chain(inspection.metadata.optional_host_patterns.iter())
+                .any(|pattern| pattern == "<all_urls>"))
+    {
+        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        return Err(
+            "<all_urls> includes file-scheme access in this WebKit and is not supported".to_owned(),
+        );
+    }
+    inspection.metadata.name = parsed
+        .display_name
+        .unwrap_or_else(|| inspection.metadata.name.clone());
+    inspection.metadata.version = parsed
+        .display_version
+        .unwrap_or_else(|| inspection.metadata.version.clone());
+    inspection.metadata.required_permissions = parsed.required_permissions;
+    inspection.metadata.required_host_patterns = parsed.required_host_patterns;
+    inspection.metadata.optional_permissions = parsed.optional_permissions;
+    inspection.metadata.optional_host_patterns = parsed.optional_host_patterns;
+    let metadata = inspection.metadata.clone();
+    services_result_mut(|services| {
+        services.store.insert_inspection(inspection);
+        Ok(())
+    })?;
+    Ok(metadata)
+}
+
+fn discard_inspection_impl(token: String) -> Result<(), String> {
+    services_result_mut(|services| services.store.discard_inspection(&token))
+}
+
+fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String> {
+    let _lifecycle = LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let inspection = consume_inspection(&token)?;
+    if list_records()?.len() >= MAX_INSTALLS {
+        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        return Err(format!("kumiko holds at most {MAX_INSTALLS} extensions"));
+    }
+    let id = random_uuid()?;
+    let install_id = id.clone();
+    let package_dir = services_result_mut(|services| {
+        extension_store::move_inspection_to_slot(&services.store, &inspection, &install_id, 1)
+    })
+    .map_err(|error| {
+        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        error
+    })?;
+
+    let now = extension_store::now_secs();
+    let record = ExtensionRecord {
+        id: id.clone(),
+        name: inspection.metadata.name.clone(),
+        version: inspection.metadata.version.clone(),
+        enabled: true,
+        source_kind: inspection.metadata.source_kind.clone(),
+        active_slot: 1,
+        required_permissions: inspection.metadata.required_permissions.clone(),
+        required_host_patterns: inspection.metadata.required_host_patterns.clone(),
+        optional_permissions: inspection.metadata.optional_permissions.clone(),
+        optional_host_patterns: inspection.metadata.optional_host_patterns.clone(),
+        consent_timestamp: now,
+        installed_at: now,
+        updated_at: now,
+        tree_hash: inspection.metadata.tree_hash.clone(),
+        load_error: None,
+    };
+    if let Err(error) = parse_and_load(record.clone(), package_dir.clone()) {
+        remove_package_install_quietly(&package_dir);
+        set_load_error(&id, None);
+        return Err(error);
+    }
+    let save = services_result_mut(|services| services.store.put_record(record.clone()));
+    if let Err(error) = save {
+        unload_extension_on_main(&id).ok();
+        remove_package_install_quietly(&package_dir);
+        return Err(error);
+    }
+    list_records()
+}
+
+fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String> {
+    if !record.enabled {
+        return None;
+    }
+    let package_dir = services_result(|services| services.store.active_path(record)).ok()?;
+    match parse_and_load(record.clone(), package_dir) {
+        Ok(()) => None,
+        Err(error) => Some(error),
+    }
+}
+
+fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
+    let _lifecycle = LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !extension_store::valid_token(&id) {
+        return Err("invalid extension id".to_owned());
+    }
+    let old_record = services_result_mut(|services| services.store.record(&id))?
+        .ok_or_else(|| "the extension is not installed".to_owned())?;
+    let inspection = consume_inspection(&token)?;
+    let slot = services_result(|services| services.store.next_slot(&id, old_record.active_slot))?;
+    let package_dir = services_result_mut(|services| {
+        extension_store::move_inspection_to_slot(&services.store, &inspection, &id, slot)
+    })
+    .map_err(|error| {
+        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        error
+    })?;
+
+    let now = extension_store::now_secs();
+    let new_record = ExtensionRecord {
+        id: id.clone(),
+        name: inspection.metadata.name.clone(),
+        version: inspection.metadata.version.clone(),
+        enabled: old_record.enabled,
+        source_kind: inspection.metadata.source_kind.clone(),
+        active_slot: slot,
+        required_permissions: inspection.metadata.required_permissions.clone(),
+        required_host_patterns: inspection.metadata.required_host_patterns.clone(),
+        optional_permissions: inspection.metadata.optional_permissions.clone(),
+        optional_host_patterns: inspection.metadata.optional_host_patterns.clone(),
+        consent_timestamp: now,
+        installed_at: old_record.installed_at,
+        updated_at: now,
+        tree_hash: inspection.metadata.tree_hash.clone(),
+        load_error: None,
+    };
+
+    let cleanup_failed_update = || {
+        remove_package_install_quietly(&package_dir);
+    };
+    if old_record.enabled {
+        if let Err(error) = unload_extension_on_main(&id) {
+            cleanup_failed_update();
+            return Err(error);
+        }
+        if let Err(error) = parse_and_load(new_record.clone(), package_dir.clone()) {
+            let restore_error = restore_record_after_failed_update(&old_record);
+            cleanup_failed_update();
+            return Err(match restore_error {
+                Some(restore) => {
+                    format!("{error}; restoring the previous version also failed: {restore}")
+                }
+                None => error,
+            });
+        }
+    }
+
+    if let Err(error) = services_result_mut(|services| services.store.put_record(new_record)) {
+        if old_record.enabled {
+            unload_extension_on_main(&id).ok();
+            let _ = restore_record_after_failed_update(&old_record);
+        }
+        cleanup_failed_update();
+        return Err(error);
+    }
+    let old_slot =
+        services_result(|services| services.store.slot_path(&id, old_record.active_slot));
+    if let Ok(old_slot) = old_slot {
+        if old_slot != package_dir {
+            remove_package_install_quietly(&old_slot);
+        }
+    }
+    list_records()
+}
+
+/// Whether the runtime currently holds a loaded context or a pending load
+/// for `id`. The pending half matters: a startup load still in flight must
+/// not be duplicated by a well-meaning enable toggle. Any runtime failure
+/// reads as "nothing loaded", which sends the caller down the honest load
+/// path where the real error surfaces.
+fn extension_load_active(id: &str) -> bool {
+    let id = id.to_owned();
+    run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            Ok(slot.borrow().as_ref().is_some_and(|runtime| {
+                runtime.loaded.contains_key(&id) || runtime.pending.contains_key(&id)
+            }))
+        })
+    })
+    .unwrap_or(false)
+}
+
+fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
+    let _lifecycle = LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut record = services_result_mut(|services| services.store.record(&id))?
+        .ok_or_else(|| "the extension is not installed".to_owned())?;
+    if record.enabled == enabled && (!enabled || extension_load_active(&id)) {
+        return list_records();
+    }
+    // An already-"enabled" record with no live context and no pending load is
+    // inconsistent state — a startup load failure or crash-inconsistent
+    // persistence — and the naive early return above would make recovery
+    // impossible: the toggle would no-op forever. Falling through performs
+    // the load and repairs the state.
+    if enabled {
+        let package_dir = services_result(|services| services.store.active_path(&record))?;
+        if let Err(error) = parse_and_load(record.clone(), package_dir) {
+            return Err(error);
+        }
+        record.enabled = true;
+        if let Err(error) =
+            services_result_mut(|services| services.store.put_record(record.clone()))
+        {
+            unload_extension_on_main(&id).ok();
+            return Err(error);
+        }
+    } else {
+        unload_extension_on_main(&id)?;
+        record.enabled = false;
+        services_result_mut(|services| services.store.put_record(record.clone()))?;
+        set_load_error(&id, None);
+    }
+    list_records()
+}
+
+/// Deletes every WebKit data record whose documented unique identifier is the
+/// install record id, using every data type WebKit exposes. The nested
+/// completions stay on the main thread; only the small evidence result crosses
+/// back to the lifecycle thread.
+fn remove_extension_data(id: &str) -> Result<String, String> {
+    let id_owned = id.to_owned();
+    let (sender, receiver) = mpsc::channel();
+    run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            let borrowed = slot.borrow();
+            let Some(runtime) = borrowed.as_ref() else {
+                let _ = sender.send(Err("the extension controller is not initialized".to_owned()));
+                return Ok(());
+            };
+            // SAFETY: documented WKWebExtensionController class and instance
+            // data-deletion APIs on the main thread.
+            unsafe {
+                let types: Option<Retained<AnyObject>> = msg_send![
+                    class(c"WKWebExtensionController").expect("checked during runtime setup"),
+                    allExtensionDataTypes
+                ];
+                let Some(types) = types else {
+                    let _ = sender.send(Err("WebKit exposed no extension data types".to_owned()));
+                    return Ok(());
+                };
+                let controller = runtime.controller.clone();
+                let wanted = id_owned.clone();
+                let removal_types = types.clone();
+                let fetched = RcBlock::new(move |records_ptr: *mut AnyObject| {
+                    // SAFETY: WebKit's completion contract passes a live
+                    // autoreleased NSArray (or null) on the main thread;
+                    // retaining keeps it alive for the duration of the block.
+                    let Some(records) = Retained::retain(records_ptr) else {
+                        let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
+                        return;
+                    };
+                    // SAFETY: records is a live NSArray of data records on the
+                    // main thread, and every property read below is a
+                    // documented WKWebExtensionDataRecord property.
+                    let (matching, bytes, mut type_names) = {
+                        let objects = array_objects(&records);
+                        let mut matching = Vec::new();
+                        let mut bytes = 0usize;
+                        let mut type_names = Vec::new();
+                        for record in objects {
+                            let unique: Option<Retained<NSString>> = msg_send![&*record, uniqueIdentifier];
+                            if unique.is_none_or(|unique| unique.to_string() != wanted) {
+                                continue;
+                            }
+                            let size: usize = msg_send![&*record, totalSizeInBytes];
+                            bytes = bytes.saturating_add(size);
+                            let contained: Option<Retained<AnyObject>> = msg_send![&*record, containedDataTypes];
+                            if let Some(contained) = contained {
+                                for data_type in set_objects(&contained) {
+                                    type_names.push(object_description(&data_type));
+                                }
+                            }
+                            matching.push(record);
+                        }
+                        (matching, bytes, type_names)
+                    };
+                    if matching.is_empty() {
+                        let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
+                        return;
+                    }
+                    type_names.sort();
+                    type_names.dedup();
+                    let count = matching.len();
+                    let array = NSArray::from_retained_slice(&matching);
+                    let done_sender = sender.clone();
+                    let keep_alive = (controller.clone(), removal_types.clone());
+                    let done = RcBlock::new(move || {
+                        let _ = &keep_alive;
+                        let _ = done_sender.send(Ok(format!(
+                            "removed {count} WebKit extension data record(s), {bytes} bytes, types: {}",
+                            type_names.join(",")
+                        )));
+                    });
+                    let _: () = msg_send![
+                        &controller,
+                        removeDataOfTypes: &*removal_types,
+                        fromDataRecords: &*array,
+                        completionHandler: &*done
+                    ];
+                });
+                let _: () = msg_send![
+                    &runtime.controller,
+                    fetchDataRecordsOfTypes: &*types,
+                    completionHandler: &*fetched
+                ];
+            }
+            Ok(())
+        })
+    })?;
+    receiver
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| "WebKit extension data deletion did not finish".to_owned())?
+}
+
+fn uninstall_impl(id: String) -> Result<Vec<ExtensionRecord>, String> {
+    let _lifecycle = LIFECYCLE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let record = services_result_mut(|services| services.store.record(&id))?
+        .ok_or_else(|| "the extension is not installed".to_owned())?;
+    unload_extension_on_main(&id)?;
+    if let Err(error) = uninstall_after_unload(&id, &record) {
+        // The context is already gone but the record survives, so a bare
+        // error return would strand the extension enabled-yet-unloaded, with
+        // no way back: re-enabling would early-return on the stored flag.
+        // Restore the pre-uninstall runtime state from the still-present
+        // active slot — mirroring update_impl's restore-on-failure — so the
+        // user can retry; a disabled record needs no restore because its
+        // pre-uninstall runtime state is exactly "not loaded".
+        let restore_error = restore_record_after_failed_update(&record);
+        return Err(match restore_error {
+            Some(restore) => {
+                format!("{error}; restoring the extension also failed: {restore}")
+            }
+            None => error,
+        });
+    }
+    list_records()
+}
+
+/// The destructive tail of uninstall after the context is unloaded, in
+/// priority order: WebKit extension data first (it is keyed by the extension
+/// identity and becomes unreachable once the record is gone), then the
+/// package copy, then the record itself.
+fn uninstall_after_unload(id: &str, record: &ExtensionRecord) -> Result<(), String> {
+    let evidence = remove_extension_data(id)?;
+    services_result_mut(|services| {
+        services.last_data_deletion = Some(evidence.clone());
+        Ok(())
+    })
+    .ok();
+    let package_root = services_result(|services| services.store.package_root(&record.id))?;
+    crate::ext_package::remove_tree(&package_root).map_err(|error| error.to_string())?;
+    services_result_mut(|services| {
+        services.store.remove_record(id)?;
+        services.load_errors.remove(id);
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Creates, grants and loads the fixture context.
@@ -849,18 +2098,39 @@ pub(crate) fn test_fixture_configured() -> bool {
     std::env::var(TEST_FIXTURE_ENV).is_ok_and(|path| !path.trim().is_empty())
 }
 
-/// Initializes the milestone fixture before the webview prewarm chain when
-/// the focused harness exported its path. Production extension loading is
-/// intentionally not triggered without that test-only variable.
-pub(crate) fn initialize_test_fixture_from_environment() {
-    if !test_fixture_configured() {
+/// Initializes extension persistence, the production controller and startup
+/// loads before the webview prewarm chain creates its first configuration.
+/// The fixture environment keeps its M1 isolated controller/store exactly;
+/// without it this is real product surface rather than a test hook.
+pub(crate) fn initialize_from_environment() {
+    // Force service initialization here, not at first use: the persistent
+    // controller identifier must exist before any webview configuration is
+    // created because WKWebViewConfiguration.webExtensionController is fixed
+    // at webview initialization.
+    let service_error = match &*lock_services() {
+        Ok(_) => None,
+        Err(error) => Some(error.clone()),
+    };
+    if let Some(error) = service_error {
+        log::error!("kumiko/extensions: store initialization failed: {error}");
         return;
     }
-    let Ok(path) = std::env::var(TEST_FIXTURE_ENV) else {
+    if test_fixture_configured() {
+        let Ok(path) = std::env::var(TEST_FIXTURE_ENV) else {
+            return;
+        };
+        if let Err(error) = run_on_main(move || start_fixture_load(path)) {
+            log::error!("kumiko/extensions: fixture initialization failed: {error}");
+        }
         return;
-    };
-    if let Err(error) = run_on_main(move || start_fixture_load(path)) {
-        log::error!("kumiko/extensions: fixture initialization failed: {error}");
+    }
+    services_result_mut(|services| {
+        services.store.sweep_orphans();
+        Ok(())
+    })
+    .ok();
+    if let Err(error) = run_on_main(load_enabled_at_startup) {
+        log::error!("kumiko/extensions: production initialization failed: {error}");
     }
 }
 
@@ -1279,6 +2549,40 @@ fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn store_diagnostics() -> serde_json::Value {
+    services_result(|services| {
+        let mut installs: Vec<serde_json::Value> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(services.root.join("packages")) {
+            for entry in entries.flatten() {
+                let mut slots: Vec<String> = std::fs::read_dir(entry.path())
+                    .map(|slots| {
+                        slots
+                            .flatten()
+                            .map(|slot| slot.file_name().to_string_lossy().into_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                slots.sort();
+                installs.push(json!({
+                    "id": entry.file_name().to_string_lossy(),
+                    "slots": slots,
+                }));
+            }
+        }
+        installs.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+        let staging_entries = std::fs::read_dir(services.root.join("staging"))
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0);
+        json!({
+            "root": services.root.to_string_lossy(),
+            "installs": installs,
+            "stagingEntries": staging_entries,
+            "lastDataDeletion": services.last_data_deletion,
+        })
+    })
+    .unwrap_or_else(|error| json!({ "error": error }))
+}
+
 fn status_json() -> String {
     let available = web_extension_available();
     EXTENSION_RUNTIME.with(|slot| {
@@ -1288,6 +2592,7 @@ fn status_json() -> String {
                 "available": available,
                 "phase": if available { "uninitialized" } else { "unavailable" },
                 "controllerDelegateProtocolPresent": AnyProtocol::get(c"WKWebExtensionControllerDelegate").is_some(),
+                "store": store_diagnostics(),
             })
             .to_string();
         };
@@ -1320,31 +2625,197 @@ fn status_json() -> String {
                 .is_some_and(|protocol| KumikoExtensionWindow::class().conforms_to(protocol)),
             "controllerDelegateProtocolPresent": AnyProtocol::get(c"WKWebExtensionControllerDelegate").is_some(),
             "signatures": signature_report(),
+            "loadedIds": runtime.loaded.keys().collect::<Vec<_>>(),
+            "pendingIds": runtime.pending.keys().collect::<Vec<_>>(),
+            "store": store_diagnostics(),
         })
         .to_string()
     })
 }
 
-/// Test-only extension diagnostics for the real-macOS milestone harness.
+/// Local extension package management and lifecycle operations.
 #[module]
 pub struct Extensions;
 
 #[module]
 impl Extensions {
+    /// Lets the user choose one unpacked extension folder or zip archive.
+    /// The picker is NSH's official Rust-only file-dialog service; validation
+    /// happens after selection because one macOS dialog may legitimately
+    /// return either a folder or a zip.
+    pub async fn pick_package() -> Result<Option<String>, String> {
+        let dialog = nsh_core::file_dialog::OpenDialog::files_and_folders()
+            .title("Choose Extension")
+            .button_label("Choose");
+        let picked = pick_paths(dialog).await?;
+        let Some(path) = picked.and_then(|mut paths| {
+            if paths.is_empty() {
+                None
+            } else {
+                Some(paths.remove(0))
+            }
+        }) else {
+            return Ok(None);
+        };
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "the selected path is not valid UTF-8".to_owned())
+            .map(Some)
+    }
+
+    /// Validates and privately stages a chosen package, returning the exact
+    /// metadata any consent UI may show. Nothing is installed or loaded here.
+    pub async fn inspect(path: String) -> Result<InspectedExtension, String> {
+        blocking(move || inspect_impl(path))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Discards a private staged inspection after cancelled consent.
+    pub async fn discard_inspection(token: String) -> Result<(), String> {
+        blocking(move || discard_inspection_impl(token))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Installs an already inspected package after explicit user consent.
+    pub async fn install(token: String) -> Result<Vec<ExtensionRecord>, String> {
+        blocking(move || install_impl(token))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Replaces an installed package with an already inspected update after explicit user consent.
+    pub async fn update(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
+        blocking(move || update_impl(id, token))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Lists installed extensions and honest load errors.
+    pub async fn list() -> Result<Vec<ExtensionRecord>, String> {
+        blocking(list_records)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Enables or disables an extension. Disabled extensions are unloaded and produce no new injection or events.
+    pub async fn set_enabled(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
+        blocking(move || set_enabled_impl(id, enabled))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Unloads an extension, deletes its WebKit data records, then removes its package and metadata.
+    pub async fn uninstall(id: String) -> Result<Vec<ExtensionRecord>, String> {
+        blocking(move || uninstall_impl(id))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
     /// A JSON snapshot of controller, fixture, adapter protocol and signature state.
     pub async fn test_status() -> Result<String, String> {
+        if !test_fixture_configured() {
+            return Ok(
+                json!({"testOnly": true, "available": web_extension_available()}).to_string(),
+            );
+        }
         run_on_main(|| Ok(status_json()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::validate_fixture_path;
+    use super::{
+        LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
+    };
+    use std::collections::HashMap;
 
     #[test]
     fn fixture_path_rejects_empty_relative_and_missing_paths() {
         assert!(validate_fixture_path("").is_err());
         assert!(validate_fixture_path("relative/fixture").is_err());
         assert!(validate_fixture_path("/definitely/missing/kumiko-extension-fixture").is_err());
+    }
+
+    #[derive(Debug)]
+    struct StubPending {
+        generation: u64,
+        payload: u32,
+    }
+
+    impl LoadGeneration for StubPending {
+        fn load_generation(&self) -> u64 {
+            self.generation
+        }
+    }
+
+    fn pending_with(generation: u64) -> HashMap<String, StubPending> {
+        let mut map = HashMap::new();
+        map.insert(
+            "x".to_owned(),
+            StubPending {
+                generation,
+                payload: generation as u32,
+            },
+        );
+        map
+    }
+
+    // The defect-1 regression: a stale finish — the uncancellable scheduled
+    // completion of a superseded load — must error without touching the newer
+    // generation's entry. Before the fix the entry was removed first and the
+    // newer load's reply was never sent.
+    #[test]
+    fn a_stale_claim_never_removes_a_newer_generation() {
+        let mut map = pending_with(2);
+        let result = claim_pending_entry(&mut map, "x", 1);
+        assert_eq!(result.unwrap_err(), "the extension load was superseded");
+        assert_eq!(map.len(), 1, "the newer entry must survive the stale claim");
+        assert_eq!(map["x"].generation, 2);
+    }
+
+    #[test]
+    fn a_matching_claim_removes_and_hands_over_the_entry() {
+        let mut map = pending_with(2);
+        let claimed = claim_pending_entry(&mut map, "x", 2).expect("the generation matches");
+        assert_eq!(claimed.payload, 2);
+        assert!(map.is_empty(), "a claimed entry is consumed");
+    }
+
+    #[test]
+    fn a_claim_for_a_missing_entry_errors_without_side_effects() {
+        let mut map: HashMap<String, StubPending> = HashMap::new();
+        let result = claim_pending_entry(&mut map, "x", 1);
+        assert_eq!(result.unwrap_err(), "the extension load was superseded");
+        assert!(map.is_empty());
+        // and a claim against a different id leaves other entries alone
+        let mut map = pending_with(2);
+        assert!(claim_pending_entry(&mut map, "other", 2).is_err());
+        assert_eq!(map.len(), 1);
+    }
+
+    // The defect-2 regression: the zombie reap must remove exactly the failed
+    // load's own generation and nothing else.
+    #[test]
+    fn invalidation_removes_only_the_matching_generation() {
+        let mut map = pending_with(3);
+        assert!(invalidate_pending_entry(&mut map, "x", 3));
+        assert!(map.is_empty());
+
+        let mut map = pending_with(4);
+        assert!(
+            !invalidate_pending_entry(&mut map, "x", 3),
+            "a newer legitimate entry must survive the reap of the failed load"
+        );
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["x"].generation, 4);
+    }
+
+    #[test]
+    fn invalidation_of_a_missing_entry_is_a_noop() {
+        let mut map: HashMap<String, StubPending> = HashMap::new();
+        assert!(!invalidate_pending_entry(&mut map, "x", 9));
+        assert!(map.is_empty());
     }
 }

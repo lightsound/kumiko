@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Kumiko Second Test Extension",
+  "version": "1.0",
+  "description": "lifecycle fixture v1",
+  "permissions": ["storage"],
+  "background": { "service_worker": "bg.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/second/*"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ]
+}

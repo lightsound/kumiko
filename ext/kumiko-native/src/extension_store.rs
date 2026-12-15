@@ -1,0 +1,685 @@
+//! Native-owned persistence and staged package storage for local extensions.
+//!
+//! The TypeScript sandbox cannot write these files (`fs/promises` is
+//! capability-denied in kumiko), so every authoritative byte is written here
+//! with `std::fs`: metadata is write-temp/fsync/rename, package bytes live in
+//! numbered slots, and inspection copies are private quarantine rather than
+//! installed extensions.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::ext_package::{self, ManifestPolicy};
+
+pub const STORE_FORMAT_VERSION: u32 = 1;
+
+/// A validated private staging copy. Its token is the consent binding: the
+/// later install consumes this copy and never silently re-reads the user's
+/// original path.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct InspectedExtension {
+    /// Random single-use inspection token.
+    pub token: String,
+    /// `"folder"` or `"zip"`.
+    pub source_kind: String,
+    /// The user-selected path, for display/diagnostics only.
+    pub source_path: String,
+    /// Manifest extension name.
+    pub name: String,
+    /// Manifest version.
+    pub version: String,
+    /// Required extension APIs.
+    pub required_permissions: Vec<String>,
+    /// Required host patterns, including declarative content-script matches.
+    pub required_host_patterns: Vec<String>,
+    /// Optional APIs, never granted in this version.
+    pub optional_permissions: Vec<String>,
+    /// Optional host patterns, never granted in this version.
+    pub optional_host_patterns: Vec<String>,
+    /// Browser-owned warnings about the package.
+    pub warnings: Vec<String>,
+    /// Declared surfaces this version of kumiko does not present.
+    pub unsupported_features: Vec<String>,
+    /// Regular files in the package tree.
+    pub file_count: u64,
+    /// Total uncompressed package bytes.
+    pub byte_size: u64,
+    /// Deterministic SHA-256 tree hash of the staged bytes.
+    pub tree_hash: String,
+}
+
+/// One installed extension record. `id` is random once per install record,
+/// persisted, and reused by explicit updates; uninstall intentionally ends
+/// that identity because its WebKit data is deleted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionRecord {
+    /// Stable lowercase UUID of this install record and extension origin host.
+    pub id: String,
+    /// Manifest extension name at the active slot.
+    pub name: String,
+    /// Manifest version at the active slot.
+    pub version: String,
+    /// Whether the extension may load and inject.
+    pub enabled: bool,
+    /// `"folder"` or `"zip"`, the source kind of the current package bytes.
+    pub source_kind: String,
+    /// Active numbered package slot.
+    pub active_slot: u32,
+    /// Required extension APIs granted at the latest consent.
+    pub required_permissions: Vec<String>,
+    /// Required host patterns granted at the latest consent.
+    pub required_host_patterns: Vec<String>,
+    /// Optional APIs listed at the latest consent, never granted.
+    pub optional_permissions: Vec<String>,
+    /// Optional host patterns listed at the latest consent, never granted.
+    pub optional_host_patterns: Vec<String>,
+    /// Unix seconds when the latest install/update consent was accepted.
+    pub consent_timestamp: u64,
+    /// Unix seconds of first installation.
+    pub installed_at: u64,
+    /// Unix seconds of the latest update (initially the install time).
+    pub updated_at: u64,
+    /// Deterministic SHA-256 tree hash of the active package.
+    pub tree_hash: String,
+    /// Honest runtime load error, when startup or enable could not load this package.
+    #[serde(skip)]
+    #[prop(skip_none)]
+    pub load_error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionsFile {
+    version: u32,
+    extensions: Vec<ExtensionRecord>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControllerFile {
+    version: u32,
+    identifier: String,
+}
+
+/// A staged tree and the exact metadata shown for it.
+#[derive(Clone, Debug)]
+pub struct Inspection {
+    pub metadata: InspectedExtension,
+    pub staged_dir: PathBuf,
+}
+
+pub struct ExtensionStore {
+    pub root: PathBuf,
+    records: Vec<ExtensionRecord>,
+    inspections: HashMap<String, Inspection>,
+    metadata_error: Option<String>,
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn temporary_file_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent directory")
+    })?;
+    fs::create_dir_all(parent)?;
+    let temp = parent.join(temporary_file_name());
+    let write = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(mode);
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        if let Ok(dir) = fs::File::open(parent) {
+            dir.sync_all()?;
+        }
+        Ok::<(), std::io::Error>(())
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    write
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    atomic_write(path, &bytes, 0o600).map_err(|e| e.to_string())
+}
+
+fn valid_uuid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(part, len)| part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn valid_token(text: &str) -> bool {
+    valid_uuid(text) && text.bytes().all(|b| !b.is_ascii_uppercase())
+}
+
+impl ExtensionStore {
+    pub fn open(root: PathBuf) -> Result<Self, String> {
+        fs::create_dir_all(root.join("staging")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("packages")).map_err(|e| e.to_string())?;
+        let path = root.join("extensions.json");
+        let mut records = Vec::new();
+        let mut metadata_error = None;
+        if path.exists() {
+            let result = fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    serde_json::from_slice::<ExtensionsFile>(&bytes).map_err(|e| e.to_string())
+                })
+                .and_then(|file| {
+                    if file.version != STORE_FORMAT_VERSION {
+                        return Err(format!(
+                            "extensions.json has unsupported version {}",
+                            file.version
+                        ));
+                    }
+                    Ok(file.extensions)
+                });
+            match result {
+                Ok(loaded) => records = loaded,
+                Err(error) => {
+                    metadata_error = Some(format!(
+                        "the extension metadata could not be read and will not be overwritten: {error}"
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            root,
+            records,
+            inspections: HashMap::new(),
+            metadata_error,
+        })
+    }
+
+    fn ensure_usable(&self) -> Result<(), String> {
+        if let Some(error) = &self.metadata_error {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
+    pub fn records(&self) -> Result<Vec<ExtensionRecord>, String> {
+        self.ensure_usable()?;
+        Ok(self.records.clone())
+    }
+
+    pub fn record(&self, id: &str) -> Result<Option<ExtensionRecord>, String> {
+        self.ensure_usable()?;
+        Ok(self.records.iter().find(|record| record.id == id).cloned())
+    }
+
+    pub fn put_record(&mut self, record: ExtensionRecord) -> Result<(), String> {
+        self.ensure_usable()?;
+        if let Some(existing) = self
+            .records
+            .iter_mut()
+            .find(|existing| existing.id == record.id)
+        {
+            *existing = record;
+        } else {
+            self.records.push(record);
+        }
+        self.save()
+    }
+
+    pub fn remove_record(&mut self, id: &str) -> Result<Option<ExtensionRecord>, String> {
+        self.ensure_usable()?;
+        let Some(index) = self.records.iter().position(|record| record.id == id) else {
+            return Ok(None);
+        };
+        let record = self.records.remove(index);
+        self.save()?;
+        Ok(Some(record))
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.ensure_usable()?;
+        write_json(
+            &self.root.join("extensions.json"),
+            &ExtensionsFile {
+                version: STORE_FORMAT_VERSION,
+                extensions: self.records.clone(),
+            },
+        )
+    }
+
+    pub fn insert_inspection(&mut self, inspection: Inspection) {
+        self.inspections
+            .insert(inspection.metadata.token.clone(), inspection);
+    }
+
+    pub fn consume_inspection(&mut self, token: &str) -> Result<Inspection, String> {
+        self.inspections.remove(token).ok_or_else(|| {
+            "the inspected package is no longer available; inspect it again".to_owned()
+        })
+    }
+
+    pub fn discard_inspection(&mut self, token: &str) -> Result<(), String> {
+        if !valid_token(token) {
+            return Err("invalid inspection token".to_owned());
+        }
+        if let Some(inspection) = self.inspections.remove(token) {
+            ext_package::remove_tree(&inspection.staged_dir).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn package_root(&self, install_id: &str) -> PathBuf {
+        self.root.join("packages").join(install_id)
+    }
+
+    pub fn slot_path(&self, install_id: &str, slot: u32) -> PathBuf {
+        self.package_root(install_id).join(format!("slot-{slot}"))
+    }
+
+    pub fn active_path(&self, record: &ExtensionRecord) -> PathBuf {
+        self.slot_path(&record.id, record.active_slot)
+    }
+
+    pub fn next_slot(&self, install_id: &str, current: u32) -> u32 {
+        let highest = fs::read_dir(self.package_root(install_id))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                entry
+                    .file_name()
+                    .to_str()?
+                    .strip_prefix("slot-")?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        highest.max(current).saturating_add(1)
+    }
+
+    /// Sweeping is deliberately conservative: every staging tree is orphan
+    /// after a restart, while only the recorded active package slots under
+    /// packages are kept.
+    pub fn sweep_orphans(&self) {
+        // Corrupt metadata is not evidence that every package is orphaned.
+        if self.metadata_error.is_some() {
+            return;
+        }
+        if let Ok(entries) = fs::read_dir(self.root.join("staging")) {
+            for entry in entries.flatten() {
+                ext_package::remove_tree(&entry.path()).ok();
+            }
+        }
+        let keep: Vec<PathBuf> = self
+            .records
+            .iter()
+            .map(|record| self.active_path(record))
+            .collect();
+        ext_package::sweep(&self.root.join("packages"), &keep);
+    }
+}
+
+/// Reads or creates the persistent production controller identifier. The
+/// generated value is lowercase because it is also the deterministic host of
+/// every extension origin derived from record ids.
+pub fn controller_identifier(
+    root: &Path,
+    generate: impl FnOnce() -> String,
+) -> Result<String, String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let path = root.join("controller.json");
+    if path.exists() {
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let file: ControllerFile = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("controller.json could not be read: {e}"))?;
+        if file.version != STORE_FORMAT_VERSION || !valid_uuid(&file.identifier) {
+            return Err("controller.json does not contain a valid version-1 UUID".to_owned());
+        }
+        let lowercase = file.identifier.to_ascii_lowercase();
+        if lowercase != file.identifier {
+            write_json(
+                &path,
+                &ControllerFile {
+                    version: STORE_FORMAT_VERSION,
+                    identifier: lowercase.clone(),
+                },
+            )?;
+        }
+        return Ok(lowercase);
+    }
+    let identifier = generate().to_ascii_lowercase();
+    if !valid_uuid(&identifier) {
+        return Err("the generated controller identifier is not a UUID".to_owned());
+    }
+    write_json(
+        &path,
+        &ControllerFile {
+            version: STORE_FORMAT_VERSION,
+            identifier: identifier.clone(),
+        },
+    )?;
+    Ok(identifier)
+}
+
+fn rejected_package_extension(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "crx" => Some(
+            "CRX extension packages are not supported; choose an unpacked folder or a .zip file",
+        ),
+        "xpi" => Some(
+            "XPI extension packages are not supported; choose an unpacked folder or a .zip file",
+        ),
+        "safariextz" => Some("legacy .safariextz extension packages are not supported"),
+        _ => None,
+    }
+}
+
+/// Stages a user-selected package in the store's quarantine area. Nothing in
+/// this function installs or loads the package.
+pub fn stage_package(
+    root: &Path,
+    source: &Path,
+    token: &str,
+) -> Result<(Inspection, ManifestPolicy), String> {
+    if !valid_token(token) {
+        return Err("internal error: invalid inspection token".to_owned());
+    }
+    if source.as_os_str().is_empty() || !source.is_absolute() {
+        return Err("choose an extension package by its absolute path".to_owned());
+    }
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|_| "the selected extension package does not exist".to_owned())?;
+    let (bytes, source_kind) = if metadata.is_dir() {
+        (ext_package::zip_folder(source)?, "folder".to_owned())
+    } else if metadata.is_file() {
+        if let Some(error) = rejected_package_extension(source) {
+            return Err(error.to_owned());
+        }
+        let is_zip = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+        if !is_zip {
+            return Err(
+                "choose an unpacked extension folder or a .zip file containing manifest.json"
+                    .to_owned(),
+            );
+        }
+        let length = fs::metadata(source).map_err(|e| e.to_string())?.len();
+        if length > ext_package::MAX_ARCHIVE_BYTES {
+            return Err("the archive is larger than 64 MB".to_owned());
+        }
+        let bytes = fs::read(source).map_err(|e| e.to_string())?;
+        (bytes, "zip".to_owned())
+    } else {
+        return Err("choose an unpacked extension folder or a .zip file".to_owned());
+    };
+    if bytes.len() as u64 > ext_package::MAX_ARCHIVE_BYTES {
+        return Err("the archive is larger than 64 MB".to_owned());
+    }
+
+    let staged = root.join("staging").join(token);
+    if staged.exists() {
+        return Err("internal error: inspection token collision".to_owned());
+    }
+    let unpack_result = ext_package::unpack(&bytes, &staged).and_then(|()| {
+        ext_package::validate_tree(&staged)?;
+        Ok(())
+    });
+    if let Err(error) = unpack_result {
+        ext_package::remove_tree(&staged).ok();
+        return Err(error);
+    }
+    let policy = ext_package::validate_tree(&staged)?;
+    let tree_hash = ext_package::tree_sha256(&staged).map_err(|e| e.to_string())?;
+    let inspection = Inspection {
+        metadata: InspectedExtension {
+            token: token.to_owned(),
+            source_kind,
+            source_path: source.to_string_lossy().into_owned(),
+            name: policy.name.clone(),
+            version: policy.version.clone(),
+            required_permissions: policy.required_permissions.clone(),
+            required_host_patterns: policy.required_host_patterns.clone(),
+            optional_permissions: policy.optional_permissions.clone(),
+            optional_host_patterns: policy.optional_host_patterns.clone(),
+            warnings: policy.warnings.clone(),
+            unsupported_features: policy.unsupported_features.clone(),
+            file_count: policy.file_count,
+            byte_size: policy.byte_size,
+            tree_hash,
+        },
+        staged_dir: staged,
+    };
+    Ok((inspection, policy))
+}
+
+/// Revalidates the staged tree hash and moves it into its numbered inactive
+/// slot. The rename is inside one store filesystem and the slot does not
+/// become active in metadata until after a successful load.
+pub fn move_inspection_to_slot(
+    store: &ExtensionStore,
+    inspection: &Inspection,
+    install_id: &str,
+    slot: u32,
+) -> Result<PathBuf, String> {
+    if !valid_token(install_id) {
+        return Err("internal error: invalid extension id".to_owned());
+    }
+    if ext_package::tree_sha256(&inspection.staged_dir).map_err(|e| e.to_string())?
+        != inspection.metadata.tree_hash
+    {
+        ext_package::remove_tree(&inspection.staged_dir).ok();
+        return Err(
+            "the extension changed while you were deciding and was not installed".to_owned(),
+        );
+    }
+    let destination = store.slot_path(install_id, slot);
+    if destination.exists() {
+        return Err("internal error: extension package slot already exists".to_owned());
+    }
+    fs::create_dir_all(store.package_root(install_id)).map_err(|e| e.to_string())?;
+    // As in extraction, macOS refuses to rename a directory whose top is
+    // read-only because its `..` entry changes. Unseal only the top for the
+    // move, then seal it again at the slot root.
+    ext_package::set_mode(&inspection.staged_dir, 0o700).map_err(|e| e.to_string())?;
+    fs::rename(&inspection.staged_dir, &destination).map_err(|e| {
+        ext_package::set_mode(&inspection.staged_dir, 0o555).ok();
+        e.to_string()
+    })?;
+    ext_package::set_mode(&destination, 0o555).map_err(|e| e.to_string())?;
+    Ok(destination)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, slot: u32) -> ExtensionRecord {
+        ExtensionRecord {
+            id: id.to_owned(),
+            name: "Test".to_owned(),
+            version: "1.0".to_owned(),
+            enabled: true,
+            source_kind: "folder".to_owned(),
+            active_slot: slot,
+            required_permissions: vec!["storage".to_owned()],
+            required_host_patterns: vec!["http://127.0.0.1/*".to_owned()],
+            optional_permissions: Vec::new(),
+            optional_host_patterns: Vec::new(),
+            consent_timestamp: 10,
+            installed_at: 10,
+            updated_at: 10,
+            tree_hash: "hash".to_owned(),
+            load_error: None,
+        }
+    }
+
+    fn fixture_folder(root: &Path) -> PathBuf {
+        let folder = root.join("fixture");
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Fixture","version":"1.0","permissions":["storage"]}"#,
+        )
+        .unwrap();
+        folder
+    }
+
+    #[test]
+    fn records_roundtrip_through_atomic_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        let mut store = ExtensionStore::open(store_root.clone()).unwrap();
+        store
+            .put_record(record("01234567-89ab-cdef-0123-456789abcdef", 1))
+            .unwrap();
+        let again = ExtensionStore::open(store_root.clone()).unwrap();
+        assert_eq!(again.records().unwrap().len(), 1);
+        assert_eq!(
+            again.records().unwrap()[0].id,
+            "01234567-89ab-cdef-0123-456789abcdef"
+        );
+        assert!(store_root.join("extensions.json").is_file());
+        assert!(
+            !fs::read_dir(&store_root)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-"))
+        );
+    }
+
+    #[test]
+    fn corrupt_metadata_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        fs::create_dir_all(&store_root).unwrap();
+        fs::write(store_root.join("extensions.json"), b"not json").unwrap();
+        let mut store = ExtensionStore::open(store_root.clone()).unwrap();
+        assert!(store.records().unwrap_err().contains("could not be read"));
+        assert!(
+            store
+                .put_record(record("01234567-89ab-cdef-0123-456789abcdef", 1))
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(store_root.join("extensions.json")).unwrap(),
+            "not json"
+        );
+    }
+
+    #[test]
+    fn controller_identifier_persists_lowercase_and_refuses_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let first = controller_identifier(root.path(), || {
+            "A0D63F36-1111-4222-8333-444455556666".to_owned()
+        })
+        .unwrap();
+        assert_eq!(first, "a0d63f36-1111-4222-8333-444455556666");
+        let second = controller_identifier(root.path(), || {
+            "ffffffff-ffff-ffff-ffff-ffffffffffff".to_owned()
+        })
+        .unwrap();
+        assert_eq!(first, second);
+        fs::write(root.path().join("controller.json"), b"bad").unwrap();
+        assert!(controller_identifier(root.path(), || unreachable!()).is_err());
+    }
+
+    #[test]
+    fn staging_consumption_hash_binds_and_slot_move_is_complete() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        fs::create_dir_all(store_root.join("staging")).unwrap();
+        let source = fixture_folder(root.path());
+        let token = "01234567-89ab-cdef-0123-456789abcdef";
+        let (inspection, _) = stage_package(&store_root, &source, token).unwrap();
+        assert_eq!(inspection.metadata.name, "Fixture");
+        let id = "11234567-89ab-cdef-0123-456789abcdef";
+        let slot = move_inspection_to_slot(
+            &ExtensionStore::open(store_root.clone()).unwrap(),
+            &inspection,
+            id,
+            1,
+        )
+        .unwrap();
+        assert!(slot.join("manifest.json").is_file());
+        assert!(!inspection.staged_dir.exists());
+    }
+
+    #[test]
+    fn a_changed_staged_tree_is_not_installed() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        fs::create_dir_all(store_root.join("staging")).unwrap();
+        let source = fixture_folder(root.path());
+        let token = "01234567-89ab-cdef-0123-456789abcdef";
+        let (inspection, _) = stage_package(&store_root, &source, token).unwrap();
+        ext_package::set_mode(&inspection.staged_dir, 0o700).unwrap();
+        ext_package::set_mode(&inspection.staged_dir.join("manifest.json"), 0o600).unwrap();
+        fs::write(inspection.staged_dir.join("manifest.json"), b"{}").unwrap();
+        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        let error = move_inspection_to_slot(
+            &store,
+            &inspection,
+            "11234567-89ab-cdef-0123-456789abcdef",
+            1,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "the extension changed while you were deciding and was not installed"
+        );
+    }
+
+    #[test]
+    fn startup_sweep_keeps_only_active_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        let mut store = ExtensionStore::open(store_root.clone()).unwrap();
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        store.put_record(record(id, 2)).unwrap();
+        for path in [
+            store.slot_path(id, 1),
+            store.slot_path(id, 2),
+            store.slot_path("orphan", 1),
+            store_root.join("staging/leftover"),
+        ] {
+            fs::create_dir_all(&path).unwrap();
+        }
+        store.sweep_orphans();
+        assert!(!store.slot_path(id, 1).exists());
+        assert!(store.slot_path(id, 2).exists());
+        assert!(!store.package_root("orphan").exists());
+        assert!(!store_root.join("staging/leftover").exists());
+    }
+}
