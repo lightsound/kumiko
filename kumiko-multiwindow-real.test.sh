@@ -121,6 +121,8 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 set +e
+nsh test --target macos --fps -v multiwindow-real-unfocused.test.ts >"$TMPDIR_MW/real-unfocused.log" 2>&1
+unfocused_status=$?
 nsh test --target macos --foreground --filter "foreground native popup" window-popup-matrix.test.ts >"$TMPDIR_MW/popup.log" 2>&1
 popup_status=$?
 nsh test --target macos --filter "popup exposure" window-popup-matrix.test.ts >"$TMPDIR_MW/commands.log" 2>&1
@@ -129,16 +131,18 @@ nsh test --target macos --foreground --fps -v multiwindow-real.test.ts >"$TMPDIR
 real_status=$?
 set -e
 
+echo "=== multiwindow placement/teardown/autosleep (real macOS, background) ==="
+cat "$TMPDIR_MW/real-unfocused.log"
 echo "=== multiwindow popup matrix (real macOS) ==="
 cat "$TMPDIR_MW/popup.log"
 echo "=== multiwindow popup command routing (real macOS) ==="
 cat "$TMPDIR_MW/commands.log"
-echo "=== multiwindow lifecycle/placement/autosleep (real macOS) ==="
+echo "=== multiwindow focus/ownership lifecycle (real macOS, foreground) ==="
 cat "$TMPDIR_MW/real.log"
 
 memory_status=0
-if [ "$real_status" -eq 0 ]; then
-  python3 - "$TMPDIR_MW/real.log" <<'PYEOF' || memory_status=$?
+if [ "$unfocused_status" -eq 0 ]; then
+  python3 - "$TMPDIR_MW/real-unfocused.log" <<'PYEOF' || memory_status=$?
 import re
 import sys
 
@@ -193,12 +197,13 @@ if delta > 16.0:
 PYEOF
 fi
 
+cp "$TMPDIR_MW/real-unfocused.log" /tmp/kumiko-m9-multiwindow-real-unfocused.log
 cp "$TMPDIR_MW/popup.log" /tmp/kumiko-m9-popup-real.log
 cp "$TMPDIR_MW/commands.log" /tmp/kumiko-m9-popup-commands.log
 cp "$TMPDIR_MW/real.log" /tmp/kumiko-m9-multiwindow-real.log
 
-if [ "$popup_status" -ne 0 ] || [ "$commands_status" -ne 0 ] || [ "$real_status" -ne 0 ] || [ "$memory_status" -ne 0 ]; then
-  echo "MULTIWINDOW REAL FAIL popup=$popup_status commands=$commands_status real=$real_status memory=$memory_status" >&2
+if [ "$unfocused_status" -ne 0 ] || [ "$popup_status" -ne 0 ] || [ "$commands_status" -ne 0 ] || [ "$real_status" -ne 0 ] || [ "$memory_status" -ne 0 ]; then
+  echo "MULTIWINDOW REAL FAIL unfocused=$unfocused_status popup=$popup_status commands=$commands_status real=$real_status memory=$memory_status" >&2
   exit 1
 fi
 

@@ -39,6 +39,7 @@
     "window-lifecycle-model.test.ts",
     "menu-routing.test.ts",
     "multiwindow-real.test.ts",
+    "multiwindow-real-unfocused.test.ts",
     "multiwindow-test-fixtures.ts",
     "window-popup-matrix.harness.tsx",
     "window-popup-matrix.test.ts",
