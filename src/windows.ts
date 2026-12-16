@@ -2,7 +2,7 @@ import { batch, signal, type Signal } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import { Window, focusedWindow, type WindowRef } from "nsh/desktop";
 import {
-  forgetTabMru, isIncognitoTab, tabIdOf, tabLoadErrors, tabs, tabOwners,
+  forgetTabMru, isIncognitoTab, sleepingTabIdsOf, tabIdOf, tabLoadErrors, tabs, tabOwners,
   type TabEntity, type TabLoadError,
 } from "./state";
 import { walkNodes, type TabsNode, type Tree } from "./tree";
@@ -396,7 +396,7 @@ function liveOwnershipInput(): OwnershipNormalizationInput {
     windows: orderedWindowModels().map((model) => ({ id: model.id, layout: model.layout() })),
     owners: tabOwners(),
     tabIds: new Set(Object.keys(entities)),
-    sleepingTabIds: new Set(Object.values(entities).filter((tab) => tab.sleeping).map((tab) => tab.id)),
+    sleepingTabIds: sleepingTabIdsOf(entities),
   };
 }
 

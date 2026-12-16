@@ -69,6 +69,10 @@ export const booted = signal(false);
 export const panelKey = (tabId: string) => `tab:${tabId}`;
 export const tabIdOf = (key: string) => (key.startsWith("tab:") ? key.slice(4) : null);
 
+export function sleepingTabIdsOf(entities: Readonly<Record<string, Pick<TabEntity, "id" | "sleeping">>>): Set<string> {
+  return new Set(Object.values(entities).filter((tab) => tab.sleeping).map((tab) => tab.id));
+}
+
 let seq = 1;
 export const newId = () => `${Date.now().toString(36)}-${seq++}`;
 

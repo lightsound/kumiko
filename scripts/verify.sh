@@ -76,11 +76,14 @@ browser shell
   src/state.ts               entities and root signals
   src/tree.ts                pure dock-layout tree operations
   src/persist.ts             session snapshot, v4/v5 migration, incognito scrubbing
+  windows-properties.test.ts seeded ownership/layout/persistence invariants
 
 windows and close protection
   src/windows.ts             window registry, tab ownership, layout normalization
   src/window-lifecycle.tsx   open/close/reopen lifecycle
   src/closeflow.ts           beforeunload batch state machine
+  closeflow-properties.test.ts
+                              seeded closeflow model/property invariants
   ext/kumiko-native/src/webview/close_probe.rs
                               native beforeunload probe
 
