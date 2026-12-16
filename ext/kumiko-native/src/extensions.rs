@@ -33,6 +33,7 @@ mod mutation_denial;
 mod objc_collections;
 mod pending_load;
 mod random_uuid;
+mod runtime_bootstrap;
 mod services;
 mod set_enabled;
 mod signatures;
@@ -57,10 +58,10 @@ use inspect::{discard_inspection_impl, inspect_impl};
 use install::install_impl;
 use objc_collections::object_description;
 use pending_load::{LoadGeneration, claim_pending_entry, invalidate_pending_entry};
-use random_uuid::random_uuid;
+use runtime_bootstrap::ensure_runtime;
 use services::{list_records, lock_services, services_result, services_result_mut, set_load_error};
 use set_enabled::set_enabled_impl;
-use signatures::{adopt_webextension_protocols, signature_report};
+use signatures::signature_report;
 pub(crate) use tab_registration::{
     note_navigation_state, register_tab, set_tab_active, set_tab_order, unregister_tab,
 };
@@ -73,10 +74,10 @@ use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, msg_send,
-    rc::{Allocated, Retained},
+    rc::Retained,
     runtime::{AnyObject, AnyProtocol, Bool},
 };
-use objc2_foundation::{NSString, NSURL, NSUUID};
+use objc2_foundation::{NSString, NSURL};
 use serde_json::json;
 
 use crate::extension_store::{self, ExtensionRecord, InspectedExtension, Inspection};
@@ -189,82 +190,6 @@ fn nsh_json() -> Option<serde_json::Value> {
 
 thread_local! {
     static EXTENSION_RUNTIME: RefCell<Option<ExtensionRuntime>> = const { RefCell::new(None) };
-}
-
-fn controller_identifier_for_runtime() -> Result<String, String> {
-    let root = services_result(|services| services.root.clone())?;
-    // Fixture mode uses the same controller.json persistence mechanism as
-    // production, seeded with the fixed test UUID so the autoloaded fixture's
-    // WebKit data does not multiply across harness runs. Production generates
-    // a random identity once and then keeps reading it back.
-    let generated = if test_fixture_configured() {
-        TEST_CONTROLLER_IDENTIFIER.to_ascii_lowercase()
-    } else {
-        random_uuid()?
-    };
-    extension_store::controller_identifier(&root, || generated)
-}
-
-fn ensure_runtime() -> Result<(), String> {
-    if EXTENSION_RUNTIME.with(|slot| slot.borrow().is_some()) {
-        return Ok(());
-    }
-    let Some(mtm) = MainThreadMarker::new() else {
-        return Err("WKWebExtension setup must run on the main thread".into());
-    };
-    if !web_extension_available() {
-        return Err("WKWebExtension is unavailable on this macOS version".into());
-    }
-    let (tab_protocol, window_protocol) = adopt_webextension_protocols();
-    if !tab_protocol || !window_protocol {
-        return Err("WKWebExtension tab/window runtime protocols are unavailable".into());
-    }
-
-    // SAFETY: every selector below is documented public WKWebExtension API,
-    // reached dynamically only after the macOS 15.4 classes were found. All
-    // objects live and are used on the main thread.
-    unsafe {
-        let identifier = controller_identifier_for_runtime()?;
-        let uuid = NSUUID::from_string(&NSString::from_str(&identifier))
-            .ok_or_else(|| "the extension controller identifier is not a valid UUID".to_owned())?;
-        let configuration: Option<Retained<AnyObject>> = msg_send![
-            class(c"WKWebExtensionControllerConfiguration").expect("checked above"),
-            configurationWithIdentifier: &*uuid
-        ];
-        let Some(configuration) = configuration else {
-            return Err("WKWebExtensionControllerConfiguration could not be created".into());
-        };
-        let alloc: Allocated<AnyObject> = msg_send![
-            class(c"WKWebExtensionController").expect("checked above"),
-            alloc
-        ];
-        let controller: Retained<AnyObject> =
-            msg_send![alloc, initWithConfiguration: &*configuration];
-
-        let registry = Rc::new(TabRegistry::new());
-        let window = KumikoExtensionWindow::new(mtm, registry.clone());
-        let delegate = KumikoExtensionControllerDelegate::new(mtm, &window);
-        let _: () = msg_send![&controller, setDelegate: &*delegate];
-        let _: () = msg_send![&controller, didOpenWindow: &*window];
-        let _: () = msg_send![&controller, didFocusWindow: &*window];
-
-        EXTENSION_RUNTIME.with(|slot| {
-            *slot.borrow_mut() = Some(ExtensionRuntime {
-                configuration,
-                controller,
-                controller_identifier: identifier,
-                window,
-                delegate,
-                registry,
-                fixture: FixtureState::missing(),
-                created: Instant::now(),
-                next_generation: 0,
-                loaded: HashMap::new(),
-                pending: HashMap::new(),
-            });
-        });
-    }
-    Ok(())
 }
 
 fn run_on_main<T, F>(work: F) -> Result<T, String>
