@@ -23,6 +23,7 @@ mod mutation_denial;
 mod objc_collections;
 mod pending_load;
 mod signatures;
+mod unsupported_apis;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use grants::{grant_requested_match_patterns, grant_requested_permissions};
@@ -34,6 +35,7 @@ use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
 use signatures::{adopt_webextension_protocols, signature_report};
+use unsupported_apis::{apply_unsupported_apis, unsupported_apis_for_context};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -44,7 +46,7 @@ use objc2::{
     runtime::{AnyObject, AnyProtocol, Bool},
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSURL, NSUUID,
+    NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSUUID,
 };
 use serde_json::json;
 
@@ -784,51 +786,6 @@ where
     receiver
         .recv()
         .map_err(|error| format!("main-thread extension action did not complete: {error}"))?
-}
-
-fn unsupported_apis_for_context() -> Vec<String> {
-    // The comma-separated override exists only so the real-macOS fixture can
-    // measure WebKit's documented unsupportedAPIs behavior empirically. It is
-    // read only in fixture mode; production always uses the compiled mask.
-    if test_fixture_configured()
-        && let Ok(configured) = std::env::var(TEST_UNSUPPORTED_APIS_ENV)
-    {
-        return configured
-            .split(',')
-            .map(str::trim)
-            .filter(|entry| !entry.is_empty())
-            .map(str::to_owned)
-            .collect();
-    }
-    PRODUCTION_UNSUPPORTED_APIS
-        .iter()
-        .map(|entry| (*entry).to_owned())
-        .collect()
-}
-
-/// Applies the context's unsupported-API mask before loading. Every string is
-/// passed exactly as documented for `WKWebExtensionContext.unsupportedAPIs`;
-/// WebKit silently ignores entries it does not support masking.
-///
-/// # Safety
-///
-/// `context` must be a live, not-yet-loaded WKWebExtensionContext on the main
-/// thread.
-unsafe fn apply_unsupported_apis(context: &AnyObject) {
-    let unsupported = unsupported_apis_for_context();
-    if unsupported.is_empty() {
-        return;
-    }
-    let strings: Vec<Retained<NSString>> = unsupported
-        .iter()
-        .map(|entry| NSString::from_str(entry))
-        .collect();
-    let set = NSSet::from_retained_slice(&strings);
-    // SAFETY: documented WKWebExtensionContext.unsupportedAPIs, set before
-    // load as the header requires.
-    unsafe {
-        let _: () = msg_send![context, setUnsupportedAPIs: &*set];
-    }
 }
 
 fn fixture_env_value(name: &str) -> Option<String> {
