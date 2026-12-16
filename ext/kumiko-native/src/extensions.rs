@@ -20,6 +20,7 @@ use std::{
 mod adapters;
 mod context_lifecycle;
 mod context_tab_state;
+mod controller_configuration;
 mod data_deletion;
 mod data_dir;
 mod diagnostics;
@@ -47,6 +48,9 @@ pub(crate) use adapters::{
 };
 use context_lifecycle::{prepare_and_load_context, unload_extension_on_main};
 use context_tab_state::{close_context_tab_state, sync_context_tab_state};
+pub(crate) use controller_configuration::{
+    attach_to_configuration, configuration_matches_controller,
+};
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use fixture::start_fixture_load;
 use inspect::{discard_inspection_impl, inspect_impl};
@@ -627,45 +631,6 @@ pub(crate) fn initialize_from_environment() {
         if let Err(error) = run_on_main(move || start_fixture_load(path)) {
             log::error!("kumiko/extensions: fixture initialization failed: {error}");
         }
-    }
-}
-
-fn current_controller() -> Option<Retained<AnyObject>> {
-    EXTENSION_RUNTIME.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|runtime| runtime.controller.clone())
-    })
-}
-
-/// Attaches the process-wide controller to a normal persistent webview
-/// configuration. Without a runtime this is a no-op, preserving the existing
-/// prewarm/component behavior exactly.
-pub(crate) fn attach_to_configuration(config: &AnyObject) {
-    if MainThreadMarker::new().is_none() {
-        return;
-    }
-    let Some(controller) = current_controller() else {
-        return;
-    };
-    // SAFETY: documented WKWebViewConfiguration.webExtensionController
-    // (macOS 15.4+); both objects are main-thread objects and the dynamic
-    // classes were availability-checked when the controller was created.
-    unsafe {
-        let _: () = msg_send![config, setWebExtensionController: &*controller];
-    }
-}
-
-/// Whether `config` already carries this process's active controller. If no
-/// controller exists, any prewarmed ordinary configuration remains suitable.
-pub(crate) fn configuration_matches_controller(config: &AnyObject) -> bool {
-    let Some(controller) = current_controller() else {
-        return true;
-    };
-    // SAFETY: documented WKWebViewConfiguration.webExtensionController.
-    unsafe {
-        let configured: Option<Retained<AnyObject>> = msg_send![config, webExtensionController];
-        configured.is_some_and(|configured| std::ptr::eq(&*configured, &*controller))
     }
 }
 
