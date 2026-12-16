@@ -23,6 +23,7 @@ mod grants;
 mod mutation_denial;
 mod objc_collections;
 mod pending_load;
+mod random_uuid;
 mod signatures;
 mod unsupported_apis;
 
@@ -36,6 +37,7 @@ use objc_collections::{
 use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
+use random_uuid::random_uuid;
 use signatures::{adopt_webextension_protocols, signature_report};
 use unsupported_apis::{apply_unsupported_apis, unsupported_apis_for_context};
 
@@ -529,35 +531,6 @@ struct ExtensionServices {
 
 static SERVICES: OnceLock<Mutex<Result<ExtensionServices, String>>> = OnceLock::new();
 static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
-
-fn random_uuid() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| format!("a random extension id could not be generated: {error}"))?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        bytes[0],
-        bytes[1],
-        bytes[2],
-        bytes[3],
-        bytes[4],
-        bytes[5],
-        bytes[6],
-        bytes[7],
-        bytes[8],
-        bytes[9],
-        bytes[10],
-        bytes[11],
-        bytes[12],
-        bytes[13],
-        bytes[14],
-        bytes[15]
-    ))
-}
 
 fn nsh_json() -> Option<serde_json::Value> {
     include_str!("../../../nsh.json")
