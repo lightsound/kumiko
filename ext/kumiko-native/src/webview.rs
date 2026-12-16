@@ -17,6 +17,7 @@ mod filter_convert;
 mod geolocation;
 mod input;
 mod navigation_policy;
+mod navigation_state;
 mod notification;
 mod pdf;
 mod permissions;
@@ -31,6 +32,7 @@ use navigation_policy::{
     admit_window_creation, blocks_top_level_scheme, bridge_message_opens_tab, file_credit_key,
     file_read_scope, insecure_exception_key, js_string,
 };
+use navigation_state::{extension_property_bits, navigation_state, web_loading, web_url};
 use notification::WebNotifications;
 use permissions::{PermissionKind, SitePermissions};
 pub(crate) use prewarm::prewarm_later;
@@ -61,79 +63,6 @@ use zeroize::Zeroizing;
 
 /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
 const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.webkit.messageHandlers.nsh.postMessage(String(data)); } };";
-
-/// The current absolute URL of a WKWebView, or an empty string.
-fn web_url(web: &AnyObject) -> String {
-    // SAFETY: WKWebView's documented URL getter.
-    let url: Option<Retained<NSURL>> = unsafe { msg_send![web, URL] };
-    url.and_then(|u| u.absoluteString())
-        .map(|s| s.to_string())
-        .unwrap_or_default()
-}
-
-/// Whether WebKit still considers the webview's main navigation in flight.
-fn web_loading(web: &AnyObject) -> bool {
-    // SAFETY: WKWebView's documented isLoading getter.
-    let loading: Bool = unsafe { msg_send![web, isLoading] };
-    loading.as_bool()
-}
-
-/// Whether the webview's website data store writes data to disk. A missing
-/// store is reported as persistent: diagnostics must fail closed, never give
-/// a false incognito positive.
-fn data_store_persistent(web: &AnyObject) -> bool {
-    // SAFETY: WKWebView.configuration, WKWebViewConfiguration.websiteDataStore
-    // and WKWebsiteDataStore.isPersistent are documented public API.
-    unsafe {
-        let config: Retained<AnyObject> = msg_send![web, configuration];
-        let store: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
-        let Some(store) = store else { return true };
-        let persistent: Bool = msg_send![&store, isPersistent];
-        persistent.as_bool()
-    }
-}
-
-/// Navigation state of a WKWebView plus kumiko-only creation diagnostics.
-fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: bool) -> JsonValue {
-    // SAFETY: WKWebView getters.
-    let (title, back, forward) = unsafe {
-        let title: Option<Retained<NSString>> = msg_send![web, title];
-        let back: Bool = msg_send![web, canGoBack];
-        let forward: Bool = msg_send![web, canGoForward];
-        (title, back.as_bool(), forward.as_bool())
-    };
-    json!({
-        "url": web_url(web),
-        "title": title.map(|t| t.to_string()).unwrap_or_default(),
-        "loading": loading,
-        "canGoBack": back,
-        "canGoForward": forward,
-        "dataStorePersistent": data_store_persistent(web),
-        "prewarmAdopted": prewarm_adopted,
-    })
-}
-
-/// Extension property bits for one deduplicated navigation-state transition.
-/// `canGoBack`, persistence and prewarm diagnostics are webview-chrome state,
-/// not extension tab properties, so they deliberately produce no bits.
-fn extension_property_bits(previous: Option<&JsonValue>, current: &JsonValue) -> usize {
-    let Some(previous) = previous else {
-        return extensions::TAB_CHANGED_LOADING
-            | extensions::TAB_CHANGED_TITLE
-            | extensions::TAB_CHANGED_URL;
-    };
-    let mut bits = 0;
-    if previous.get("loading") != current.get("loading") {
-        bits |= extensions::TAB_CHANGED_LOADING;
-    }
-    if previous.get("title") != current.get("title") {
-        bits |= extensions::TAB_CHANGED_TITLE;
-    }
-    if previous.get("url") != current.get("url") {
-        bits |= extensions::TAB_CHANGED_URL;
-    }
-    bits
-}
 
 struct KumikoWebIvars {
     cx: ComponentContext,
