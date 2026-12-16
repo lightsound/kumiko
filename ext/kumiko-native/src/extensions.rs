@@ -21,6 +21,7 @@ mod data_deletion;
 mod data_dir;
 mod diagnostics;
 mod grants;
+mod inspect;
 mod inspection_parse;
 mod install;
 mod mutation_denial;
@@ -36,7 +37,7 @@ mod update;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use grants::{grant_requested_match_patterns, grant_requested_permissions};
-use inspection_parse::parse_extension_for_inspection;
+use inspect::{discard_inspection_impl, inspect_impl};
 use install::install_impl;
 use mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
 use objc_collections::{array_objects, object_description, set_objects};
@@ -1073,60 +1074,6 @@ fn consume_inspection(token: &str) -> Result<Inspection, String> {
         return Err("invalid inspection token".to_owned());
     }
     services_result_mut(|services| services.store.consume_inspection(token))
-}
-
-fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
-    let source = PathBuf::from(path);
-    let token = random_uuid()?;
-    let root = services_result(|services| services.root.clone())?;
-    let (mut inspection, _) = extension_store::stage_package(&root, &source, &token)?;
-    let parsed = match parse_extension_for_inspection(&inspection.staged_dir) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            crate::ext_package::remove_tree(&inspection.staged_dir).ok();
-            return Err(format!(
-                "WebKit could not parse the extension package: {error}"
-            ));
-        }
-    };
-    if parsed.all_urls_matches_file
-        && (parsed
-            .required_host_patterns
-            .iter()
-            .chain(parsed.optional_host_patterns.iter())
-            .any(|pattern| pattern == "<all_urls>")
-            || inspection
-                .metadata
-                .required_host_patterns
-                .iter()
-                .chain(inspection.metadata.optional_host_patterns.iter())
-                .any(|pattern| pattern == "<all_urls>"))
-    {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
-        return Err(
-            "<all_urls> includes file-scheme access in this WebKit and is not supported".to_owned(),
-        );
-    }
-    inspection.metadata.name = parsed
-        .display_name
-        .unwrap_or_else(|| inspection.metadata.name.clone());
-    inspection.metadata.version = parsed
-        .display_version
-        .unwrap_or_else(|| inspection.metadata.version.clone());
-    inspection.metadata.required_permissions = parsed.required_permissions;
-    inspection.metadata.required_host_patterns = parsed.required_host_patterns;
-    inspection.metadata.optional_permissions = parsed.optional_permissions;
-    inspection.metadata.optional_host_patterns = parsed.optional_host_patterns;
-    let metadata = inspection.metadata.clone();
-    services_result_mut(|services| {
-        services.store.insert_inspection(inspection);
-        Ok(())
-    })?;
-    Ok(metadata)
-}
-
-fn discard_inspection_impl(token: String) -> Result<(), String> {
-    services_result_mut(|services| services.store.discard_inspection(&token))
 }
 
 fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String> {
