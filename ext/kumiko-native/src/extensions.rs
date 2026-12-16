@@ -19,10 +19,12 @@ use std::{
 };
 
 mod diagnostics;
+mod mutation_denial;
 mod pending_load;
 mod signatures;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
+use mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
 use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
@@ -218,42 +220,6 @@ impl KumikoExtensionWindow {
         // SAFETY: NSObject's designated initializer on a newly allocated object.
         unsafe { msg_send![super(this), init] }
     }
-}
-
-/// The error every extension-driven browser mutation is answered with.
-/// Kumiko's extension integration is read-only by design: extension code can
-/// observe the tab model but must never drive it. Simply omitting the mutation
-/// methods of `WKWebExtensionTab` is not enough, because WebKit documents a
-/// direct `WKWebView` fallback for the navigation/reload/zoom methods when the
-/// adapter does not implement them — and this adapter vends its real web view
-/// through `webViewForWebExtensionContext:`. Implementing them as explicit
-/// denials closes that fallback: WebKit calls the method, the completion
-/// handler answers with this error, the extension API promise rejects and the
-/// browser is never touched.
-fn mutation_denied_error() -> Retained<NSError> {
-    // SAFETY: documented public NSError construction; the domain is a static
-    // string and NSError copies it.
-    NSError::new(1, &NSString::from_str("KumikoWebExtensionMutationDenied"))
-}
-
-/// Answers one mutation completion handler with the denial error. The
-/// documented contract for these methods requires the completion handler to
-/// be called exactly once.
-fn deny_browser_mutation(completion: &block2::Block<dyn Fn(*mut AnyObject)>) {
-    let error = mutation_denied_error();
-    completion.call((&*error as *const NSError as *mut AnyObject,));
-}
-
-/// Answers the snapshot completion handler with no image and the denial
-/// error. Capturing the visible tab is an exfiltration surface rather than a
-/// mutation, but it is closed for the same reason: the documented fallback
-/// would otherwise read pixel content straight out of the real web view.
-fn deny_snapshot_capture(completion: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>) {
-    let error = mutation_denied_error();
-    completion.call((
-        std::ptr::null_mut(),
-        &*error as *const NSError as *mut AnyObject,
-    ));
 }
 
 pub struct KumikoExtensionTabIvars {
