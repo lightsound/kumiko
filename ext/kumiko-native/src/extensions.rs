@@ -11,7 +11,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::{CStr, c_char},
+    ffi::CStr,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Mutex, OnceLock, mpsc},
@@ -19,10 +19,12 @@ use std::{
 };
 
 mod pending_load;
+mod signatures;
 
 use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
+use signatures::signature_report;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -30,8 +32,7 @@ use nsh_core::prelude::*;
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send,
     rc::{Allocated, Retained, Weak},
-    runtime::{AnyClass, AnyObject, AnyProtocol, Bool, Sel},
-    sel,
+    runtime::{AnyClass, AnyObject, AnyProtocol, Bool},
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSURL, NSUUID,
@@ -2464,219 +2465,6 @@ pub(crate) fn note_navigation_state(web: &AnyObject, properties: usize) {
             ];
         }
     });
-}
-
-fn encoding_string(types: *const c_char) -> String {
-    if types.is_null() {
-        return "missing".into();
-    }
-    // SAFETY: runtime method type strings are NUL-terminated and live for
-    // the lifetime of the method/protocol.
-    unsafe { CStr::from_ptr(types) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn class_method_encoding(cls: &AnyClass, selector: Sel) -> String {
-    // SAFETY: documented Objective-C runtime introspection on a live class.
-    unsafe {
-        let method = ffi::class_getInstanceMethod(cls, selector);
-        if method.is_null() {
-            return "missing".into();
-        }
-        encoding_string(ffi::method_getTypeEncoding(method))
-    }
-}
-
-fn protocol_method_encoding(protocol: &AnyProtocol, selector: Sel) -> String {
-    // SAFETY: documented Objective-C runtime introspection. These protocol
-    // methods are optional instance methods.
-    let description =
-        unsafe { ffi::protocol_getMethodDescription(protocol, selector, Bool::NO, Bool::YES) };
-    encoding_string(description.types)
-}
-
-/// Objective-C method type strings recorded by `class_addMethod` are compact
-/// (`@@:@`), while protocol introspection carries layout offsets
-/// (`@24@0:8@16`). The offsets are runtime metadata, not part of the ABI type
-/// signature, so compare the type atoms rather than the decimal layout text.
-fn normalized_encoding(encoding: &str) -> String {
-    encoding
-        .chars()
-        .filter(|character| !character.is_ascii_digit())
-        .collect()
-}
-
-fn signature_line(
-    owner: &str,
-    name: &str,
-    cls: &AnyClass,
-    protocol: Option<&AnyProtocol>,
-    selector: Sel,
-) -> String {
-    let actual = class_method_encoding(cls, selector);
-    let expected = protocol.map_or("protocol-unavailable".to_owned(), |protocol| {
-        protocol_method_encoding(protocol, selector)
-    });
-    let conforms = protocol.map_or("duck-typed".to_owned(), |protocol| {
-        cls.conforms_to(protocol).to_string()
-    });
-    let matches = protocol.map_or("duck-typed".to_owned(), |_| {
-        (normalized_encoding(&actual) == normalized_encoding(&expected)).to_string()
-    });
-    format!(
-        "{owner}.{name}: actual={actual} protocol={expected} match={matches} conforms={conforms}"
-    )
-}
-
-fn signature_report() -> Vec<String> {
-    let tab_protocol = AnyProtocol::get(c"WKWebExtensionTab");
-    let window_protocol = AnyProtocol::get(c"WKWebExtensionWindow");
-    let tab = KumikoExtensionTab::class();
-    let window = KumikoExtensionWindow::class();
-    let delegate = KumikoExtensionControllerDelegate::class();
-    vec![
-        signature_line(
-            "tab",
-            "windowForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(windowForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "indexInWindowForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(indexInWindowForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "webViewForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(webViewForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "titleForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(titleForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "urlForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(urlForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "isLoadingCompleteForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(isLoadingCompleteForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "isSelectedForWebExtensionContext:",
-            tab,
-            tab_protocol,
-            sel!(isSelectedForWebExtensionContext:),
-        ),
-        signature_line(
-            "tab",
-            "loadURL:forWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(loadURL:forWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "tab",
-            "reloadFromOrigin:forWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(reloadFromOrigin:forWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "tab",
-            "goBackForWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(goBackForWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "tab",
-            "goForwardForWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(goForwardForWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "tab",
-            "setZoomFactor:forWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(setZoomFactor:forWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "tab",
-            "takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:",
-            tab,
-            tab_protocol,
-            sel!(takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:),
-        ),
-        signature_line(
-            "window",
-            "tabsForWebExtensionContext:",
-            window,
-            window_protocol,
-            sel!(tabsForWebExtensionContext:),
-        ),
-        signature_line(
-            "window",
-            "activeTabForWebExtensionContext:",
-            window,
-            window_protocol,
-            sel!(activeTabForWebExtensionContext:),
-        ),
-        signature_line(
-            "window",
-            "windowTypeForWebExtensionContext:",
-            window,
-            window_protocol,
-            sel!(windowTypeForWebExtensionContext:),
-        ),
-        signature_line(
-            "window",
-            "windowStateForWebExtensionContext:",
-            window,
-            window_protocol,
-            sel!(windowStateForWebExtensionContext:),
-        ),
-        signature_line(
-            "window",
-            "isPrivateForWebExtensionContext:",
-            window,
-            window_protocol,
-            sel!(isPrivateForWebExtensionContext:),
-        ),
-        signature_line(
-            "delegate",
-            "webExtensionController:openWindowsForExtensionContext:",
-            delegate,
-            None,
-            sel!(webExtensionController:openWindowsForExtensionContext:),
-        ),
-        signature_line(
-            "delegate",
-            "webExtensionController:focusedWindowForExtensionContext:",
-            delegate,
-            None,
-            sel!(webExtensionController:focusedWindowForExtensionContext:),
-        ),
-    ]
 }
 
 fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
