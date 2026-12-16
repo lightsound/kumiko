@@ -8,7 +8,8 @@ import {
   tabs, spaces, allGroupsInCenter, centerOf, findGroupOfPanel, panelKey, tabIdOf,
   moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites, reorderSpaces,
 } from "./store";
-import type { Space } from "./store";
+import type { Space, TabEntity } from "./store";
+import type { TabsTree } from "./tree";
 import { windowModels, type WindowId } from "./windows";
 
 export interface WindowDragRegistry {
@@ -198,27 +199,38 @@ async function measureRegisteredRefs<T extends { id: string }>(entities: T[], re
   );
 }
 
-async function measureRows(tabId: string, spaceId: string, refs: Map<string, ViewRef>): Promise<RowMeasurements> {
-  const empty = { metrics: [], span: { top: 0, bottom: 0 } };
+// the rows of the list the drag measures: a favorite drag targets the normal
+// section because that is the list it would join; anything else measures its
+// own kind. null when the dragged tab itself is gone from the store
+function dragSectionRows(tabId: string, spaceId: string): TabEntity[] | null {
   const t = tabs()[tabId];
-  if (!t) return empty;
-  const kind = t.kind;
-  const targetKind = kind === "favorite" ? "normal" : kind;
-  const rows = Object.values(tabs())
+  if (!t) return null;
+  const targetKind = t.kind === "favorite" ? "normal" : t.kind;
+  return Object.values(tabs())
     .filter((x) => x.kind === targetKind && x.spaceId === spaceId)
     .sort((a, b) => a.order - b.order);
+}
+
+// row pitch from the first positive gap (rows are uniform), 30 as fallback
+function uniformRowPitch(tops: readonly { top: number }[]): number {
+  for (let i = 1; i < tops.length; i++) {
+    const d = tops[i].top - tops[i - 1].top;
+    if (d > 8) return d;
+  }
+  return 30;
+}
+
+async function measureRows(tabId: string, spaceId: string, refs: Map<string, ViewRef>): Promise<RowMeasurements> {
+  const empty = { metrics: [], span: { top: 0, bottom: 0 } };
+  const rows = dragSectionRows(tabId, spaceId);
+  if (!rows) return empty;
   const ms = await measureRegisteredRefs(rows, refs);
   const tops: { id: string; top: number }[] = [];
   rows.forEach((r, i) => {
     const m = ms[i];
     if (m && m.pagePosition && isFinite(m.pagePosition.y)) tops.push({ id: r.id, top: m.pagePosition.y });
   });
-  // row pitch from the first positive gap (rows are uniform), 30 as fallback
-  let pitch = 30;
-  for (let i = 1; i < tops.length; i++) {
-    const d = tops[i].top - tops[i - 1].top;
-    if (d > 8) { pitch = d; break; }
-  }
+  const pitch = uniformRowPitch(tops);
   return {
     metrics: tops.map((r) => ({ ...r, mid: r.top + pitch / 2 })),
     span: {
@@ -273,28 +285,45 @@ function hitTestReorder(geometry: TabDragGeometry, x: number, y: number, tabId: 
   return { section: "normal", index };
 }
 
+// measure() positions are valid but sizes come out NaN, so a view's rect is
+// measured as the span between its root and a probe pinned to its bottom-right
+function probeSpanRect(root: { x: number; y: number }, probe: { x: number; y: number }): DragRect | null {
+  const w = probe.x - root.x;
+  const h = probe.y - root.y;
+  if (w > 4 && h > 4) return { x: root.x, y: root.y, w, h };
+  return null;
+}
+
+async function measureProbeRect(root: ViewRef | null, probe: ViewRef | null): Promise<DragRect | null> {
+  if (!root || !probe) return null;
+  try {
+    const [m, p] = await Promise.all([root.measure(), probe.measure()]);
+    if (!m || !p) return null;
+    return probeSpanRect(m.pagePosition, p.pagePosition);
+  } catch {}
+  return null;
+}
+
+// the tab a group's viewport is measured from: the active panel, clamped into
+// the panel list — empty groups and tool panels have no viewport to measure
+function activeTabIdOfGroup(g: TabsTree): string | null {
+  const keys = (g.panels ?? []) as string[];
+  const active = keys[Math.min(g.activeIndex ?? 0, keys.length - 1)];
+  return active ? tabIdOf(active) : null;
+}
+
+async function measureGroupViewport(g: TabsTree, registry: WindowDragRegistry): Promise<DragRect | null> {
+  const tid = activeTabIdOfGroup(g);
+  if (!tid) return null;
+  return measureProbeRect(registry.viewportRootRefs.get(tid) ?? null, registry.viewportProbeRefs.get(tid) ?? null);
+}
+
 async function measureViewports(currentLayout: DockAreaLayout | null, registry: WindowDragRegistry) {
   const out = new Map<number, DragRect>();
   if (!currentLayout) return out;
   for (const g of allGroupsInCenter(currentLayout)) {
-    const keys = (g.panels ?? []) as string[];
-    const active = keys[Math.min(g.activeIndex ?? 0, keys.length - 1)];
-    const tid = active ? tabIdOf(active) : null;
-    const ref = tid ? registry.viewportRootRefs.get(tid) : null;
-    if (!ref || !tid) continue;
-    try {
-      const probe = registry.viewportProbeRefs.get(tid);
-      if (!probe) continue;
-      const [m, p] = await Promise.all([ref.measure(), probe.measure()]);
-      if (m && p) {
-        const w = p.pagePosition.x - m.pagePosition.x;
-        const h = p.pagePosition.y - m.pagePosition.y;
-        if (w > 4 && h > 4) {
-          out.set(g.id, { x: m.pagePosition.x, y: m.pagePosition.y, w, h });
-        }
-      }
-    } catch {
-    }
+    const rect = await measureGroupViewport(g, registry);
+    if (rect) out.set(g.id, rect);
   }
   return out;
 }
@@ -340,20 +369,6 @@ function hitTestViewport(geometry: TabDragGeometry, x: number, y: number, tabId:
     const kind = viewportZoneKind((x - r.x) / r.w, (y - r.y) / r.h);
     return { groupId, kind, rect: viewportZoneRect(r, kind) };
   }
-  return null;
-}
-
-// measure() positions are valid but sizes come out NaN, so a view's rect is
-// measured as the span between its root and a probe pinned to its bottom-right
-async function measureProbeRect(root: ViewRef | null, probe: ViewRef | null): Promise<DragRect | null> {
-  if (!root || !probe) return null;
-  try {
-    const [m, p] = await Promise.all([root.measure(), probe.measure()]);
-    if (!m || !p) return null;
-    const w = p.pagePosition.x - m.pagePosition.x;
-    const h = p.pagePosition.y - m.pagePosition.y;
-    if (w > 4 && h > 4) return { x: m.pagePosition.x, y: m.pagePosition.y, w, h };
-  } catch {}
   return null;
 }
 
