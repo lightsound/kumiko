@@ -51,9 +51,15 @@ jobs:
       # jobs so the real-harness workflow reuses this cache; bump the nsh
       # suffix in lockstep with the setup-nsh version because the host
       # dependency tree is pinned by nsh itself, not only by the ext lockfile.
+      # The r2 suffix starts a clean cache generation: the original r1 key
+      # (kumiko-nsh-0.9.0) was first written as a partial cache by a fast
+      # real-harness experiment leg racing this longer verify lane, and exact
+      # cache keys are immutable, so that entry could never be completed in
+      # place. Leave the old remote entry to age out; do not delete it as part
+      # of this correction.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: kumiko-nsh-0.9.0
+          shared-key: kumiko-nsh-0.9.0-r2
           cache-on-failure: true
           workspaces: |
             ext/kumiko-native

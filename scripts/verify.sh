@@ -26,6 +26,7 @@ commands:
   real-webview        real macOS webview/TLS/vault/content-blocking harness
   real-multiwindow    real macOS multi-window/popup harness
   real-webextension   real macOS WKWebExtension two-process harness
+  real-preflight      all three real macOS harnesses serially, fail-fast
 
 artifacts are written to .nsh/verification (override with KUMIKO_VERIFY_ARTIFACTS)
 EOF
@@ -121,7 +122,11 @@ verification
   scripts/verify.sh quick    fast static/type/diff gate
   scripts/verify.sh test     headless behavior suite
   scripts/verify.sh coverage headless behavior suite plus LCOV
-  scripts/verify.sh real-*   serialized real-macOS evidence harnesses
+  scripts/verify.sh real-*   individual serialized real-macOS evidence harnesses
+  scripts/verify.sh real-preflight
+                              serial fail-fast local preflight across all three
+                              real-macOS harnesses; each wrapper still uses the
+                              shared harness lock and no harnesses run in parallel
 EOF
 }
 
@@ -180,6 +185,15 @@ ci() {
   fallow_audit
 }
 
+real_preflight() {
+  # Deliberately sequential and fail-fast: each wrapper acquires and releases
+  # the shared real-harness lock around its own fixture, and run_step exits
+  # before the next harness when a leg fails.
+  run_step real-webview ./kumiko-webview.tls-test.sh
+  run_step real-multiwindow ./kumiko-multiwindow-real.test.sh
+  run_step real-webextension ./kumiko-webextension.test.sh
+}
+
 command=${1:-}
 case "$command" in
   map) print_map ;;
@@ -198,6 +212,7 @@ case "$command" in
   real-webview) run_step real-webview ./kumiko-webview.tls-test.sh ;;
   real-multiwindow) run_step real-multiwindow ./kumiko-multiwindow-real.test.sh ;;
   real-webextension) run_step real-webextension ./kumiko-webextension.test.sh ;;
+  real-preflight) real_preflight ;;
   -h|--help|help) usage ;;
   *)
     usage >&2

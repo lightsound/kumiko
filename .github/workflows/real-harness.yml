@@ -1,13 +1,24 @@
-# Experiment lane: can the three real macOS harnesses run on GitHub-hosted
-# macos-latest runners at all? Dispatch-only on purpose — the open questions
-# (WindowServer/gui session for real windows, login-keychain writability for
-# the vault probes, loopback fixture ports) are exactly what this lane measures.
-# Do not add push/pull_request/schedule triggers before those answers are in.
+# Mixed evidence lane for real macOS harnesses on GitHub-hosted macos-latest.
+# real-multiwindow is the only leg with green CI evidence (two measured dispatch
+# runs), so it is the only leg that runs on the weekly schedule. The webview and
+# webextension legs execute on this image but their measured runs do not pass;
+# they are manual opt-in experiments only and must not be read as established CI
+# evidence. See docs/agent/verification.md for the exact measured evidence.
 
 name: real-harness
 
 on:
   workflow_dispatch:
+    inputs:
+      include_experimental:
+        description: "Also run the real-webview/real-webextension experimental legs (not green CI evidence)"
+        required: false
+        type: boolean
+        default: false
+  # Weekly cadence: Tuesday at 04:17 UTC. The non-round minute avoids the
+  # top-of-hour scheduler collision window; scheduled runs use the default branch.
+  schedule:
+    - cron: '17 4 * * 2'
 
 permissions:
   contents: read
@@ -17,11 +28,164 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  harness:
-    # The legs run on separate runners, so the shared real-harness lock inside
-    # each machine is never contended; within a leg exactly one harness lane
-    # runs, never several in parallel.
-    name: ${{ matrix.harness }}
+  real-multiwindow:
+    # Measured green in both real-harness dispatch experiments; this is the only
+    # harness leg presented as scheduled CI evidence.
+    name: real-multiwindow (scheduled evidence)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      # Same cache setup as verify.yml so harness retries are not cold.
+      - name: Cache bun install cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-install-cache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: v0.9.0
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      # Same r2 shared key as verify.yml because the lanes compile the same
+      # dependency tree. The nsh-version component stays coupled to setup-nsh
+      # because nsh pins the generated host dependency tree. save-if: false
+      # makes this workflow restore-only: verify is the sole writer, so a short
+      # harness leg can never again race the long verify job and poison an
+      # immutable exact cache key with partial contents.
+      # The original r1 key (kumiko-nsh-0.9.0) was poisoned exactly that way.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: kumiko-nsh-0.9.0-r2
+          save-if: false
+          workspaces: |
+            ext/kumiko-native
+            .nsh/rust -> ../../target
+
+      - name: Install JavaScript tooling
+        run: bun install --frozen-lockfile
+
+      # Informational only: this step never fails the leg. The harness verdict
+      # itself is the real probe; these runner facts exist so a failure can be
+      # attributed to the window server, the keychain, or the fixture network
+      # without guessing. No secret values are read or printed anywhere.
+      - name: Preflight diagnostics
+        run: |
+          set +e
+          echo "== runner =="
+          echo "user=$(id -un) uid=$(id -u)"
+          sw_vers
+          echo "== window server / gui session =="
+          if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo "launchd gui session: present"
+          else
+            echo "launchd gui session: ABSENT"
+          fi
+          if pgrep -x WindowServer >/dev/null 2>&1; then
+            echo "WindowServer process: running"
+          else
+            echo "WindowServer process: not found"
+          fi
+          echo "== keychain metadata =="
+          security list-keychains -d user 2>&1 | sed 's/^/list-keychains: /'
+          security default-keychain -d user 2>&1 | sed 's/^/default-keychain: /'
+          echo "== harness tools =="
+          for tool in python3 nc openssl; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "$tool: $(command -v "$tool")"
+            else
+              echo "$tool: MISSING"
+            fi
+          done
+          python3 --version 2>&1 | sed 's/^/python3 version: /'
+          echo "== loopback/DNS/keychain-write probes =="
+          python3 - <<'PYEOF'
+          import socket
+          import subprocess
+
+          # Bind-and-release probe: no listener is left running.
+          for port in (18080, 18081, 18443):
+              sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+              try:
+                  sock.bind(("127.0.0.1", port))
+                  sock.listen(1)
+                  print(f"127.0.0.1:{port}: bind+listen ok")
+              except OSError as error:
+                  print(f"127.0.0.1:{port}: bind FAILED: {error}")
+              finally:
+                  sock.close()
+
+          # The webview fixture pages reference localhost subdomains.
+          for name in ("localhost", "iframe.localhost", "deny.localhost"):
+              try:
+                  print(f"{name}: resolves to {socket.gethostbyname(name)}")
+              except OSError as error:
+                  print(f"{name}: resolution FAILED: {error}")
+
+          # Login-keychain writability probe with an obviously fake throwaway
+          # item whose fixed value is not a secret. The timeout guards against
+          # an interactive unlock prompt hanging the step.
+          service = "kumiko-ci-probe.invalid"
+          account = "kumiko-ci-probe"
+          try:
+              result = subprocess.run(
+                  ["security", "add-generic-password", "-s", service, "-a", account,
+                   "-w", "kumiko-ci-probe-nonsecret", "-U"],
+                  capture_output=True,
+                  timeout=15,
+              )
+          except subprocess.TimeoutExpired:
+              print("login keychain write probe: TIMED OUT (interactive prompt suspected)")
+          else:
+              if result.returncode == 0:
+                  print("login keychain write probe: writable")
+                  cleanup = subprocess.run(
+                      ["security", "delete-generic-password", "-s", service, "-a", account],
+                      capture_output=True,
+                      timeout=15,
+                  )
+                  if cleanup.returncode == 0:
+                      print("login keychain probe cleanup: deleted")
+                  else:
+                      print("login keychain probe cleanup: DELETE FAILED")
+              else:
+                  lines = result.stderr.decode(errors="replace").strip().splitlines()
+                  detail = lines[0][:120] if lines else "no stderr"
+                  print(f"login keychain write probe: not writable ({detail})")
+          PYEOF
+          exit 0
+
+      - name: Run scripts/verify.sh real-multiwindow
+        run: scripts/verify.sh real-multiwindow
+
+      - name: Upload harness artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kumiko-real-multiwindow-${{ github.run_id }}
+          path: |
+            .nsh/verification/
+            /tmp/kumiko-m9-*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  experimental-harnesses:
+    # Manual opt-in only. These legs are still failure probes, not established
+    # green CI evidence; the job name deliberately carries that caveat.
+    if: github.event_name == 'workflow_dispatch' && inputs.include_experimental == true
+    name: ${{ matrix.harness }} (manual experimental; not green CI evidence)
     runs-on: macos-latest
     timeout-minutes: 90
     strategy:
@@ -29,7 +193,6 @@ jobs:
       matrix:
         harness:
           - real-webview
-          - real-multiwindow
           - real-webextension
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,13 +219,17 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
-      # Same shared key as verify.yml: the lanes compile the same dependency
-      # tree, so a cache written by either workflow warms the other. Bump the
-      # nsh suffix in lockstep with the setup-nsh version.
+      # Same r2 shared key as verify.yml because the lanes compile the same
+      # dependency tree. The nsh-version component stays coupled to setup-nsh
+      # because nsh pins the generated host dependency tree. save-if: false
+      # makes this workflow restore-only: verify is the sole writer, so a short
+      # harness leg can never again race the long verify job and poison an
+      # immutable exact cache key with partial contents.
+      # The original r1 key (kumiko-nsh-0.9.0) was poisoned exactly that way.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: kumiko-nsh-0.9.0
-          cache-on-failure: true
+          shared-key: kumiko-nsh-0.9.0-r2
+          save-if: false
           workspaces: |
             ext/kumiko-native
             .nsh/rust -> ../../target
@@ -71,7 +238,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       # Informational only: this step never fails the leg. The harness verdict
-      # itself is the real probe; these facts exist so a failure can be
+      # itself is the real probe; these runner facts exist so a failure can be
       # attributed to the window server, the keychain, or the fixture network
       # without guessing. No secret values are read or printed anywhere.
       - name: Preflight diagnostics

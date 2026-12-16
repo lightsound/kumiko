@@ -30,9 +30,10 @@ Real macOS evidence harnesses are separate because they drive real windows, WebK
 scripts/verify.sh real-webview
 scripts/verify.sh real-multiwindow
 scripts/verify.sh real-webextension
+scripts/verify.sh real-preflight   # serial fail-fast local preflight across all three
 ```
 
-Those wrappers share `scripts/real-harness-lock.sh`; concurrent harness invocations fail immediately instead of corrupting window focus or fixture state.
+Those wrappers share `scripts/real-harness-lock.sh`; concurrent harness invocations fail immediately instead of corrupting window focus or fixture state. `real-preflight` runs the three wrappers one after another through the same lock-protected scripts (never in parallel) and stops at the first failure.
 
 ## Repository memory
 
