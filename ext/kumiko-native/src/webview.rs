@@ -34,7 +34,7 @@ use navigation_state::web_url;
 use observer::{KumikoWebObserver, set_web_observation};
 pub(crate) use prewarm::prewarm_later;
 pub(super) use webkit_runtime::set_draws_background_transparent;
-use webkit_runtime::{as_view, describe, forwarded_object};
+use webkit_runtime::{as_view, forwarded_object};
 pub(crate) use webkit_runtime::{class, webkit};
 
 use crate::extensions;
@@ -47,61 +47,11 @@ use objc2::{
     runtime::{AnyObject, Bool},
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_foundation::{NSString, NSURL, NSURLErrorFailingURLErrorKey};
+use objc2_foundation::{NSString, NSURL};
 use serde_json::json;
 
 /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
 const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.webkit.messageHandlers.nsh.postMessage(String(data)); } };";
-
-/// The failing URL in an NSError's userInfo. Foundation usually stores an
-/// NSURL under NSURLErrorFailingURLErrorKey, but older producers can store
-/// the URL string under the same key.
-fn error_failing_url(error: &AnyObject) -> Option<String> {
-    // SAFETY: NSError/NSDictionary/NSURL getters, sent dynamically because the
-    // error arrives as the delegate method's object type.
-    unsafe {
-        let info: Option<Retained<AnyObject>> = msg_send![error, userInfo];
-        let value: Option<Retained<AnyObject>> = msg_send![
-            &*info?,
-            objectForKey: NSURLErrorFailingURLErrorKey
-        ];
-        let value = value?;
-        if let Some(url_class) = class(c"NSURL") {
-            let is_url: Bool = msg_send![&*value, isKindOfClass: url_class];
-            if is_url.as_bool() {
-                let absolute: Option<Retained<NSString>> = msg_send![&*value, absoluteString];
-                if let Some(absolute) = absolute {
-                    return Some(absolute.to_string());
-                }
-            }
-        }
-        let text = describe(&value);
-        (!text.is_empty()).then_some(text)
-    }
-}
-
-/// The identity of a native object (a navigation) in a map.
-fn download_key(object: &AnyObject) -> usize {
-    object as *const AnyObject as usize
-}
-
-/// `(scheme, url)` when this response belongs to the main frame.
-fn main_frame_response_target(response: &AnyObject) -> Option<(String, String)> {
-    // SAFETY: WKNavigationResponse.isForMainFrame/response and
-    // NSURLResponse/NSURL's documented properties.
-    unsafe {
-        let main: Bool = msg_send![response, isForMainFrame];
-        if !main.as_bool() {
-            return None;
-        }
-        let inner: Retained<AnyObject> = msg_send![response, response];
-        let url: Option<Retained<NSURL>> = msg_send![&inner, URL];
-        let url = url?;
-        let scheme = url.scheme()?.to_string().to_lowercase();
-        let absolute = url.absoluteString()?.to_string();
-        Some((scheme, absolute))
-    }
-}
 
 /// The props of `kumiko/webview`, as the latest value of each arrived.
 struct Props {
