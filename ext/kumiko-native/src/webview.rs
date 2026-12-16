@@ -24,6 +24,7 @@ mod prewarm;
 mod vault;
 mod webkit_runtime;
 
+use close_probe::{close_probe_token, emit_close_probe};
 use creation::make_web;
 use downloads::Downloads;
 use handler::KumikoWebHandler;
@@ -653,51 +654,6 @@ impl Drop for WebState {
                     removeScriptMessageHandlerForName: &*NSString::from_str("nsh")
                 ];
             }
-        }
-    }
-}
-
-/// The token of a close-probe command: a positive integer small enough to
-/// survive the JSON number round trip exactly.
-fn close_probe_token(args: &JsonValue) -> Option<u64> {
-    let raw = args.get("token")?;
-    if let Some(token) = raw.as_u64() {
-        return (token > 0).then_some(token);
-    }
-    let float = raw.as_f64()?;
-    (float.fract() == 0.0 && (1.0..9.0e15).contains(&float)).then_some(float as u64)
-}
-
-/// Emits the fixed-shape probe verdict. Nothing page-controlled crosses here:
-/// a cancel boolean, clamped counts, or a fixed error kind.
-fn emit_close_probe(cx: &ComponentContext, token: u64, verdict: close_probe::ProbeVerdict) {
-    match verdict {
-        close_probe::ProbeVerdict::Result {
-            cancel,
-            frames_probed,
-            inaccessible_frames,
-            errors,
-        } => cx.emit(
-            "closeProbe",
-            json!({
-                "token": token,
-                "result": {
-                    "cancel": cancel,
-                    "framesProbed": frames_probed,
-                    "inaccessibleFrames": inaccessible_frames,
-                    "errors": errors,
-                },
-            }),
-        ),
-        close_probe::ProbeVerdict::Unsupported => cx.emit(
-            "closeProbe",
-            json!({ "token": token, "error": "unsupported" }),
-        ),
-        close_probe::ProbeVerdict::Invalid => {
-            cx.emit("closeProbe", json!({ "token": token, "error": "invalid" }))
-        }
-        close_probe::ProbeVerdict::Native => {
-            cx.emit("closeProbe", json!({ "token": token, "error": "native" }))
         }
     }
 }

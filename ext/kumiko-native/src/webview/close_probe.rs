@@ -12,8 +12,11 @@
 
 use std::cell::RefCell;
 
+use nsh_core::JsonValue;
+use nsh_platform_macos::ComponentContext;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_foundation::{NSData, NSString};
+use serde_json::json;
 
 use super::class;
 
@@ -102,6 +105,49 @@ pub(crate) fn parse_probe_result(text: &str) -> Option<(bool, u64, u64, u64)> {
         .min(MAX_PROBE_COUNT);
     let errors = object.get("errors")?.as_u64()?.min(MAX_PROBE_COUNT);
     Some((cancel, frames, inaccessible, errors))
+}
+
+/// The token of a close-probe command: a positive integer small enough to
+/// survive the JSON number round trip exactly.
+pub(super) fn close_probe_token(args: &JsonValue) -> Option<u64> {
+    let raw = args.get("token")?;
+    if let Some(token) = raw.as_u64() {
+        return (token > 0).then_some(token);
+    }
+    let float = raw.as_f64()?;
+    (float.fract() == 0.0 && (1.0..9.0e15).contains(&float)).then_some(float as u64)
+}
+
+/// Emits the fixed-shape probe verdict. Nothing page-controlled crosses here:
+/// a cancel boolean, clamped counts, or a fixed error kind.
+pub(super) fn emit_close_probe(cx: &ComponentContext, token: u64, verdict: ProbeVerdict) {
+    match verdict {
+        ProbeVerdict::Result {
+            cancel,
+            frames_probed,
+            inaccessible_frames,
+            errors,
+        } => cx.emit(
+            "closeProbe",
+            json!({
+                "token": token,
+                "result": {
+                    "cancel": cancel,
+                    "framesProbed": frames_probed,
+                    "inaccessibleFrames": inaccessible_frames,
+                    "errors": errors,
+                },
+            }),
+        ),
+        ProbeVerdict::Unsupported => cx.emit(
+            "closeProbe",
+            json!({ "token": token, "error": "unsupported" }),
+        ),
+        ProbeVerdict::Invalid => {
+            cx.emit("closeProbe", json!({ "token": token, "error": "invalid" }))
+        }
+        ProbeVerdict::Native => cx.emit("closeProbe", json!({ "token": token, "error": "native" })),
+    }
 }
 
 type SharedCompletion = RefCell<Option<Box<dyn FnOnce(ProbeVerdict)>>>;
