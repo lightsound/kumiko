@@ -39,3 +39,7 @@ Those wrappers share `scripts/real-harness-lock.sh`; concurrent harness invocati
 - `AGENTS.md` is the current operational authority for verification commands, measured platform behavior, security boundaries and feature status.
 - `SPEC.md` describes the product direction.
 - `DECISIONS.md` is a design-history log. Its early v0.1 sections are historical rather than current feature status; follow the caveat at the top of that file.
+
+## License
+
+This repository is visible source, not open source. All rights reserved — see [LICENSE](LICENSE). You may read the code, but you may not use, copy, modify, or redistribute it without prior written permission.
