@@ -19,6 +19,7 @@ use std::{
 
 mod adapters;
 mod context_lifecycle;
+mod context_tab_state;
 mod data_deletion;
 mod data_dir;
 mod diagnostics;
@@ -44,6 +45,7 @@ pub(crate) use adapters::{
     TAB_CHANGED_LOADING, TAB_CHANGED_TITLE, TAB_CHANGED_URL,
 };
 use context_lifecycle::{prepare_and_load_context, unload_extension_on_main};
+use context_tab_state::{close_context_tab_state, sync_context_tab_state};
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use fixture::start_fixture_load;
 use inspect::{discard_inspection_impl, inspect_impl};
@@ -579,67 +581,6 @@ fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String
     }
     let package_dir = services_result(|services| services.store.active_path(record)).ok()?;
     parse_and_load(record.clone(), package_dir).err()
-}
-
-/// Replays the live browser-window/tab state into a newly loaded context.
-/// Controller-level `didOpen*` calls made before this context existed only
-/// broadcast to contexts loaded at that moment, so a context that finishes
-/// loading after a webview registered would otherwise have an empty tab set.
-///
-/// # Safety
-///
-/// `context` must be a live loaded WKWebExtensionContext on the main thread.
-unsafe fn sync_context_tab_state(
-    context: &AnyObject,
-    window: &Retained<KumikoExtensionWindow>,
-    registry: &TabRegistry,
-) {
-    // SAFETY: documented per-context lifecycle methods from
-    // WKWebExtensionContext.h. Window registration precedes tab registration,
-    // and activation is replayed only for the active tab; WebKit derives
-    // selection/highlighting from that activation and the adapter state.
-    unsafe {
-        let _: () = msg_send![context, didOpenWindow: &**window];
-        let _: () = msg_send![context, didFocusWindow: &**window];
-        let tabs = registry.ordered_tabs();
-        for tab in &tabs {
-            let _: () = msg_send![context, didOpenTab: &**tab];
-            let _: () = msg_send![
-                context,
-                didChangeTabProperties: TAB_CHANGED_LOADING | TAB_CHANGED_TITLE | TAB_CHANGED_URL,
-                forTab: &**tab
-            ];
-        }
-        if let Some(active) = registry.active_tab() {
-            let _: () = msg_send![
-                context,
-                didActivateTab: &*active,
-                previousActiveTab: std::ptr::null::<AnyObject>()
-            ];
-        }
-    }
-}
-
-/// Removes the live tab registrations from one context before unloading it.
-/// The user-visible tabs remain open in kumiko; these messages only make the
-/// extension-visible lifecycle honest and prevent a reloaded/reused context
-/// from accumulating stale or duplicate tab state.
-///
-/// # Safety
-///
-/// `context` must be a live WKWebExtensionContext on the main thread.
-unsafe fn close_context_tab_state(context: &AnyObject, registry: &TabRegistry) {
-    // SAFETY: documented per-context lifecycle method. The browser window is
-    // genuinely still open, so only tab registrations are closed here.
-    unsafe {
-        for tab in registry.live_tabs() {
-            let _: () = msg_send![
-                context,
-                didCloseTab: &*tab,
-                windowIsClosing: Bool::NO
-            ];
-        }
-    }
 }
 
 pub(crate) fn test_fixture_configured() -> bool {
