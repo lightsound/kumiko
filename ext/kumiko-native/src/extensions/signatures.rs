@@ -8,6 +8,28 @@ use objc2::{
 
 use super::{KumikoExtensionControllerDelegate, KumikoExtensionTab, KumikoExtensionWindow};
 
+fn adopt_protocol(cls: &'static AnyClass, protocol_name: &'static CStr) -> bool {
+    let Some(protocol) = AnyProtocol::get(protocol_name) else {
+        return false;
+    };
+    if cls.conforms_to(protocol) {
+        return true;
+    }
+    // SAFETY: the class is fully registered before use, the protocol is a
+    // live runtime object, and this happens once on the main thread before
+    // instances are created. The const cast is required by the runtime C API.
+    let added =
+        unsafe { ffi::class_addProtocol(cls as *const AnyClass as *mut AnyClass, protocol) };
+    added.as_bool() || cls.conforms_to(protocol)
+}
+
+pub(super) fn adopt_webextension_protocols() -> (bool, bool) {
+    (
+        adopt_protocol(KumikoExtensionTab::class(), c"WKWebExtensionTab"),
+        adopt_protocol(KumikoExtensionWindow::class(), c"WKWebExtensionWindow"),
+    )
+}
+
 fn encoding_string(types: *const c_char) -> String {
     if types.is_null() {
         return "missing".into();

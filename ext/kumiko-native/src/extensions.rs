@@ -11,7 +11,6 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::CStr,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Mutex, OnceLock, mpsc},
@@ -32,15 +31,15 @@ use objc_collections::{
 use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
-use signatures::signature_report;
+use signatures::{adopt_webextension_protocols, signature_report};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained, Weak},
-    runtime::{AnyClass, AnyObject, AnyProtocol, Bool},
+    runtime::{AnyObject, AnyProtocol, Bool},
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSURL, NSUUID,
@@ -690,28 +689,6 @@ fn set_load_error(id: &str, error: Option<String>) {
 
 thread_local! {
     static EXTENSION_RUNTIME: RefCell<Option<ExtensionRuntime>> = const { RefCell::new(None) };
-}
-
-fn adopt_protocol(cls: &'static AnyClass, protocol_name: &'static CStr) -> bool {
-    let Some(protocol) = AnyProtocol::get(protocol_name) else {
-        return false;
-    };
-    if cls.conforms_to(protocol) {
-        return true;
-    }
-    // SAFETY: the class is fully registered before use, the protocol is a
-    // live runtime object, and this happens once on the main thread before
-    // instances are created. The const cast is required by the runtime C API.
-    let added =
-        unsafe { ffi::class_addProtocol(cls as *const AnyClass as *mut AnyClass, protocol) };
-    added.as_bool() || cls.conforms_to(protocol)
-}
-
-fn adopt_webextension_protocols() -> (bool, bool) {
-    (
-        adopt_protocol(KumikoExtensionTab::class(), c"WKWebExtensionTab"),
-        adopt_protocol(KumikoExtensionWindow::class(), c"WKWebExtensionWindow"),
-    )
 }
 
 fn controller_identifier_for_runtime() -> Result<String, String> {
