@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Mutex, OnceLock, mpsc},
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -24,10 +24,10 @@ mod mutation_denial;
 mod objc_collections;
 mod pending_load;
 mod random_uuid;
+mod services;
 mod signatures;
 mod unsupported_apis;
 
-use data_dir::extension_store_root;
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use grants::{grant_requested_match_patterns, grant_requested_permissions};
 use mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
@@ -38,6 +38,7 @@ use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
 use random_uuid::random_uuid;
+use services::{list_records, lock_services, services_result, services_result_mut, set_load_error};
 use signatures::{adopt_webextension_protocols, signature_report};
 use unsupported_apis::{apply_unsupported_apis, unsupported_apis_for_context};
 
@@ -54,9 +55,7 @@ use objc2_foundation::{
 };
 use serde_json::json;
 
-use crate::extension_store::{
-    self, ExtensionRecord, ExtensionStore, InspectedExtension, Inspection,
-};
+use crate::extension_store::{self, ExtensionRecord, InspectedExtension, Inspection};
 use crate::webview::{class, webkit};
 
 const TEST_FIXTURE_ENV: &str = "KUMIKO_WEBEXTENSION_TEST_FIXTURE";
@@ -518,89 +517,12 @@ struct ExtensionRuntime {
     pending: HashMap<String, PendingExtensionLoad>,
 }
 
-/// Native-owned extension persistence plus runtime load errors. The store is
-/// process-global because the one normal-browser controller is process-global.
-struct ExtensionServices {
-    root: PathBuf,
-    store: ExtensionStore,
-    load_errors: HashMap<String, String>,
-    /// Evidence of the most recent WebKit extension-data deletion, kept for
-    /// the fixture harness's uninstall proof. In-memory only.
-    last_data_deletion: Option<String>,
-}
-
-static SERVICES: OnceLock<Mutex<Result<ExtensionServices, String>>> = OnceLock::new();
 static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 fn nsh_json() -> Option<serde_json::Value> {
     include_str!("../../../nsh.json")
         .parse::<serde_json::Value>()
         .ok()
-}
-
-fn open_extension_services() -> Result<ExtensionServices, String> {
-    let fixture_mode = test_fixture_configured();
-    let root = extension_store_root(fixture_mode)?;
-    let store = ExtensionStore::open(root.clone())?;
-    Ok(ExtensionServices {
-        root,
-        store,
-        load_errors: HashMap::new(),
-        last_data_deletion: None,
-    })
-}
-
-fn services() -> &'static Mutex<Result<ExtensionServices, String>> {
-    SERVICES.get_or_init(|| Mutex::new(open_extension_services()))
-}
-
-fn lock_services() -> std::sync::MutexGuard<'static, Result<ExtensionServices, String>> {
-    services().lock().unwrap_or_else(|error| error.into_inner())
-}
-
-fn services_result<R>(f: impl FnOnce(&ExtensionServices) -> R) -> Result<R, String> {
-    let guard = lock_services();
-    match &*guard {
-        Ok(services) => Ok(f(services)),
-        Err(error) => Err(error.clone()),
-    }
-}
-
-fn services_result_mut<R>(
-    f: impl FnOnce(&mut ExtensionServices) -> Result<R, String>,
-) -> Result<R, String> {
-    let mut guard = lock_services();
-    match &mut *guard {
-        Ok(services) => f(services),
-        Err(error) => Err(error.clone()),
-    }
-}
-
-fn records_with_errors(services: &ExtensionServices) -> Result<Vec<ExtensionRecord>, String> {
-    let mut records = services.store.records()?;
-    for record in &mut records {
-        record.load_error = services.load_errors.get(&record.id).cloned();
-    }
-    Ok(records)
-}
-
-fn list_records() -> Result<Vec<ExtensionRecord>, String> {
-    services_result(records_with_errors)?
-}
-
-fn set_load_error(id: &str, error: Option<String>) {
-    services_result_mut(|services| {
-        match error {
-            Some(error) => {
-                services.load_errors.insert(id.to_owned(), error);
-            }
-            None => {
-                services.load_errors.remove(id);
-            }
-        }
-        Ok(())
-    })
-    .ok();
 }
 
 thread_local! {

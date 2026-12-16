@@ -2,7 +2,7 @@ use objc2::{DefinedClass, msg_send, rc::Retained};
 use objc2_foundation::NSURL;
 use serde_json::json;
 
-use super::{TabRegistry, services_result};
+use super::{TabRegistry, services::services_result};
 
 pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
     let active = registry.active_tab();
