@@ -209,6 +209,12 @@ function removePanelFromWindowLayouts(key: string): WindowId | null {
   return host;
 }
 
+function detachTabFromWindows(id: string) {
+  removePanelFromWindowLayouts(panelKey(id));
+  releaseTabOwnership(id);
+  clearTabMedia(id);
+}
+
 function awakeTabIdOfKey(key: string): string | null {
   const tabId = tabIdOf(key);
   const entity = tabId ? tabs()[tabId] : null;
@@ -497,9 +503,7 @@ export function sleepTab(id: string) {
   if (!t || t.sleeping) return;
   signalBrowserClose(id);
   batch(() => {
-    removePanelFromWindowLayouts(panelKey(id));
-    releaseTabOwnership(id);
-    clearTabMedia(id);
+    detachTabFromWindows(id);
     updateTab(id, { sleeping: true });
   });
 }
@@ -548,6 +552,32 @@ function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, a
   return done ? copy : null;
 }
 
+const ROW_ORDER_STEP = 0.001;
+
+function interpolatedFractionalOrder(prev: number | undefined, next: number | undefined, moverIndex: number, moverCount: number): number | null {
+  if (prev == null || next == null) return null;
+  return prev + ((next - prev) * (moverIndex + 1)) / (moverCount + 1);
+}
+
+function edgeFractionalOrder(prev: number | undefined, next: number | undefined, moverIndex: number, moverCount: number): number | null {
+  if (prev != null) return prev + ROW_ORDER_STEP * (moverIndex + 1);
+  if (next != null) return next - ROW_ORDER_STEP * (moverCount - moverIndex);
+  return null;
+}
+
+function fractionalOrder(prev: number | undefined, next: number | undefined, moverIndex: number, moverCount: number): number | null {
+  return interpolatedFractionalOrder(prev, next, moverIndex, moverCount) ?? edgeFractionalOrder(prev, next, moverIndex, moverCount);
+}
+
+function orderOf(row: TabEntity | undefined): number | undefined {
+  return row?.order;
+}
+
+function singleInsertionOrder(rows: readonly TabEntity[], insertIndex: number): number {
+  const idx = Math.max(0, Math.min(insertIndex, rows.length));
+  return fractionalOrder(orderOf(rows[idx - 1]), orderOf(rows[idx]), 0, 1) ?? 1;
+}
+
 function reorderRowsAtFractionalIndex(rowFilter: (t: TabEntity) => boolean, moverIds: string[], insertIndex: number) {
   const moverSet = new Set(moverIds);
   const rowsAll = Object.values(tabs())
@@ -556,17 +586,12 @@ function reorderRowsAtFractionalIndex(rowFilter: (t: TabEntity) => boolean, move
   const stationary = rowsAll.filter((t) => !moverSet.has(t.id));
   const movers = rowsAll.filter((t) => moverSet.has(t.id));
   const idx = Math.max(0, Math.min(insertIndex, stationary.length));
-  const prev = stationary[idx - 1]?.order;
-  const next = stationary[idx]?.order;
-  const STEP = 0.001;
+  const prev = orderOf(stationary[idx - 1]);
+  const next = orderOf(stationary[idx]);
   batch(() => {
     movers.forEach((m, i) => {
-      let order: number;
-      if (prev != null && next != null) order = prev + ((next - prev) * (i + 1)) / (movers.length + 1);
-      else if (prev != null) order = prev + STEP * (i + 1);
-      else if (next != null) order = next - STEP * (movers.length - i);
-      else return;
-      if (order !== m.order) updateTab(m.id, { order });
+      const order = fractionalOrder(prev, next, i, movers.length);
+      if (order !== null && order !== m.order) updateTab(m.id, { order });
     });
     scheduleSave();
   });
@@ -589,14 +614,7 @@ export function convertToNormal(id: string, insertIndex: number, windowId: Windo
   const normalsAll = Object.values(tabs())
     .filter((x) => x.kind === "normal" && x.spaceId === spaceId)
     .sort((a, b) => a.order - b.order);
-  const idx = Math.max(0, Math.min(insertIndex, normalsAll.length));
-  const prev = normalsAll[idx - 1]?.order;
-  const next = normalsAll[idx]?.order;
-  let order: number;
-  if (prev != null && next != null) order = (prev + next) / 2;
-  else if (prev != null) order = prev + 0.001;
-  else if (next != null) order = next - 0.001;
-  else order = 1;
+  const order = singleInsertionOrder(normalsAll, insertIndex);
   batch(() => {
     updateTab(id, { kind: "normal", sleeping: false, spaceId, order, lastActiveAt: Date.now() });
     openTabInGroup(id, windowId, targetGroupId(windowId));
@@ -1153,9 +1171,7 @@ export function convertToFavorite(id: string) {
   if (!t || t.kind !== "normal") return;
   const dup = Object.values(tabs()).find((x) => x.kind === "favorite" && x.url === t.url);
   batch(() => {
-    removePanelFromWindowLayouts(panelKey(id));
-    releaseTabOwnership(id);
-    clearTabMedia(id);
+    detachTabFromWindows(id);
     if (dup) {
       deleteTabEntity(id);
     } else {
@@ -1184,9 +1200,7 @@ export function removeFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "favorite") return;
   batch(() => {
-    removePanelFromWindowLayouts(panelKey(id));
-    releaseTabOwnership(id);
-    clearTabMedia(id);
+    detachTabFromWindows(id);
     deleteTabEntity(id);
     scheduleSave();
   });
@@ -1200,23 +1214,55 @@ const AUTO_SLEEP_MS = 30 * 60 * 1000;
 // threshold, no download in flight, no playing media, and not the panel
 // actually on screen in any window — a group's active panel counts only while
 // it is visible in that window's active space (a parked group's index panel is not showing)
-export function autoSleepDue(now: number = Date.now()): string[] {
+type ActivePanelScan = {
+  activeIds: Set<string>;
+  sawLayout: boolean;
+};
+
+function panelsOfGroup(group: TabsTree): string[] {
+  return group.panels ?? [];
+}
+
+function activeIndexOf(group: TabsTree, panelCount: number): number {
+  return Math.min(group.activeIndex ?? 0, panelCount - 1);
+}
+
+function activePanelKeyOfGroup(group: TabsTree): string | null {
+  const keys = panelsOfGroup(group);
+  return keys[activeIndexOf(group, keys.length)] ?? null;
+}
+
+function visibleActiveTabIdOfGroup(group: TabsTree, win: BrowserWindowModel): string | null {
+  const key = activePanelKeyOfGroup(group);
+  if (!key) return null;
+  if (!panelVisibleInWindow(key, win)) return null;
+  return tabIdOf(key);
+}
+
+function visibleActiveTabIdsInWindow(win: BrowserWindowModel): string[] | null {
+  const l = win.layout();
+  if (!l) return null;
+  return allGroupsInCenter(l)
+    .map((group) => visibleActiveTabIdOfGroup(group, win))
+    .filter((id): id is string => id !== null);
+}
+
+function scanVisibleActivePanels(): ActivePanelScan {
   const activeIds = new Set<string>();
   let sawLayout = false;
   for (const win of operationWindows()) {
-    const l = win.layout();
-    if (!l) continue;
+    const ids = visibleActiveTabIdsInWindow(win);
+    if (!ids) continue;
     sawLayout = true;
-    for (const g of allGroupsInCenter(l)) {
-      const keys = (g.panels ?? []) as string[];
-      const idx = Math.min(g.activeIndex ?? 0, keys.length - 1);
-      const key = keys[idx];
-      const id = key ? tabIdOf(key) : null;
-      if (key && id && panelVisibleInWindow(key, win)) activeIds.add(id);
-    }
+    ids.forEach((id) => activeIds.add(id));
   }
-  if (!sawLayout) return [];
-  return autoSleepDueIds(Object.values(tabs()), activeIds, downloadingTabs(), mediaPlayingTabs(), now, AUTO_SLEEP_MS);
+  return { activeIds, sawLayout };
+}
+
+export function autoSleepDue(now: number = Date.now()): string[] {
+  const scan = scanVisibleActivePanels();
+  if (!scan.sawLayout) return [];
+  return autoSleepDueIds(Object.values(tabs()), scan.activeIds, downloadingTabs(), mediaPlayingTabs(), now, AUTO_SLEEP_MS);
 }
 
 export function startAutoSleep() {
