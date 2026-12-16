@@ -26,7 +26,9 @@ mod signatures;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
-use objc_collections::{array_objects, object_description, set_objects};
+use objc_collections::{
+    array_objects, match_pattern_strings, object_description, permission_strings, set_objects,
+};
 use pending_load::{
     LoadGeneration, claim_pending_entry, invalidate_pending_entry, validate_fixture_path,
 };
@@ -1372,46 +1374,6 @@ struct ParsedExtensionAccess {
     display_name: Option<String>,
     display_version: Option<String>,
     all_urls_matches_file: bool,
-}
-
-/// Reads a match-pattern set as its canonical WebKit pattern strings.
-///
-/// # Safety
-///
-/// `set` must be a live NSSet of WKWebExtensionMatchPattern objects on the
-/// main thread.
-unsafe fn match_pattern_strings(set: &AnyObject) -> Vec<String> {
-    // SAFETY: the caller guarantees the object set and thread.
-    unsafe {
-        let mut strings: Vec<String> = set_objects(set)
-            .iter()
-            .map(|pattern| {
-                let string: Option<Retained<NSString>> = msg_send![&**pattern, string];
-                string.map_or_else(|| object_description(pattern), |s| s.to_string())
-            })
-            .collect();
-        strings.sort();
-        strings.dedup();
-        strings
-    }
-}
-
-/// Reads a permission set as strings.
-///
-/// # Safety
-///
-/// `set` must be a live NSSet of permission strings on the main thread.
-unsafe fn permission_strings(set: &AnyObject) -> Vec<String> {
-    // SAFETY: the caller guarantees the object set and thread.
-    unsafe {
-        let mut strings: Vec<String> = set_objects(set)
-            .iter()
-            .map(|permission| object_description(permission))
-            .collect();
-        strings.sort();
-        strings.dedup();
-        strings
-    }
 }
 
 /// Parses the staged package with WebKit without creating or loading a

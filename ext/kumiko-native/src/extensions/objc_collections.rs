@@ -34,3 +34,43 @@ pub(super) unsafe fn set_objects(set: &AnyObject) -> Vec<Retained<AnyObject>> {
         .as_deref()
         .map_or_else(Vec::new, |array| unsafe { array_objects(array) })
 }
+
+/// Reads a match-pattern set as its canonical WebKit pattern strings.
+///
+/// # Safety
+///
+/// `set` must be a live NSSet of WKWebExtensionMatchPattern objects on the
+/// main thread.
+pub(super) unsafe fn match_pattern_strings(set: &AnyObject) -> Vec<String> {
+    // SAFETY: the caller guarantees the object set and thread.
+    unsafe {
+        let mut strings: Vec<String> = set_objects(set)
+            .iter()
+            .map(|pattern| {
+                let string: Option<Retained<NSString>> = msg_send![&**pattern, string];
+                string.map_or_else(|| object_description(pattern), |s| s.to_string())
+            })
+            .collect();
+        strings.sort();
+        strings.dedup();
+        strings
+    }
+}
+
+/// Reads a permission set as strings.
+///
+/// # Safety
+///
+/// `set` must be a live NSSet of permission strings on the main thread.
+pub(super) unsafe fn permission_strings(set: &AnyObject) -> Vec<String> {
+    // SAFETY: the caller guarantees the object set and thread.
+    unsafe {
+        let mut strings: Vec<String> = set_objects(set)
+            .iter()
+            .map(|permission| object_description(permission))
+            .collect();
+        strings.sort();
+        strings.dedup();
+        strings
+    }
+}
