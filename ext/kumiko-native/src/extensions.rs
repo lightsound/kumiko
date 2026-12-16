@@ -18,12 +18,14 @@ use std::{
 };
 
 mod diagnostics;
+mod grants;
 mod mutation_denial;
 mod objc_collections;
 mod pending_load;
 mod signatures;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
+use grants::{grant_requested_match_patterns, grant_requested_permissions};
 use mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
 use objc_collections::{
     array_objects, match_pattern_strings, object_description, permission_strings, set_objects,
@@ -782,74 +784,6 @@ where
     receiver
         .recv()
         .map_err(|error| format!("main-thread extension action did not complete: {error}"))?
-}
-
-/// Grants every permission WebKit parsed from the fixture manifest.
-///
-/// # Safety
-///
-/// `extension_object` and `context` must be live WKWebExtension/
-/// WKWebExtensionContext objects on the main thread.
-unsafe fn grant_requested_permissions(
-    extension_object: &AnyObject,
-    context: &AnyObject,
-) -> Vec<String> {
-    // SAFETY: documented WKWebExtension/WKWebExtensionContext APIs. The
-    // objects are permission NSString instances.
-    unsafe {
-        let requested: Option<Retained<AnyObject>> =
-            msg_send![extension_object, requestedPermissions];
-        let Some(requested) = requested else {
-            return Vec::new();
-        };
-        let permissions = set_objects(&requested);
-        for permission in &permissions {
-            let _: () = msg_send![
-                context,
-                setPermissionStatus: GRANTED_EXPLICITLY,
-                forPermission: &**permission
-            ];
-        }
-        permissions
-            .iter()
-            .map(|object| object_description(object))
-            .collect()
-    }
-}
-
-/// Grants every requested host match pattern, including declarative
-/// content-script matches, as the milestone-0 fixture requires.
-///
-/// # Safety
-///
-/// `extension_object` and `context` must be live WKWebExtension/
-/// WKWebExtensionContext objects on the main thread.
-unsafe fn grant_requested_match_patterns(
-    extension_object: &AnyObject,
-    context: &AnyObject,
-) -> Vec<String> {
-    // SAFETY: documented WKWebExtension/WKWebExtensionContext APIs. The
-    // objects are WKWebExtensionMatchPattern instances.
-    unsafe {
-        let requested: Option<Retained<AnyObject>> =
-            msg_send![extension_object, allRequestedMatchPatterns];
-        let Some(requested) = requested else {
-            return Vec::new();
-        };
-        let patterns = set_objects(&requested);
-        let mut strings = Vec::new();
-        for pattern in &patterns {
-            let _: () = msg_send![
-                context,
-                setPermissionStatus: GRANTED_EXPLICITLY,
-                forMatchPattern: &**pattern
-            ];
-            let string: Option<Retained<NSString>> = msg_send![&**pattern, string];
-            strings.push(string.map_or_else(|| object_description(pattern), |s| s.to_string()));
-        }
-        strings.sort();
-        strings
-    }
 }
 
 fn unsupported_apis_for_context() -> Vec<String> {
