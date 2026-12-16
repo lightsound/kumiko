@@ -517,39 +517,69 @@ function wakeTab(id: string, windowId: WindowId) {
   });
 }
 
+function isTargetTabsGroup(node: Tree, groupId: number): boolean {
+  return node.type === "tabs" && node.id === groupId;
+}
+
+function newSplitBesideWrapper(node: Tree, newGroup: Tree, axis: "horizontal" | "vertical", after: boolean): SplitNode {
+  return {
+    type: "split",
+    id: newNodeId(),
+    axis,
+    children: after ? [node, newGroup] : [newGroup, node],
+    sizes: [null, null],
+  };
+}
+
+function spliceNewGroupBeside(parent: SplitNode, indexInParent: number, newGroup: Tree, after: boolean) {
+  const at = indexInParent + (after ? 1 : 0);
+  parent.children.splice(at, 0, newGroup);
+  if (Array.isArray(parent.sizes)) parent.sizes.splice(at, 0, null);
+}
+
+function wrapChildBeside(parent: SplitNode, indexInParent: number, newGroup: Tree, axis: "horizontal" | "vertical", after: boolean) {
+  const node = parent.children[indexInParent];
+  parent.children[indexInParent] = newSplitBesideWrapper(node, newGroup, axis, after);
+}
+
+function placeNewGroupBesideTarget(parent: SplitNode, indexInParent: number, newGroup: Tree, axis: "horizontal" | "vertical", after: boolean) {
+  if (parent.axis === axis) spliceNewGroupBeside(parent, indexInParent, newGroup, after);
+  else wrapChildBeside(parent, indexInParent, newGroup, axis, after);
+}
+
+type SplitTargetLocation = {
+  node: Tree;
+  parent: SplitNode | null;
+  indexInParent: number;
+};
+
+function findSplitTargetLocation(node: Tree, parent: SplitNode | null, indexInParent: number, groupId: number): SplitTargetLocation | null {
+  if (isTargetTabsGroup(node, groupId)) return { node, parent, indexInParent };
+  if (node.type !== "split") return null;
+  const children = node.children ?? [];
+  for (let childIndex = 0; childIndex < children.length; childIndex += 1) {
+    const found = findSplitTargetLocation(children[childIndex], node, childIndex, groupId);
+    if (found) return found;
+  }
+  return null;
+}
+
 // insert a fresh group holding `key` beside the group `groupId`, along axis ("horizontal" = left/right, "vertical" = above/below).
 // `after` places the new group after (right/below) or before (left/above) the target.
 // returns the new layout, or null when the group is not in the center.
 function withGroupSplitBeside(l: DockAreaLayout, groupId: number, key: string, axis: "horizontal" | "vertical", after: boolean = true): DockAreaLayout | null {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   const newGroup: Tree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
-  let done = false;
-  const visit = (node: Tree, parent: SplitNode | null, indexInParent: number): void => {
-    if (done || !node) return;
-    if (node.type === "tabs" && node.id === groupId) {
-      const at = indexInParent + (after ? 1 : 0);
-      if (parent && parent.type === "split" && parent.axis === axis) {
-        parent.children.splice(at, 0, newGroup);
-        if (Array.isArray(parent.sizes)) parent.sizes.splice(at, 0, null);
-      } else if (parent) {
-        const wrapper: Tree = after
-          ? { type: "split", id: newNodeId(), axis, children: [node, newGroup], sizes: [null, null] }
-          : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
-        parent.children[indexInParent] = wrapper;
-      } else {
-        copy.center = after
-          ? { type: "split", id: newNodeId(), axis, children: [node, newGroup], sizes: [null, null] }
-          : { type: "split", id: newNodeId(), axis, children: [newGroup, node], sizes: [null, null] };
-      }
-      done = true;
-      return;
-    }
-    if (node.type === "split") {
-      (node.children ?? []).forEach((c: Tree, i: number) => visit(c, node, i));
-    }
-  };
-  visit(copy.center, null, 0);
-  return done ? copy : null;
+  const center = copy.center;
+  if (!center) return null;
+  const target = findSplitTargetLocation(center, null, 0, groupId);
+  if (!target) return null;
+  if (!target.parent) {
+    copy.center = newSplitBesideWrapper(target.node, newGroup, axis, after);
+    return copy;
+  }
+  placeNewGroupBesideTarget(target.parent, target.indexInParent, newGroup, axis, after);
+  return copy;
 }
 
 const ROW_ORDER_STEP = 0.001;
