@@ -36,7 +36,7 @@ Those wrappers share `scripts/real-harness-lock.sh`; concurrent harness invocati
 
 ## Repository memory
 
-- `AGENTS.md` is the current operational authority for verification commands, measured platform behavior, security boundaries and feature status.
+- `AGENTS.md` is the routing authority for agent work. Its table points to the canonical measured annexes under `docs/agent/`; read the applicable annex before changing verification, platform behavior, security boundaries or feature status.
 - `SPEC.md` describes the product direction.
 - `DECISIONS.md` is a design-history log. Its early v0.1 sections are historical rather than current feature status; follow the caveat at the top of that file.
 

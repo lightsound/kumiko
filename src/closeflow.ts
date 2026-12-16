@@ -9,7 +9,7 @@
 //
 // fidelity: this is NOT standards beforeunload. the synthetic event is
 // untrusted, pages can evade or abuse it, and final teardown still does not
-// deliver a real unload pipeline. see AGENTS.md for the exact non-claims.
+// deliver a real unload pipeline. see docs/agent/closeflow.md for the exact non-claims.
 import { AlertDialog } from "nsh/base";
 import { tabs, closeTab, tabIdOf } from "./store";
 import { webRefs } from "./webrefs";
