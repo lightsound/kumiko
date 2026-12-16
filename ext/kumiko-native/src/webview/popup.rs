@@ -31,10 +31,8 @@ use objc2_foundation::{
 };
 use serde_json::json;
 
-use super::{
-    admit_window_creation, as_view, blocks_top_level_scheme, class, close_probe, forwarded_object,
-    web_url, webkit,
-};
+use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
+use super::{as_view, class, close_probe, forwarded_object, web_url, webkit};
 
 thread_local! {
     /// Live popups, keyed by the diagnostic id emitted in `popupWindow`.
