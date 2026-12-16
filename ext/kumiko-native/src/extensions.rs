@@ -32,6 +32,7 @@ mod set_enabled;
 mod signatures;
 mod uninstall;
 mod unsupported_apis;
+mod update;
 
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use grants::{grant_requested_match_patterns, grant_requested_permissions};
@@ -48,6 +49,7 @@ use set_enabled::set_enabled_impl;
 use signatures::{adopt_webextension_protocols, signature_report};
 use uninstall::uninstall_impl;
 use unsupported_apis::{apply_unsupported_apis, unsupported_apis_for_context};
+use update::update_impl;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -1133,82 +1135,6 @@ fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String
     }
     let package_dir = services_result(|services| services.store.active_path(record)).ok()?;
     parse_and_load(record.clone(), package_dir).err()
-}
-
-fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
-    let _lifecycle = LIFECYCLE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if !extension_store::valid_token(&id) {
-        return Err("invalid extension id".to_owned());
-    }
-    let old_record = services_result_mut(|services| services.store.record(&id))?
-        .ok_or_else(|| "the extension is not installed".to_owned())?;
-    let inspection = consume_inspection(&token)?;
-    let slot = services_result(|services| services.store.next_slot(&id, old_record.active_slot))?;
-    let package_dir = services_result_mut(|services| {
-        extension_store::move_inspection_to_slot(&services.store, &inspection, &id, slot)
-    })
-    .inspect_err(|_error| {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
-    })?;
-
-    let now = extension_store::now_secs();
-    let new_record = ExtensionRecord {
-        id: id.clone(),
-        name: inspection.metadata.name.clone(),
-        version: inspection.metadata.version.clone(),
-        enabled: old_record.enabled,
-        source_kind: inspection.metadata.source_kind.clone(),
-        active_slot: slot,
-        required_permissions: inspection.metadata.required_permissions.clone(),
-        required_host_patterns: inspection.metadata.required_host_patterns.clone(),
-        optional_permissions: inspection.metadata.optional_permissions.clone(),
-        optional_host_patterns: inspection.metadata.optional_host_patterns.clone(),
-        unsupported_features: inspection.metadata.unsupported_features.clone(),
-        consent_timestamp: now,
-        installed_at: old_record.installed_at,
-        updated_at: now,
-        tree_hash: inspection.metadata.tree_hash.clone(),
-        load_error: None,
-    };
-
-    let cleanup_failed_update = || {
-        remove_package_install_quietly(&package_dir);
-    };
-    if old_record.enabled {
-        if let Err(error) = unload_extension_on_main(&id) {
-            cleanup_failed_update();
-            return Err(error);
-        }
-        if let Err(error) = parse_and_load(new_record.clone(), package_dir.clone()) {
-            let restore_error = restore_record_after_failed_update(&old_record);
-            cleanup_failed_update();
-            return Err(match restore_error {
-                Some(restore) => {
-                    format!("{error}; restoring the previous version also failed: {restore}")
-                }
-                None => error,
-            });
-        }
-    }
-
-    if let Err(error) = services_result_mut(|services| services.store.put_record(new_record)) {
-        if old_record.enabled {
-            unload_extension_on_main(&id).ok();
-            let _ = restore_record_after_failed_update(&old_record);
-        }
-        cleanup_failed_update();
-        return Err(error);
-    }
-    let old_slot =
-        services_result(|services| services.store.slot_path(&id, old_record.active_slot));
-    if let Ok(old_slot) = old_slot
-        && old_slot != package_dir
-    {
-        remove_package_install_quietly(&old_slot);
-    }
-    list_records()
 }
 
 type LoadedFixtureContext = (
