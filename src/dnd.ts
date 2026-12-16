@@ -228,30 +228,46 @@ async function measureRows(tabId: string, spaceId: string, refs: Map<string, Vie
   };
 }
 
-// insertion index over the stationary rows of the section, pure arithmetic:
+// home is where the stationary rows before the first mover already sit
+function countLeadingStationary<T>(rows: readonly T[], isMover: (row: T) => boolean): number {
+  let home = 0;
+  for (const row of rows) {
+    if (isMover(row)) break;
+    home++;
+  }
+  return home;
+}
+
+// the list's territory: rows measured at all, the pointer left of the
+// viewport edge and inside the measured vertical span — inclusive, because
+// the span already carries its own padding
+function inRowTerritory(geometry: TabDragGeometry, x: number, y: number): boolean {
+  if (!geometry.rowMetrics.length) return false;
+  if (isFinite(geometry.minViewportX) && x >= geometry.minViewportX - 2) return false;
+  return y >= geometry.rowsSpan.top && y <= geometry.rowsSpan.bottom;
+}
+
 // rows are uniform height and the list's origin never moves during a drag, so
-// the index is a function of the pointer alone — valid even while the preview
-// reorders the rows live. null when the pointer is outside the list's territory
+// the index is a function of the pointer alone
+function rowInsertionIndex(metrics: RowMetric[], y: number, stationaryCount: number): number {
+  const top0 = Math.min(...metrics.map((r) => r.top));
+  const pitch = metrics.length > 1 ? metrics[1].mid - metrics[0].mid : 30;
+  return Math.max(0, Math.min(stationaryCount, Math.floor((y - top0) / pitch + 0.5)));
+}
+
+// insertion index over the stationary rows of the section, pure arithmetic —
+// valid even while the preview reorders the rows live. null when the pointer
+// is outside the list's territory
 function hitTestReorder(geometry: TabDragGeometry, x: number, y: number, tabId: string): { section: string; index: number } | null {
-  if (!geometry.rowMetrics.length) return null;
-  if (isFinite(geometry.minViewportX) && x >= geometry.minViewportX - 2) return null;
-  if (y < geometry.rowsSpan.top || y > geometry.rowsSpan.bottom) return null;
+  if (!inRowTerritory(geometry, x, y)) return null;
   const t = tabs()[tabId];
   if (!t) return null;
   const movers = currentDragMovers(tabId);
-  const top0 = Math.min(...geometry.rowMetrics.map((r) => r.top));
-  const pitch = geometry.rowMetrics.length > 1 ? geometry.rowMetrics[1].mid - geometry.rowMetrics[0].mid : 30;
   const stationaryCount = geometry.rowMetrics.filter((r) => !movers.has(r.id)).length;
-  const index = Math.max(0, Math.min(stationaryCount, Math.floor((y - top0) / pitch + 0.5)));
-  // dropping back home changes nothing, so the preview stays out of it:
-  // home is where the stationary rows before the first mover already sit
+  const index = rowInsertionIndex(geometry.rowMetrics, y, stationaryCount);
+  // dropping back home changes nothing, so the preview stays out of it
   if (t.kind !== "favorite") {
-    let home = 0;
-    for (const r of geometry.rowMetrics) {
-      if (movers.has(r.id)) break;
-      home++;
-    }
-    if (index === home) return null;
+    if (index === countLeadingStationary(geometry.rowMetrics, (r) => movers.has(r.id))) return null;
     return { section: t.kind, index };
   }
   return { section: "normal", index };
@@ -283,30 +299,46 @@ async function measureViewports(currentLayout: DockAreaLayout | null, registry: 
   return out;
 }
 
+// rect containment is half-open: the top and left edges belong to the rect,
+// the bottom and right edges to whatever sits beyond them
+function rectContains(r: DragRect, x: number, y: number): boolean {
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+// dropping onto the tab's own group: meaningless when it is the only panel there
+function isOwnLoneGroup(currentLayout: DockAreaLayout | null, key: string, groupId: number): boolean {
+  if (!currentLayout) return false;
+  const grp = findGroupOfPanel(centerOf(currentLayout), key);
+  if (!grp || grp.id !== groupId) return false;
+  return (grp.panels ?? []).length <= 1;
+}
+
+// same zones as the dock area: outer 35% horizontally, then vertically; the middle joins
+function viewportZoneKind(fx: number, fy: number): DragTargetInfo["kind"] {
+  if (fx < 0.35) return "left";
+  if (fx > 0.65) return "right";
+  if (fy < 0.35) return "top";
+  if (fy > 0.65) return "bottom";
+  return "join";
+}
+
+// the highlight a zone shows: splits halve the viewport on the zone's side,
+// a join covers it whole
+function viewportZoneRect(r: DragRect, kind: DragTargetInfo["kind"]): DragRect {
+  if (kind === "left") return { x: r.x, y: r.y, w: r.w / 2, h: r.h };
+  if (kind === "right") return { x: r.x + r.w / 2, y: r.y, w: r.w / 2, h: r.h };
+  if (kind === "top") return { x: r.x, y: r.y, w: r.w, h: r.h / 2 };
+  if (kind === "bottom") return { x: r.x, y: r.y + r.h / 2, w: r.w, h: r.h / 2 };
+  return { ...r };
+}
+
 function hitTestViewport(geometry: TabDragGeometry, x: number, y: number, tabId: string, currentLayout: DockAreaLayout | null): DragTargetInfo | null {
   const key = panelKey(tabId);
   for (const [groupId, r] of geometry.viewportRects) {
-    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue;
-    // dropping onto the tab's own group: meaningless when it is the only panel there
-    if (currentLayout) {
-      const grp = findGroupOfPanel(centerOf(currentLayout), key);
-      if (grp && grp.id === groupId && (grp.panels ?? []).length <= 1) return null;
-    }
-    const fx = (x - r.x) / r.w;
-    const fy = (y - r.y) / r.h;
-    // same zones as the dock area: outer 35% horizontally, then vertically; the middle joins
-    let kind: DragTargetInfo["kind"] = "join";
-    if (fx < 0.35) kind = "left";
-    else if (fx > 0.65) kind = "right";
-    else if (fy < 0.35) kind = "top";
-    else if (fy > 0.65) kind = "bottom";
-    let rect: DragRect;
-    if (kind === "left") rect = { x: r.x, y: r.y, w: r.w / 2, h: r.h };
-    else if (kind === "right") rect = { x: r.x + r.w / 2, y: r.y, w: r.w / 2, h: r.h };
-    else if (kind === "top") rect = { x: r.x, y: r.y, w: r.w, h: r.h / 2 };
-    else if (kind === "bottom") rect = { x: r.x, y: r.y + r.h / 2, w: r.w, h: r.h / 2 };
-    else rect = { ...r };
-    return { groupId, kind, rect };
+    if (!rectContains(r, x, y)) continue;
+    if (isOwnLoneGroup(currentLayout, key, groupId)) return null;
+    const kind = viewportZoneKind((x - r.x) / r.w, (y - r.y) / r.h);
+    return { groupId, kind, rect: viewportZoneRect(r, kind) };
   }
   return null;
 }
@@ -332,7 +364,7 @@ async function measureFavorites(registry: WindowDragRegistry): Promise<DragRect 
 function hitTestFavorites(geometry: TabDragGeometry, x: number, y: number, tabId: string): DragTargetInfo | null {
   if (!geometry.favoritesRect) return null;
   const r = geometry.favoritesRect;
-  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
+  if (!rectContains(r, x, y)) return null;
   if (tabs()[tabId]?.kind !== "normal") return null;
   return { groupId: -1, kind: "favorite", rect: { ...r } };
 }
@@ -363,10 +395,14 @@ function gridInsertionIndex(x: number, y: number, geo: GridGeometry, stationaryC
   return Math.max(0, Math.min(stationaryCount, row * geo.cols + col));
 }
 
-async function measureFavItems(registry: WindowDragRegistry): Promise<FavoriteMeasurements> {
-  const favs = Object.values(tabs())
+function sortedFavoriteRows() {
+  return Object.values(tabs())
     .filter((x) => x.kind === "favorite")
     .sort((a, b) => a.order - b.order);
+}
+
+async function measureFavItems(registry: WindowDragRegistry): Promise<FavoriteMeasurements> {
+  const favs = sortedFavoriteRows();
   const ms = await measureRegisteredRefs(favs, registry.favRefs);
   const pts: { id: string; x: number; y: number }[] = [];
   favs.forEach((f, i) => {
@@ -378,24 +414,21 @@ async function measureFavItems(registry: WindowDragRegistry): Promise<FavoriteMe
 
 // insertion index in the wrap grid, pure arithmetic: the grid origin, pitches
 // and column count were captured at drag start and never change mid-drag, so
-// the pointer maps straight to a cell — valid while the preview reorders live
-function hitTestFavReorder(geometry: TabDragGeometry, x: number, y: number, tabId: string): { section: string; index: number } | null {
+// the pointer maps straight to a cell — valid while the preview reorders live.
+// null outside the panel or without measured tiles
+function favoritesInsertionIndex(geometry: TabDragGeometry, x: number, y: number, tabId: string): number | null {
   if (!geometry.favoritesRect || !geometry.favoriteIds.length) return null;
-  const r = geometry.favoritesRect;
-  if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return null;
-  const isFav = tabs()[tabId]?.kind === "favorite";
+  if (!rectContains(geometry.favoritesRect, x, y)) return null;
   const stationaryCount = geometry.favoriteIds.filter((id) => id !== tabId).length;
-  const index = gridInsertionIndex(x, y, geometry.favoriteGrid, stationaryCount);
-  if (isFav) {
-    // dropping back home changes nothing, so the preview stays out of it
-    const rows = Object.values(tabs()).filter((x) => x.kind === "favorite").sort((a, b) => a.order - b.order);
-    let home = 0;
-    for (const row2 of rows) {
-      if (row2.id === tabId) break;
-      home++;
-    }
-    if (index === home) return null;
-  }
+  return gridInsertionIndex(x, y, geometry.favoriteGrid, stationaryCount);
+}
+
+function hitTestFavReorder(geometry: TabDragGeometry, x: number, y: number, tabId: string): { section: string; index: number } | null {
+  const index = favoritesInsertionIndex(geometry, x, y, tabId);
+  if (index === null) return null;
+  if (tabs()[tabId]?.kind !== "favorite") return { section: "favorite", index };
+  // dropping back home changes nothing, so the preview stays out of it
+  if (index === countLeadingStationary(sortedFavoriteRows(), (row) => row.id === tabId)) return null;
   return { section: "favorite", index };
 }
 
@@ -551,6 +584,21 @@ function createDragSession<D extends { windowId: WindowId }, G extends { windowI
   return { start, currentId, update, finish, cancel, retire };
 }
 
+// hit equality by value: the hit tests rebuild their results on every pointer
+// move, so an unchanged outcome must compare equal — otherwise the drag state
+// would be re-set (and every subscriber re-rendered) without anything changing
+function sameDragTarget(a: DragTargetInfo | null, b: DragTargetInfo | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.kind === b.kind && a.groupId === b.groupId;
+}
+
+function sameReorderTarget(a: { section: string; index: number } | null, b: { section: string; index: number } | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.section === b.section && a.index === b.index;
+}
+
 const tabDragSession = createDragSession<TabDragState, TabDragGeometry, TabDragHit, Set<string>>({
   state: tabDrag,
   position: tabDragPos,
@@ -570,9 +618,8 @@ const tabDragSession = createDragSession<TabDragState, TabDragGeometry, TabDragH
   },
   hitTest: (geometry, point, tabId) => hitTestTabDrag(geometry, point.x, point.y, tabId),
   updateState: (drag, { target, reorder }) => {
-    const sameTarget = (drag.target?.kind ?? null) === (target?.kind ?? null) && (drag.target?.groupId ?? null) === (target?.groupId ?? null);
-    const sameReorder = (drag.reorder?.section ?? null) === (reorder?.section ?? null) && (drag.reorder?.index ?? null) === (reorder?.index ?? null);
-    return sameTarget && sameReorder ? null : { ...drag, target, reorder };
+    const unchanged = sameDragTarget(drag.target, target) && sameReorderTarget(drag.reorder, reorder);
+    return unchanged ? null : { ...drag, target, reorder };
   },
   drop: (windowId, tabId, { target, reorder }) => {
     if (target) {
@@ -774,11 +821,7 @@ export function hitTestSpaceReorder(geometry: SpaceDragGeometry, x: number, y: n
   if (x < r.x - SPACE_SLACK || x >= r.x + r.w + SPACE_SLACK || y < r.y - SPACE_SLACK || y >= r.y + r.h + SPACE_SLACK) return null;
   const index = gridInsertionIndex(x, y, geometry.grid, spaces().length - 1);
   // dropping back home changes nothing, so the preview stays out of it
-  let home = 0;
-  for (const s of spaces()) {
-    if (s.id === spaceId) break;
-    home++;
-  }
+  const home = countLeadingStationary(spaces(), (s) => s.id === spaceId);
   return index === home ? null : index;
 }
 
