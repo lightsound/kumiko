@@ -28,9 +28,9 @@ mod pending_load;
 mod random_uuid;
 mod services;
 mod signatures;
+mod uninstall;
 mod unsupported_apis;
 
-use data_deletion::remove_extension_data;
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use grants::{grant_requested_match_patterns, grant_requested_permissions};
 use inspection_parse::parse_extension_for_inspection;
@@ -42,6 +42,7 @@ use pending_load::{
 use random_uuid::random_uuid;
 use services::{list_records, lock_services, services_result, services_result_mut, set_load_error};
 use signatures::{adopt_webextension_protocols, signature_report};
+use uninstall::uninstall_impl;
 use unsupported_apis::{apply_unsupported_apis, unsupported_apis_for_context};
 
 use block2::RcBlock;
@@ -1306,53 +1307,6 @@ fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, S
         set_load_error(&id, None);
     }
     list_records()
-}
-
-fn uninstall_impl(id: String) -> Result<Vec<ExtensionRecord>, String> {
-    let _lifecycle = LIFECYCLE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let record = services_result_mut(|services| services.store.record(&id))?
-        .ok_or_else(|| "the extension is not installed".to_owned())?;
-    unload_extension_on_main(&id)?;
-    if let Err(error) = uninstall_after_unload(&id, &record) {
-        // The context is already gone but the record survives, so a bare
-        // error return would strand the extension enabled-yet-unloaded, with
-        // no way back: re-enabling would early-return on the stored flag.
-        // Restore the pre-uninstall runtime state from the still-present
-        // active slot — mirroring update_impl's restore-on-failure — so the
-        // user can retry; a disabled record needs no restore because its
-        // pre-uninstall runtime state is exactly "not loaded".
-        let restore_error = restore_record_after_failed_update(&record);
-        return Err(match restore_error {
-            Some(restore) => {
-                format!("{error}; restoring the extension also failed: {restore}")
-            }
-            None => error,
-        });
-    }
-    list_records()
-}
-
-/// The destructive tail of uninstall after the context is unloaded, in
-/// priority order: WebKit extension data first (it is keyed by the extension
-/// identity and becomes unreachable once the record is gone), then the
-/// package copy, then the record itself.
-fn uninstall_after_unload(id: &str, record: &ExtensionRecord) -> Result<(), String> {
-    let evidence = remove_extension_data(id)?;
-    services_result_mut(|services| {
-        services.last_data_deletion = Some(evidence.clone());
-        Ok(())
-    })
-    .ok();
-    let package_root = services_result(|services| services.store.package_root(&record.id))?;
-    crate::ext_package::remove_tree(&package_root).map_err(|error| error.to_string())?;
-    services_result_mut(|services| {
-        services.store.remove_record(id)?;
-        services.load_errors.remove(id);
-        Ok(())
-    })?;
-    Ok(())
 }
 
 type LoadedFixtureContext = (
