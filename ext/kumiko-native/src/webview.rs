@@ -15,6 +15,7 @@ mod filter_convert;
 mod geolocation;
 mod handler;
 mod input;
+mod lifecycle;
 mod loading;
 mod navigation_policy;
 mod navigation_state;
@@ -28,7 +29,6 @@ mod vault;
 mod webkit_runtime;
 
 pub use component::KumikoWebView;
-use creation::make_web;
 use downloads::Downloads;
 use handler::KumikoWebHandler;
 use loading::evaluate_javascript;
@@ -40,13 +40,12 @@ use webkit_runtime::{as_view, forwarded_object};
 pub(crate) use webkit_runtime::{class, webkit};
 
 use crate::extensions;
-use nsh_core::{JsonValue, element::codes};
+use nsh_core::JsonValue;
 use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::ComponentContext;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
+use objc2_app_kit::NSView;
 use objc2_foundation::NSString;
-use serde_json::json;
 
 /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
 const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.webkit.messageHandlers.nsh.postMessage(String(data)); } };";
@@ -107,83 +106,6 @@ struct WebState {
     unavailable: bool,
     pending_commands: Vec<(String, JsonValue)>,
     content_rule_lists_attached: Vec<Retained<AnyObject>>,
-}
-
-impl WebState {
-    /// Makes the configuration and web view after the mount frame. The first
-    /// WKWebView of a process is expensive enough that doing it in the
-    /// component factory would stall the surface that mounts it.
-    fn initialize(&mut self) {
-        if self.init_started || self.web.is_some() || self.unavailable {
-            return;
-        }
-        self.init_started = true;
-        if !webkit() {
-            self.initialization_failed("WebKit could not be loaded");
-            return;
-        }
-        let Some((config, web)) = make_web(&self.handler, &self.observer, self.props.incognito)
-        else {
-            self.initialization_failed("WKWebView could not be created");
-            return;
-        };
-        // SAFETY: a WKWebView is an NSView.
-        unsafe {
-            let view = as_view(&web);
-            view.setFrame(self.container.bounds());
-            view.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            self.container.addSubview(view);
-        }
-        self.evaluations.set_web(Some(&web));
-        self.extension_tab = (!self.browser_closed)
-            .then(|| {
-                extensions::register_tab(
-                    &web,
-                    self.props.incognito,
-                    self.props.browser_order,
-                    self.props.browser_active,
-                )
-            })
-            .flatten();
-        self.config = Some(config);
-        self.web = Some(web);
-        self.apply_all();
-        let pending = std::mem::take(&mut self.pending_commands);
-        for (name, args) in pending {
-            self.run_command(&name, &args);
-        }
-    }
-
-    /// Applies the browser shell's committed close independently of native
-    /// view destruction. JS/native ownership can keep a removed webview object
-    /// alive after its row leaves the window, but the extension-facing tab
-    /// must close exactly when the browser model says it closed.
-    fn close_browser_tab(&mut self) {
-        self.browser_closed = true;
-        if let Some(tab) = self.extension_tab.take() {
-            extensions::unregister_tab(&tab);
-        }
-    }
-
-    /// Reports an unavailable web view and settles what was queued for it:
-    /// evaluations answer their abort error, the other commands are no-ops.
-    fn initialization_failed(&mut self, message: &str) {
-        self.unavailable = true;
-        self.cx.emit(
-            "error",
-            json!({
-                "message": message,
-                "code": codes::UNAVAILABLE,
-            }),
-        );
-        let pending = std::mem::take(&mut self.pending_commands);
-        for (name, args) in pending {
-            self.run_command(&name, &args);
-        }
-    }
 }
 
 impl Drop for WebState {
