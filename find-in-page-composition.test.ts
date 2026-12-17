@@ -77,13 +77,22 @@ test("closing the bar mid-composition does not stick the composing flag", async 
   await app.waitFor("id:find-in-page-input");
   await app.type("id:find-in-page-input", "a");
   await app.compose("id:find-in-page-input", "か");
-  // the close button's press never ends the composition headlessly, so the
-  // input unmounts without an end event, as the stuck-flag edge requires
+  // nothing may scan while the composition is open, however the close ends it
+  expect(runOps(app)).toEqual([]);
   await app.press("label:✕");
   await app.waitFor("id:find-in-page-input", { state: "gone" });
   await app.press("id:harness-reopen-find");
   await app.waitFor("id:find-in-page-input");
   await app.type("id:find-in-page-input", "b");
   await runFor(app, 200);
-  expect(runOps(app)).toEqual(['run("b")']);
+  const ops = runOps(app);
+  if (ops.length === 2) {
+    // real macOS: the press commits the marked text as the focus leaves, the
+    // composition end scans it exactly once, and only then the close clears
+    expect(ops).toEqual(['run("aか")', 'run("b")']);
+  } else {
+    // headless: the press never ends the composition, so the input unmounts
+    // without an end event, as the stuck-flag edge requires
+    expect(ops).toEqual(['run("b")']);
+  }
 }, 20000);
