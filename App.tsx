@@ -12,7 +12,7 @@ import { handleQuitRequest } from "./src/closeflow";
 import { saveNow } from "./src/persist";
 import {
   closeTabMenuShortcut, focusedBrowserWindowId, noteBrowserWindowFocused, reconcileTabOwners, setBrowserWindowRef,
-  suppressImplicitMainBrowserWindow, targetWindowId,
+  suppressImplicitMainBrowserWindow, targetWindowId, windowModels,
 } from "./src/windows";
 import {
   closeBrowserWindow, handleApplicationReopen, mainBrowserWindowOpen, openNewBrowserWindow,
@@ -107,6 +107,27 @@ function App() {
           { type: "separator" },
           { role: "toggleFullScreen" },
         ],
+      },
+    ]);
+  });
+
+  // macOS Dock menu: process-wide window creation entries, without key
+  // equivalents because the application menu owns those shortcuts.
+  effect(() => {
+    const dockTargetWindowId = targetWindowId();
+    const dockTargetRegistered = windowModels()[dockTargetWindowId] != null;
+    const ready = booted();
+    Menu.setDockMenu([
+      { label: "New Window", disabled: !ready, onSelect: () => openNewBrowserWindow() },
+      {
+        label: "New Tab",
+        disabled: !ready || !dockTargetRegistered,
+        onSelect: () => openCommandBar(targetWindowId()),
+      },
+      {
+        label: "New Private Tab",
+        disabled: !ready || !dockTargetRegistered,
+        onSelect: () => openCommandBar(targetWindowId(), { incognito: true }),
       },
     ]);
   });
