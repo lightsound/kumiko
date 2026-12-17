@@ -37,7 +37,7 @@ jobs:
 
       - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
-          version: v0.9.0
+          version: v0.10.0
 
       - name: Install Rust stable
         run: |
@@ -51,15 +51,16 @@ jobs:
       # jobs so the real-harness workflow reuses this cache; bump the nsh
       # suffix in lockstep with the setup-nsh version because the host
       # dependency tree is pinned by nsh itself, not only by the ext lockfile.
-      # The r2 suffix starts a clean cache generation: the original r1 key
-      # (kumiko-nsh-0.9.0) was first written as a partial cache by a fast
-      # real-harness experiment leg racing this longer verify lane, and exact
-      # cache keys are immutable, so that entry could never be completed in
-      # place. Leave the old remote entry to age out; do not delete it as part
-      # of this correction.
+      # The 0.10.0 upgrade starts a clean r1 generation because the nsh-version
+      # component is part of the key; do not reuse or mutate 0.9 entries. In
+      # the 0.9 generation, the original r1 key (kumiko-nsh-0.9.0) was first
+      # written as a partial cache by a fast real-harness experiment leg racing
+      # this longer verify lane, and exact cache keys are immutable, so that
+      # entry could never be completed in place. Leave the old remote entries
+      # to age out; do not delete them as part of this correction.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: kumiko-nsh-0.9.0-r2
+          shared-key: kumiko-nsh-0.10.0-r1
           cache-on-failure: true
           workspaces: |
             ext/kumiko-native
