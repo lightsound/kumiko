@@ -1,4 +1,5 @@
-import { test, open, expect } from "nsh/test";
+import { test, open, expect, type App } from "nsh/test";
+import { SAVE_KEY_V5 } from "./src/persist";
 import { v5StorageOf } from "./test-persistence-seed";
 
 const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
@@ -42,11 +43,86 @@ function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "ðŸ
   };
 }
 
-const openSeeded = (tabs: any[], spaces?: any[], activeSpaceId?: string) =>
+const openSeeded = (tabs: any[], spaces?: any[], activeSpaceId?: string, manualClock = false) =>
   open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf(seed(tabs, spaces, activeSpaceId)),
+    ...(manualClock ? { clock: {} } : {}),
   });
+
+const openSeededManualClock = (tabs: any[]) => openSeeded(tabs, undefined, undefined, true);
+
+interface SavedSessionTab {
+  kind?: string;
+  sleeping?: boolean;
+}
+
+interface SavedSessionShape {
+  tabs?: Record<string, SavedSessionTab>;
+  tabOwners?: Record<string, string>;
+  windows?: { id?: string; layout?: unknown }[];
+}
+
+function savedSession(app: App): SavedSessionShape {
+  return JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
+}
+
+function savedTabs(app: App): Record<string, SavedSessionTab> {
+  return savedSession(app).tabs ?? {};
+}
+
+test("middle-clicking a normal tab row closes it through close protection", async () => {
+  const app = await openSeededManualClock([
+    tab("t1", "https://a.example", "Alpha"),
+    tab("t2", "https://b.example", "Beta"),
+  ]);
+  await app.wait(1200);
+  await app.press("id:win:main:tab-row:t1", { button: "middle" });
+  // t1 starts active, so its viewport ref is live. the manual clock keeps the
+  // probe timeout from racing this check: direct deletion would already have
+  // removed the row, while close protection is still asynchronous here.
+  expect(app.count("id:win:main:tab-row:t1")).toBe(1);
+  await app.waitUntil(() => savedTabs(app).t1 == null, { timeout: 7000 });
+  const entities = savedTabs(app);
+  expect(entities.t1).toBeUndefined();
+  expect(entities.t2).toBeTruthy();
+  expect(entities.t2?.sleeping).toBe(false);
+  expect(app.shows("text:Alpha")).toBe(false);
+  expect(app.shows("text:Beta")).toBe(true);
+}, 25000);
+
+test("middle-clicking a pinned tab row sleeps it without deleting it", async () => {
+  const app = await openSeededManualClock([
+    tab("p1", "https://pinned.example", "Pinned Alpha", { kind: "pinned" }),
+    tab("t1", "https://a.example", "Alpha", { order: 2 }),
+  ]);
+  await app.wait(1200);
+  await app.press("id:win:main:tab-row:p1", { button: "middle" });
+  await app.waitUntil(() => savedTabs(app).p1?.sleeping === true, { timeout: 7000 });
+  const saved = savedSession(app);
+  expect(saved.tabs?.p1).toBeTruthy();
+  expect(saved.tabs?.p1?.kind).toBe("pinned");
+  expect(saved.tabs?.t1).toBeTruthy();
+  expect(saved.tabOwners?.p1).toBeUndefined();
+  expect(JSON.stringify(saved.windows?.[0]?.layout ?? null).includes("tab:p1")).toBe(false);
+}, 25000);
+
+test("a non-middle aux click on a tab row is inert", async () => {
+  const app = await openSeededManualClock([
+    tab("t1", "https://a.example", "Alpha"),
+    tab("t2", "https://b.example", "Beta"),
+  ]);
+  await app.wait(1200);
+  await app.press("id:win:main:tab-row:t1", { button: "forward" });
+  // a mistaken close would need the asynchronous probe and save debounce to
+  // settle; a mistaken sleep would need the same save debounce
+  await app.wait(1200);
+  const entities = savedTabs(app);
+  expect(entities.t1).toBeTruthy();
+  expect(entities.t1?.sleeping).toBe(false);
+  expect(entities.t2).toBeTruthy();
+  expect(entities.t2?.sleeping).toBe(false);
+}, 25000);
 
 test("context menu pins and unpins a tab", async () => {
   const app = await openSeeded([

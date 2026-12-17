@@ -1,5 +1,5 @@
 // the vertical tabs panel: spaces row, pinned/normal sections, row interactions.
-import { signal, View, Text, Scroll, Image, Clipboard } from "nsh";
+import { signal, View, Text, Scroll, Image, Clipboard, type AuxClickEvent } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog, Button } from "nsh/base";
 import type { TabKind } from "../store";
@@ -183,6 +183,17 @@ function pressRowTitle(win: BrowserWindowModel, tabId: string, e: any) {
   }
 }
 
+// middle-click matches the product's row actions: close a normal tab through
+// close protection, sleep a persistent pinned/favorite one. other aux buttons
+// (right/back/forward/platform extras) are deliberately inert here.
+function auxClickRow(tabId: string, e: AuxClickEvent) {
+  if (e.button !== "middle") return;
+  const t = tabs()[tabId];
+  if (!t) return;
+  if (t.kind === "normal") requestCloseTab(tabId, "tab-button");
+  else sleepTab(tabId);
+}
+
 function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const t = () => tabs()[props.tabId];
@@ -244,6 +255,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       style={{ cursor: "default" }}
       {...rowDragTouchHandlers(win.id, props.tabId)}
       onContextMenu={openMenu}
+      onAuxClick={(e) => auxClickRow(props.tabId, e)}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       ref={registerRef(dragRegistryForWindow(win.id).rowRefs, props.tabId)}
