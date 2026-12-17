@@ -3,8 +3,7 @@
 // the downloaded file.
 import { signal, View, Text, List, Clipboard } from "nsh";
 import { Button } from "nsh/base";
-import { Menu, type MenuItem } from "nsh/desktop";
-import { Files } from "kumiko-native";
+import { Menu, openPath, revealPath, type MenuItem } from "nsh/desktop";
 import {
   clearFinishedDownloadRecords,
   downloadRecords,
@@ -55,8 +54,8 @@ function DownloadRow(props: { record: DownloadRecord; reportError: (message: str
     const current = record();
     try {
       props.clearError();
-      if (action === "open") await Files.open(current.path);
-      else await Files.reveal(current.path);
+      if (action === "open") await openPath(current.path);
+      else await revealPath(current.path);
     } catch (error) {
       props.reportError(errorText(error));
     }

@@ -11,8 +11,6 @@ mod extension_store;
 #[cfg(target_os = "macos")]
 mod extensions;
 #[cfg(target_os = "macos")]
-mod files;
-#[cfg(target_os = "macos")]
 mod vault;
 #[cfg(target_os = "macos")]
 mod webview;
@@ -33,9 +31,7 @@ fn components(components: &nsh_platform_macos::Components) {
 fn native(registry: &mut Registry) {
     #[cfg(target_os = "macos")]
     {
-        registry
-            .module::<files::Files>()
-            .module::<webview::content_blocking::ContentBlocking>();
+        registry.module::<webview::content_blocking::ContentBlocking>();
         registry.module::<extensions::Extensions>();
     }
 }

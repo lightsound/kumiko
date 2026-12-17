@@ -3,6 +3,35 @@
   "id": "com.example.kumiko",
   "version": "1.0.0",
   "build": 1,
+  "capabilities": {
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "webview": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "statusBar": true,
+    "clipboard": true,
+    "picker": true,
+    "share": true,
+    "speech": true,
+    "notifications": true,
+    "audio": true,
+    "mediaLibrary": true,
+    "application": true,
+    "homeDir": true,
+    "openUrl": true,
+    "windows": true,
+    "fs": {
+      "read": [
+        "${dataDir}/downloads"
+      ]
+    }
+  },
   "dependencies": {
     "kumiko-native": {
       "path": "ext/kumiko-native"

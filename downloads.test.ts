@@ -1,4 +1,4 @@
-import { test, expect } from "nsh/test";
+import { test, expect, open } from "nsh/test";
 import type { WebViewDownload } from "nsh";
 import {
   handleTabDownload,
@@ -15,7 +15,6 @@ import {
   clearFinishedDownloadRecords,
 } from "./src/downloads";
 import { tabs } from "./src/state";
-import { Files } from "kumiko-native";
 
 const dl = (id: string, state: WebViewDownload["state"], extra: Partial<WebViewDownload> = {}): WebViewDownload => ({
   state, id, url: "https://example.com/f.bin", filename: "f.bin", path: "/x/f.bin",
@@ -166,7 +165,69 @@ test("PDF saves are terminal records with their own kind", () => {
   expect(failed).toMatchObject({ kind: "pdf", state: "failed", path: "", message: "no data" });
 });
 
-test("native file actions reject invalid paths before any Finder effect", async () => {
-  await expect(Files.open("relative/file.txt")).rejects.toMatchObject({ message: "path must be absolute" });
-  await expect(Files.reveal("/definitely/missing/kumiko-file-action-test")).rejects.toMatchObject({ message: "file does not exist" });
+function requiredProbeRow(rows: Record<string, unknown>[], label: string): Record<string, unknown> {
+  const row = rows.find((entry) => entry.label === label);
+  if (!row) throw new Error(`missing file-action probe row ${label}`);
+  return row;
+}
+
+function expectFileActionRejections(rows: Record<string, unknown>[], action: "open" | "reveal", outsidePath: string) {
+  const relative = requiredProbeRow(rows, `${action}-relative`);
+  expect(relative).toMatchObject({ outcome: "rejected", name: "TypeError", code: null, permission: null, resource: null });
+  expect(relative.message).toContain("not an absolute path");
+
+  const outside = requiredProbeRow(rows, `${action}-outside`);
+  expect(outside).toMatchObject({
+    outcome: "rejected",
+    name: "Error",
+    code: "ERR_ACCESS_DENIED",
+    permission: "fs",
+    resource: outsidePath,
+  });
+  expect(outside.message).toContain("capabilities.fs.read");
+}
+
+test("desktop file actions reject relative and out-of-grant paths", async () => {
+  const outsidePath = "/definitely/outside/kumiko-downloads-capability/file.txt";
+  const app = await open("./downloads-file-actions.harness.tsx", { platform: "macos" });
+  await app.waitUntil(() => app.texts().join("\n").split("\n").filter(Boolean).length === 5);
+  const rows = app.texts().join("\n").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  expectFileActionRejections(rows, "open", outsidePath);
+  expectFileActionRejections(rows, "reveal", outsidePath);
+});
+
+test("download rows surface open and reveal failures from the platform file actions", async () => {
+  const calls: string[] = [];
+  const app = await open("./downloads-panel-file-actions.harness.tsx", {
+    platform: "macos",
+    modules: {
+      "nsh/desktop": {
+        openPath: (path: string) => {
+          calls.push(`open:${path}`);
+          throw new Error("probe open failure");
+        },
+        revealPath: (path: string) => {
+          calls.push(`reveal:${path}`);
+          throw new Error("probe reveal failure");
+        },
+      },
+    },
+  });
+  await app.waitFor("id:downloads-panel");
+
+  await app.press("label:Open file-one.txt");
+  await app.waitUntil(() => app.shows("text:probe open failure"));
+  expect(app.texts()).toContain("probe open failure");
+  expect(app.shows("text:file-one.txt")).toBe(true);
+
+  await app.rightClick("id:download-row-d1");
+  await app.chooseMenuItem("Reveal in Finder");
+  await app.waitUntil(() => app.shows("text:probe reveal failure"));
+  expect(app.texts()).toContain("probe reveal failure");
+  expect(app.shows("text:probe open failure")).toBe(false);
+  expect(calls).toEqual([
+    "open:/probe-downloads/file-one.txt",
+    "reveal:/probe-downloads/file-one.txt",
+  ]);
 });
