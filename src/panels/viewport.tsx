@@ -1,6 +1,6 @@
 // the browser viewport panel: webview + address bar + the in-page find engine.
 // the find engine lives here because its UI is part of the viewport chrome.
-import { signal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavigation } from "nsh";
+import { signal, computed, linkedSignal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavigation } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
@@ -648,12 +648,16 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     }
   };
 
-  const findOpen = () => findBar().open && findBar().tabId === tabId;
+  // Boolean memoization keeps repeated mod+f object writes from resetting find state.
+  const findOpen = computed(() => findBar().open && findBar().tabId === tabId);
   const zoom = () => pageZoomOf(tab()?.zoom);
-  const findQuery = signal("");
-
-  const findCount = signal(0);
-  const findPos = signal(0);
+  function resetWhenFindOpenChanges<T>(value: T) {
+    findOpen();
+    return value;
+  }
+  const findQuery = linkedSignal(() => resetWhenFindOpenChanges(""));
+  const findCount = linkedSignal(() => resetWhenFindOpenChanges(0));
+  const findPos = linkedSignal(() => resetWhenFindOpenChanges(0));
   const findTextW = signal(0);
   const findFieldW = signal(240);
   let findFieldRef: any = null;
@@ -671,17 +675,11 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     findExec("step(" + dir + ")");
   };
   const clearFind = () => findExec("clear()");
-  // every close path (esc, button, keymap, switching tabs) drops the highlights
+  // every open/close edge (esc, button, keymap, switching tabs) drops the highlights
   let wasOpen = false;
   effect(() => {
-    const open = findBar().open && findBar().tabId === tabId;
-    if (!wasOpen && open) {
-      findQuery.set("");
-      findCount.set(0);
-      findPos.set(0);
-      clearFind();
-    }
-    if (wasOpen && !open) clearFind();
+    const open = findOpen();
+    if (open !== wasOpen) clearFind();
     wasOpen = open;
   });
 
@@ -770,6 +768,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
             <Input
               class="h-6 px-2 text-sm rounded bg-background text-foreground"
               placeholder="Find in page"
+              testID="find-in-page-input"
               onContentSizeChange={(e) => findTextW.set(e.size.width)}
               autoFocus
               defaultValue=""
@@ -828,6 +827,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
       <View class="flex-1 relative">
         <KumikoWebView
           ref={assignWebRef}
+          testID={`webview-${tabId}`}
           src={t0?.url || "about:blank"}
           html={errorHtml()}
           class="flex-1"
