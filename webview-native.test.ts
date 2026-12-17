@@ -5,7 +5,7 @@
 // headless NSH never gives the custom WKWebView a real page load; the native
 // events here are synthetic ones driven through nsh/test's nativeEvent, and
 // every assertion is on a real kumiko state effect, not on the test api itself.
-import { test, open, expect, type App, type LayoutTreeNode } from "nsh/test";
+import { test, open, expect, type App, type AccessibilityNode, type LayoutTreeNode } from "nsh/test";
 import { v5StorageOf } from "./test-persistence-seed";
 
 const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
@@ -188,6 +188,103 @@ test("a synthetic navigation state event updates the address bar and the tab tit
   await app.waitUntil(() => app.value("id:addr") === "https://a.example/next");
   await app.waitUntil(() => app.shows("text:Alpha Next"));
   expect(app.shows("text:Alpha")).toBe(false);
+}, 30000);
+
+// every node of the accessibility tree whose role is `status`, in tree order
+function statusNodesOf(root: AccessibilityNode | null): AccessibilityNode[] {
+  const out: AccessibilityNode[] = [];
+  const walk = (node: AccessibilityNode) => {
+    if (node.role === "status") out.push(node);
+    for (const child of node.children) walk(child);
+  };
+  if (root) walk(root);
+  return out;
+}
+
+// every layout-tree node carrying the test id, in tree order
+function layoutNodesByTestId(app: App, testId: string): LayoutTreeNode[] {
+  const out: LayoutTreeNode[] = [];
+  const walk = (nodes: LayoutTreeNode[]) => {
+    for (const node of nodes) {
+      if (node.testID === testId) out.push(node);
+      walk(node.children);
+    }
+  };
+  walk(app.layoutTree());
+  return out;
+}
+
+// The password-fill notice is a persistent polite status region: the wrapper
+// view stays mounted whether or not a notice is up, and the notice rides its
+// accessibilityLabel rather than only its text content, because NSH's macOS
+// backend moves a static text's content into the accessibility value and a
+// live-region announcement there is driven by the label of the region-holding
+// view. The evidence here is structural and headless: this backend's
+// accessibility tree exposes role/label/name/state but neither the
+// live-region nor the accessible prop, so what is proven is one persistent
+// status node's presence and its label/name/text transitions — never a real
+// VoiceOver announcement, which no headless run can evidence.
+//
+// Measured headless facts behind the assertion shapes (nsh 0.10.0): a
+// zero-width view never matches a selector, so the idle region is invisible
+// to `app.accessibility("id:…")`, `count`, `shows` and `layout`; it is still
+// in the full accessibility tree walk and in the layout tree. Once a notice
+// gives the region size, the selector resolves it. Node identity across
+// updates cannot be proven by this tree; exactly-one-node presence before
+// and after plus the single unconditional mount in the viewport is the
+// honest persistence evidence.
+test("the vault fill notice lives in one persistent status region whose label carries it", async () => {
+  const app = await openSeeded(singleTabSeed());
+  await app.wait(1200);
+
+  // before any event: exactly one status node in the whole tree — the
+  // persistent empty region, its name empty and its label absent — and
+  // exactly one mounted vault-fill-status view in the layout tree, zero
+  // width because no box styling and no text apply while idle
+  const idle = statusNodesOf(app.accessibility());
+  expect(idle).toHaveLength(1);
+  expect(idle[0].label).toBeUndefined();
+  expect(idle[0].name).toBe("");
+  const idleLayout = layoutNodesByTestId(app, "vault-fill-status-t1");
+  expect(idleLayout).toHaveLength(1);
+  expect(idleLayout[0].frame.width).toBe(0);
+
+  // metadata-only synthetic fill event: the action and the fixture origin
+  // are the whole payload — no credentials, keychain items or owner-auth
+  // anywhere in this test, as every vault event is shaped
+  await app.nativeEvent("id:webview-t1", "vaultState", { action: "filled", origin: "https://vault-fixture.test" });
+
+  // the sighted-user overlay is unchanged: the notice text appears on screen
+  await app.waitUntil(() => app.shows("text:Password filled"));
+
+  // the region now has size, so the selector resolves it: its label — not
+  // only its text content — carries the notice, its accessible name follows
+  // the label, and it is still the one status node and the one mounted
+  // vault-fill-status view
+  const filled = app.accessibility("id:vault-fill-status-t1");
+  expect(filled).not.toBeNull();
+  expect(filled?.role).toBe("status");
+  expect(filled?.label).toBe("Password filled");
+  expect(filled?.name).toBe("Password filled");
+  expect(statusNodesOf(app.accessibility())).toHaveLength(1);
+  expect(layoutNodesByTestId(app, "vault-fill-status-t1")).toHaveLength(1);
+
+  // the filled region carries the same box styling the conditional overlay
+  // had: a bordered, rounded, filled box rather than bare floating text
+  const box = app.viewStyle("id:vault-fill-status-t1");
+  expect(box?.borderWidths).toEqual([1, 1, 1, 1]);
+  expect(box?.cornerRadii).toEqual([6, 6, 6, 6]);
+  expect(box?.backgroundColor).toBeTruthy();
+
+  // the notice still clears itself after its 3.2 seconds: the visible text
+  // goes, the label empties again, and the region itself persists, mounted
+  await app.wait(3400);
+  expect(app.shows("text:Password filled")).toBe(false);
+  const cleared = statusNodesOf(app.accessibility());
+  expect(cleared).toHaveLength(1);
+  expect(cleared[0].label).toBeUndefined();
+  expect(cleared[0].name).toBe("");
+  expect(layoutNodesByTestId(app, "vault-fill-status-t1")).toHaveLength(1);
 }, 30000);
 
 test("a private tab created through the command palette mounts an incognito native webview", async () => {

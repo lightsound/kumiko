@@ -539,6 +539,31 @@ function vaultFillNotice(event: KumikoWebViewVaultState): string | null {
   }
 }
 
+// persistent and label-driven on purpose: in nsh 0.10.0's macOS backend
+// (source-inspected, not runtime-proven) a static text's content is its
+// accessibility value, whose changes the live-region announce path never
+// fires for, while a changed label on the region-holding view is what it
+// announces — so the wrapper's own label carries the notice and the region
+// stays mounted; idle it is an invisible, zero-width, non-interactive no-op
+function VaultFillStatusRegion(props: { tabId: string; notice: () => string | null }) {
+  return (
+    <View
+      testID={`vault-fill-status-${props.tabId}`}
+      accessible={true}
+      role="status"
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={props.notice() ?? undefined}
+      class={
+        "absolute right-2 bottom-2" +
+        (props.notice() === null ? "" : " max-w-sm rounded-md border border-border bg-muted px-3 py-2")
+      }
+      style={{ pointerEvents: "none" }}
+    >
+      <Text class="text-xs text-foreground">{props.notice() ?? ""}</Text>
+    </View>
+  );
+}
+
 export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel }) {
   const tabId = props.tabId;
   const win = props.window;
@@ -879,14 +904,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
         />
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />
         <LinkHoverOverlay tabId={tabId} url={hoverUrl} windowId={win.id} />
-        <If when={vaultNotice() !== null}>
-          <View
-            class="absolute right-2 bottom-2 max-w-sm rounded-md border border-border bg-muted px-3 py-2"
-            style={{ pointerEvents: "none" }}
-          >
-            <Text class="text-xs text-foreground">{vaultNotice()}</Text>
-          </View>
-        </If>
+        <VaultFillStatusRegion tabId={tabId} notice={vaultNotice} />
       </View>
       {/* bottom-right probe: drag hit-testing derives this viewport's size from its position */}
       <View
