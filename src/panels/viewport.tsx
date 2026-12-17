@@ -59,6 +59,14 @@ export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: 
 let unbindFindKeys: (() => void) | null = null;
 let findScanTimer: any = null;
 
+// test seam, mirroring closeflow's hooks injection: production leaves this
+// unset, so operations reach the page only through injectJavaScript; the
+// headless harness records the exact operations a run produces.
+let findExecHook: ((op: string) => void) | null = null;
+export function setFindExecHookForTests(hook: ((op: string) => void) | null) {
+  findExecHook = hook;
+}
+
 // ---------------- tab drag & drop onto viewports ----------------
 
 
@@ -683,11 +691,16 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   const findQuery = linkedSignal(() => resetWhenFindOpenChanges(""));
   const findCount = linkedSignal(() => resetWhenFindOpenChanges(0));
   const findPos = linkedSignal(() => resetWhenFindOpenChanges(0));
+  // an input method's composition in the find field: the input unmounting on
+  // close can cost the end event, so the flag shares the query's reset edge
+  // rather than trusting the event stream alone
+  const findComposing = linkedSignal(() => resetWhenFindOpenChanges(false));
   const findTextW = signal(0);
   const findFieldW = signal(240);
   let findFieldRef: any = null;
   // the in-page engine bootstraps itself once per page and reports count+pos
   const findExec = (op: string) => {
+    findExecHook?.(op);
     try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__kumikoFind." + op); } catch {}
   };
   const doFind = () => {
@@ -700,11 +713,15 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     findExec("step(" + dir + ")");
   };
   const clearFind = () => findExec("clear()");
-  // every open/close edge (esc, button, keymap, switching tabs) drops the highlights
+  // every open/close edge (esc, button, keymap, switching tabs) drops the
+  // highlights and the pending scan: a scan due then belongs to the closed bar
   let wasOpen = false;
   effect(() => {
     const open = findOpen();
-    if (open !== wasOpen) clearFind();
+    if (open !== wasOpen) {
+      if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
+      clearFind();
+    }
     wasOpen = open;
   });
 
@@ -800,8 +817,21 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
               submitBehavior="submit"
               onChange={(e) => {
                 findQuery.set(e.value);
+                // marked text reaches onChange before the commit on macOS; the
+                // scan waits for the composition end instead of repainting the
+                // page on every composing keystroke
+                if (findComposing()) return;
                 if (findScanTimer) clearTimeout(findScanTimer);
                 findScanTimer = setTimeout(doFind, 150);
+              }}
+              onCompositionChange={(e) => {
+                findComposing.set(e.composing);
+                // a scan debounced before the composition started would scan
+                // the pre-composition query mid-composition
+                if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
+                // the committed text is already in the query when the end
+                // event arrives, so one scan covers the whole composition
+                if (!e.composing) doFind();
               }}
               onSubmit={() => (findPos() === 0 ? doFind() : stepFind(1))}
               onKeyPress={(e) => {
