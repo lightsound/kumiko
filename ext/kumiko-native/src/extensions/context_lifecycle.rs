@@ -3,7 +3,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
+use objc2_foundation::{NSError, NSString, NSURL};
 
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, GRANTED_EXPLICITLY, KumikoExtensionWindow, TabRegistry,
@@ -11,10 +11,9 @@ use super::{
     objc_collections::{match_pattern_string, object_description, set_objects},
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::WebExtension,
+    webkit_types::{MatchPattern, WebExtension, WebExtensionContext},
 };
 use crate::extension_store::ExtensionRecord;
-use crate::webview::class;
 
 /// Grants exactly the persisted install-time consent on a fresh context. The
 /// granted and denied dictionaries are emptied first, so neither WebKit state
@@ -25,77 +24,64 @@ use crate::webview::class;
 ///
 /// `controller` must be a live WKWebExtensionController and all objects must
 /// be live on the main thread; `extension_object` is a checked
-/// WKWebExtension.
+/// WKWebExtension. The context's unloaded-phase configuration is type-proven
+/// by the `UnloadedWebExtensionContext` wrapper, not by this contract.
 pub(super) unsafe fn prepare_and_load_context(
     controller: &AnyObject,
     window: &Retained<KumikoExtensionWindow>,
     registry: &TabRegistry,
     record: &ExtensionRecord,
     extension_object: &WebExtension,
-) -> Result<Retained<AnyObject>, String> {
-    // SAFETY: documented public WKWebExtensionContext and controller APIs;
-    // `extension_object` is a checked WKWebExtension.
+) -> Result<Retained<WebExtensionContext>, String> {
+    let context = WebExtensionContext::for_extension(extension_object)
+        .ok_or_else(|| "WKWebExtensionContext missing".to_owned())?;
+    let identifier = record.id.to_ascii_lowercase();
+    context.set_unique_identifier(&NSString::from_str(&identifier));
+    let origin = format!("webkit-extension://{identifier}/");
+    if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(&origin)) {
+        context.set_base_url(&base_url);
+    } else {
+        return Err("the extension origin could not be constructed".to_owned());
+    }
+    context.set_has_access_to_private_data(false);
+    apply_unsupported_apis(&context);
+    context.clear_permission_and_match_pattern_dictionaries();
+
+    let requested = extension_object.requested_permissions();
+    if let Some(requested) = requested {
+        for permission in set_objects(&requested) {
+            let name = object_description(&permission);
+            if record
+                .required_permissions
+                .iter()
+                .any(|allowed| allowed == &name)
+                && let Some(permission) = permission.downcast_ref::<NSString>()
+            {
+                context.set_permission_status(GRANTED_EXPLICITLY, permission);
+            }
+        }
+    }
+
+    let requested_patterns = extension_object.all_requested_match_patterns();
+    if let Some(requested_patterns) = requested_patterns {
+        for pattern in set_objects(&requested_patterns) {
+            let name = match_pattern_string(&pattern);
+            if record
+                .required_host_patterns
+                .iter()
+                .any(|allowed| allowed == &name)
+                && let Some(pattern) = MatchPattern::cast(&pattern)
+            {
+                context.set_match_pattern_status(GRANTED_EXPLICITLY, pattern);
+            }
+        }
+    }
+
+    let context = context.into_context();
+    // SAFETY: `controller` is the live WKWebExtensionController, `context` is
+    // a checked WKWebExtensionContext whose unloaded-phase configuration has
+    // been consumed, and `loadExtensionContext:` is the documented load call.
     unsafe {
-        let context: Retained<AnyObject> = msg_send![
-            class(c"WKWebExtensionContext").ok_or_else(|| "WKWebExtensionContext missing".to_owned())?,
-            contextForExtension: extension_object
-        ];
-        let identifier = record.id.to_ascii_lowercase();
-        let _: () = msg_send![
-            &context,
-            setUniqueIdentifier: &*NSString::from_str(&identifier)
-        ];
-        let origin = format!("webkit-extension://{identifier}/");
-        if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(&origin)) {
-            let _: () = msg_send![&context, setBaseURL: &*base_url];
-        } else {
-            return Err("the extension origin could not be constructed".to_owned());
-        }
-        let _: () = msg_send![&context, setHasAccessToPrivateData: Bool::NO];
-        apply_unsupported_apis(&context);
-
-        let empty: Retained<NSDictionary<AnyObject, AnyObject>> = NSDictionary::new();
-        let _: () = msg_send![&context, setGrantedPermissions: &*empty];
-        let _: () = msg_send![&context, setDeniedPermissions: &*empty];
-        let _: () = msg_send![&context, setGrantedPermissionMatchPatterns: &*empty];
-        let _: () = msg_send![&context, setDeniedPermissionMatchPatterns: &*empty];
-
-        let requested = extension_object.requested_permissions();
-        if let Some(requested) = requested {
-            for permission in set_objects(&requested) {
-                let name = object_description(&permission);
-                if record
-                    .required_permissions
-                    .iter()
-                    .any(|allowed| allowed == &name)
-                {
-                    let _: () = msg_send![
-                        &context,
-                        setPermissionStatus: GRANTED_EXPLICITLY,
-                        forPermission: &*permission
-                    ];
-                }
-            }
-        }
-
-        let requested_patterns = extension_object.all_requested_match_patterns();
-        if let Some(requested_patterns) = requested_patterns {
-            for pattern in set_objects(&requested_patterns) {
-                let name = match_pattern_string(&pattern);
-                if record
-                    .required_host_patterns
-                    .iter()
-                    .any(|allowed| allowed == &name)
-                {
-                    let _: () = msg_send![
-                        &context,
-                        setPermissionStatus: GRANTED_EXPLICITLY,
-                        forMatchPattern: &*pattern
-                    ];
-                }
-            }
-        }
-
         let mut error: Option<Retained<NSError>> = None;
         let loaded: Bool = msg_send![
             controller,

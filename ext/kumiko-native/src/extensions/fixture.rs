@@ -13,7 +13,7 @@ use super::{
     pending_load::validate_fixture_path,
     sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::WebExtension,
+    webkit_types::{WebExtension, WebExtensionContext},
 };
 use crate::webview::class;
 
@@ -21,7 +21,7 @@ const TEST_EXTENSION_IDENTIFIER: &str = "B81D9F22-F1B8-4CC6-9C79-A1AE9F3B2410";
 const TEST_EXTENSION_ORIGIN: &str = "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/";
 
 type LoadedFixtureContext = (
-    Retained<AnyObject>,
+    Retained<WebExtensionContext>,
     Vec<String>,
     Vec<String>,
     bool,
@@ -33,62 +33,57 @@ type LoadedFixtureContext = (
 /// # Safety
 ///
 /// `controller` must be a live WKWebExtensionController on the main thread;
-/// `extension_object` is a checked WKWebExtension.
+/// `extension_object` is a checked WKWebExtension. The context's
+/// unloaded-phase configuration is type-proven by the
+/// `UnloadedWebExtensionContext` wrapper, not by this contract.
 unsafe fn load_fixture_context(
     controller: &AnyObject,
     extension_object: &WebExtension,
 ) -> Result<LoadedFixtureContext, String> {
-    // SAFETY: documented public WKWebExtensionContext and controller APIs;
-    // `extension_object` is a checked WKWebExtension.
-    unsafe {
-        let context: Retained<AnyObject> = msg_send![
-            class(c"WKWebExtensionContext").ok_or_else(|| "WKWebExtensionContext missing".to_owned())?,
-            contextForExtension: extension_object
-        ];
-        let _: () = msg_send![
-            &context,
-            setUniqueIdentifier: &*NSString::from_str(TEST_EXTENSION_IDENTIFIER)
-        ];
-        if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(TEST_EXTENSION_ORIGIN)) {
-            let _: () = msg_send![&context, setBaseURL: &*base_url];
-        }
-        apply_unsupported_apis(&context);
-        let permissions = grant_requested_permissions(extension_object, &context);
-        let match_patterns = grant_requested_match_patterns(extension_object, &context);
+    let context = WebExtensionContext::for_extension(extension_object)
+        .ok_or_else(|| "WKWebExtensionContext missing".to_owned())?;
+    context.set_unique_identifier(&NSString::from_str(TEST_EXTENSION_IDENTIFIER));
+    if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(TEST_EXTENSION_ORIGIN)) {
+        context.set_base_url(&base_url);
+    }
+    apply_unsupported_apis(&context);
+    let permissions = grant_requested_permissions(extension_object, &context);
+    let match_patterns = grant_requested_match_patterns(extension_object, &context);
 
-        let mut error: Option<Retained<NSError>> = None;
-        let loaded: Bool = msg_send![
+    let context = context.into_context();
+    // SAFETY: `controller` is the live WKWebExtensionController, `context` is
+    // a checked WKWebExtensionContext whose unloaded-phase configuration has
+    // been consumed, and `loadExtensionContext:` is the documented load call.
+    let mut error: Option<Retained<NSError>> = None;
+    let loaded: Bool = unsafe {
+        msg_send![
             controller,
             loadExtensionContext: &*context,
             error: Some(&mut error)
-        ];
-        if !loaded.as_bool() {
-            return Err(error.map_or_else(
-                || "loadExtensionContext failed".to_owned(),
-                |error| error.localizedDescription().to_string(),
-            ));
-        }
-
-        let probe_url = NSURL::URLWithString(&NSString::from_str("http://127.0.0.1/probe"));
-        let injected_content = probe_url.is_some_and(|url| {
-            let injected: Bool = msg_send![&context, hasInjectedContentForURL: &*url];
-            injected.as_bool()
-        });
-        let context_errors: Option<Retained<AnyObject>> = msg_send![&context, errors];
-        let errors = context_errors.as_deref().map_or_else(Vec::new, |errors| {
-            array_objects(errors)
-                .iter()
-                .map(|error| object_description(error))
-                .collect()
-        });
-        Ok((
-            context,
-            permissions,
-            match_patterns,
-            injected_content,
-            errors,
-        ))
+        ]
+    };
+    if !loaded.as_bool() {
+        return Err(error.map_or_else(
+            || "loadExtensionContext failed".to_owned(),
+            |error| error.localizedDescription().to_string(),
+        ));
     }
+
+    let probe_url = NSURL::URLWithString(&NSString::from_str("http://127.0.0.1/probe"));
+    let injected_content = probe_url.is_some_and(|url| context.has_injected_content_for_url(&url));
+    let errors = context.errors().as_deref().map_or_else(Vec::new, |errors| {
+        array_objects(errors)
+            .iter()
+            .map(|error| object_description(error))
+            .collect()
+    });
+    Ok((
+        context,
+        permissions,
+        match_patterns,
+        injected_content,
+        errors,
+    ))
 }
 
 /// Unloads the currently loaded fixture context, first notifying it of the

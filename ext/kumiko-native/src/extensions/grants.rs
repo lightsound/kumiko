@@ -1,73 +1,51 @@
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::NSString;
 
 use super::{
     GRANTED_EXPLICITLY,
     objc_collections::{match_pattern_string, object_description, set_objects},
+    webkit_types::{MatchPattern, WebExtension, WebExtensionContext},
 };
 
-/// Grants every permission WebKit parsed from the fixture manifest.
-///
-/// # Safety
-///
-/// `extension_object` and `context` must be live WKWebExtension/
-/// WKWebExtensionContext objects on the main thread.
-pub(super) unsafe fn grant_requested_permissions(
-    extension_object: &AnyObject,
-    context: &AnyObject,
+/// Grants every permission WebKit parsed from the fixture manifest on the
+/// main thread. Permission elements are NSString values; a malformed
+/// wrong-class element is not sent to the grant call.
+pub(super) fn grant_requested_permissions(
+    extension_object: &WebExtension,
+    context: &WebExtensionContext,
 ) -> Vec<String> {
-    // SAFETY: documented WKWebExtension/WKWebExtensionContext APIs. The
-    // objects are permission NSString instances.
-    unsafe {
-        let requested: Option<Retained<AnyObject>> =
-            msg_send![extension_object, requestedPermissions];
-        let Some(requested) = requested else {
-            return Vec::new();
-        };
-        let permissions = set_objects(&requested);
-        for permission in &permissions {
-            let _: () = msg_send![
-                context,
-                setPermissionStatus: GRANTED_EXPLICITLY,
-                forPermission: &**permission
-            ];
+    let Some(requested) = extension_object.requested_permissions() else {
+        return Vec::new();
+    };
+    let permissions = set_objects(&requested);
+    for permission in &permissions {
+        if let Some(permission) = permission.downcast_ref::<NSString>() {
+            context.set_permission_status(GRANTED_EXPLICITLY, permission);
         }
-        permissions
-            .iter()
-            .map(|object| object_description(object))
-            .collect()
     }
+    permissions
+        .iter()
+        .map(|object| object_description(object))
+        .collect()
 }
 
 /// Grants every requested host match pattern, including declarative
-/// content-script matches, as the milestone-0 fixture requires.
-///
-/// # Safety
-///
-/// `extension_object` and `context` must be live WKWebExtension/
-/// WKWebExtensionContext objects on the main thread.
-pub(super) unsafe fn grant_requested_match_patterns(
-    extension_object: &AnyObject,
-    context: &AnyObject,
+/// content-script matches, as the milestone-0 fixture requires, on the main
+/// thread. A malformed wrong-class element is not sent to the grant call.
+pub(super) fn grant_requested_match_patterns(
+    extension_object: &WebExtension,
+    context: &WebExtensionContext,
 ) -> Vec<String> {
-    // SAFETY: documented WKWebExtension/WKWebExtensionContext APIs. The
-    // objects are WKWebExtensionMatchPattern instances.
-    unsafe {
-        let requested: Option<Retained<AnyObject>> =
-            msg_send![extension_object, allRequestedMatchPatterns];
-        let Some(requested) = requested else {
-            return Vec::new();
-        };
-        let patterns = set_objects(&requested);
-        let mut strings = Vec::new();
-        for pattern in &patterns {
-            let _: () = msg_send![
-                context,
-                setPermissionStatus: GRANTED_EXPLICITLY,
-                forMatchPattern: &**pattern
-            ];
-            strings.push(match_pattern_string(pattern));
+    let Some(requested) = extension_object.all_requested_match_patterns() else {
+        return Vec::new();
+    };
+    let patterns = set_objects(&requested);
+    let mut strings = Vec::new();
+    for pattern in &patterns {
+        if let Some(pattern) = MatchPattern::cast(pattern) {
+            context.set_match_pattern_status(GRANTED_EXPLICITLY, pattern);
         }
-        strings.sort();
-        strings
+        strings.push(match_pattern_string(pattern));
     }
+    strings.sort();
+    strings
 }

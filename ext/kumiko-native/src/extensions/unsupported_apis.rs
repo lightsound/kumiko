@@ -1,7 +1,10 @@
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2::rc::Retained;
 use objc2_foundation::{NSSet, NSString};
 
-use super::{PRODUCTION_UNSUPPORTED_APIS, TEST_UNSUPPORTED_APIS_ENV, test_fixture_configured};
+use super::{
+    PRODUCTION_UNSUPPORTED_APIS, TEST_UNSUPPORTED_APIS_ENV, test_fixture_configured,
+    webkit_types::UnloadedWebExtensionContext,
+};
 
 pub(super) fn unsupported_apis_for_context() -> Vec<String> {
     // The comma-separated override exists only so the real-macOS fixture can
@@ -23,15 +26,13 @@ pub(super) fn unsupported_apis_for_context() -> Vec<String> {
         .collect()
 }
 
-/// Applies the context's unsupported-API mask before loading. Every string is
-/// passed exactly as documented for `WKWebExtensionContext.unsupportedAPIs`;
-/// WebKit silently ignores entries it does not support masking.
-///
-/// # Safety
-///
-/// `context` must be a live, not-yet-loaded WKWebExtensionContext on the main
-/// thread.
-pub(super) unsafe fn apply_unsupported_apis(context: &AnyObject) {
+/// Applies the context's unsupported-API mask on the main thread. Every
+/// string is passed exactly as documented for
+/// `WKWebExtensionContext.unsupportedAPIs`; WebKit silently ignores entries
+/// it does not support masking. The header allows the mask only while the
+/// context is not loaded, which the `UnloadedWebExtensionContext` parameter
+/// type proves.
+pub(super) fn apply_unsupported_apis(context: &UnloadedWebExtensionContext) {
     let unsupported = unsupported_apis_for_context();
     if unsupported.is_empty() {
         return;
@@ -41,9 +42,5 @@ pub(super) unsafe fn apply_unsupported_apis(context: &AnyObject) {
         .map(|entry| NSString::from_str(entry))
         .collect();
     let set = NSSet::from_retained_slice(&strings);
-    // SAFETY: documented WKWebExtensionContext.unsupportedAPIs, set before
-    // load as the header requires.
-    unsafe {
-        let _: () = msg_send![context, setUnsupportedAPIs: &*set];
-    }
+    context.set_unsupported_apis(&set);
 }
