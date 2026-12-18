@@ -4,7 +4,6 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
-    ffi::c_void,
     rc::Rc,
     time::Instant,
 };
@@ -16,13 +15,13 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::{AnyObject, Bool},
-    sel,
 };
 use objc2_app_kit::NSEventModifierFlags;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey};
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use super::authentication::AuthenticationChallenge;
 use super::downloads::Downloads;
 use super::geolocation::{self, Geolocation};
 use super::navigation_policy::{
@@ -33,9 +32,7 @@ use super::navigation_state::{extension_property_bits, navigation_state, web_url
 use super::notification::WebNotifications;
 use super::permissions::{PermissionKind, SitePermissions};
 use super::vault::Vault;
-use super::webkit_runtime::{
-    as_view, class, describe, forwarded_class_object, forwarded_isize, forwarded_object,
-};
+use super::webkit_runtime::{as_view, class, describe};
 use super::{close_probe, dialogs, popup};
 use crate::extensions;
 
@@ -384,65 +381,46 @@ define_class!(
             let default = || {
                 complete.call((DEFAULT_HANDLING, std::ptr::null_mut()));
             };
-            // SAFETY: NSURLAuthenticationChallenge/NSURLProtectionSpace's
-            // documented API, reached dynamically because WebKit's challenge
-            // arrives as an object and Security types are not in objc2-foundation.
-            unsafe {
-                // WebKit's challenge object is a forwarding
-                // `WKNSURLAuthenticationChallenge`: its documented methods
-                // work, but its class does not implement them directly, which
-                // makes objc2's debug verification panic before forwarding.
-                // These sends therefore use the raw runtime entry point. The
-                // selectors are Foundation's documented public API.
-                let space = Retained::retain(forwarded_object(challenge, sel!(protectionSpace)));
-                let Some(space) = space else {
-                    default();
-                    return;
-                };
-                let method: Option<Retained<NSString>> = Retained::retain(
-                    forwarded_object(&space, sel!(authenticationMethod)) as *mut NSString,
-                );
-                if method.map(|m| m.to_string()).as_deref()
-                    != Some("NSURLAuthenticationMethodServerTrust")
-                {
-                    default();
-                    return;
-                }
-                let host: Option<Retained<NSString>> =
-                    Retained::retain(forwarded_object(&space, sel!(host)) as *mut NSString);
-                let port = forwarded_isize(&space, sel!(port));
-                let key = host.and_then(|host| {
-                    insecure_exception_key(&host.to_string(), u16::try_from(port).ok())
-                });
-                let Some(key) = key else {
-                    default();
-                    return;
-                };
-                if !self.ivars().insecure_exceptions.borrow().contains(&key) {
-                    default();
-                    return;
-                }
-                let trust = forwarded_object(&space, sel!(serverTrust)) as *mut c_void;
-                if trust.is_null() {
-                    default();
-                    return;
-                }
-                let credential = class(c"NSURLCredential").and_then(|cls| {
-                    Retained::retain(forwarded_class_object(
-                        cls,
-                        sel!(credentialForTrust:),
-                        trust,
-                    ))
-                });
-                let Some(credential) = credential else {
-                    default();
-                    return;
-                };
-                complete.call((
-                    USE_CREDENTIAL,
-                    &*credential as *const AnyObject as *mut AnyObject,
-                ));
+            // WebKit's challenge object is a forwarding
+            // `WKNSURLAuthenticationChallenge`: its documented methods work
+            // but its class does not implement them directly, which makes
+            // objc2's debug verification panic before forwarding. The
+            // `authentication` wrappers fix each documented
+            // selector + signature pairing over the raw-runtime sends.
+            let Some(space) = AuthenticationChallenge::new(challenge).protection_space() else {
+                default();
+                return;
+            };
+            if space
+                .authentication_method()
+                .map(|m| m.to_string())
+                .as_deref()
+                != Some("NSURLAuthenticationMethodServerTrust")
+            {
+                default();
+                return;
             }
+            let host = space.host();
+            let port = space.port();
+            let key = host.and_then(|host| {
+                insecure_exception_key(&host.to_string(), u16::try_from(port).ok())
+            });
+            let Some(key) = key else {
+                default();
+                return;
+            };
+            if !self.ivars().insecure_exceptions.borrow().contains(&key) {
+                default();
+                return;
+            }
+            let Some(credential) = space.credential() else {
+                default();
+                return;
+            };
+            complete.call((
+                USE_CREDENTIAL,
+                &*credential as *const AnyObject as *mut AnyObject,
+            ));
         }
 
         /// The page's `getUserMedia` asks the user. Answers enter the same

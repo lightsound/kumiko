@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 mod apply;
+mod authentication;
 mod close_probe;
 mod commands;
 mod component;
