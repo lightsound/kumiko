@@ -243,6 +243,10 @@ impl WKWebViewConfigurationExt for WKWebViewConfiguration {
 pub(crate) trait WKPreferencesExt {
     /// The documented `setElementFullscreenEnabled:` property setter.
     fn set_element_fullscreen_enabled(&self, enabled: bool);
+
+    /// The documented `setJavaScriptCanOpenWindowsAutomatically:` property
+    /// setter.
+    fn set_java_script_can_open_windows_automatically(&self, enabled: bool);
 }
 
 impl WKPreferencesExt for WKPreferences {
@@ -251,6 +255,13 @@ impl WKPreferencesExt for WKPreferences {
         // `setElementFullscreenEnabled:` is its documented BOOL property
         // setter, invoked only on the main thread.
         unsafe { self.setElementFullscreenEnabled(enabled) }
+    }
+
+    fn set_java_script_can_open_windows_automatically(&self, enabled: bool) {
+        // SAFETY: `self` is a checked WKPreferences and
+        // `setJavaScriptCanOpenWindowsAutomatically:` is its documented BOOL
+        // property setter, invoked only on the main thread.
+        unsafe { self.setJavaScriptCanOpenWindowsAutomatically(enabled) }
     }
 }
 

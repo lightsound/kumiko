@@ -118,6 +118,12 @@ async function openPopup(tabId: string, label: string, protect: boolean) {
   const view = webRefs.get(tabId);
   check(`${label} opener webview exists`, !!view);
   const before = events.filter((event) => event.phase === "open").length;
+  // javaScriptCanOpenWindowsAutomatically is false, so the open needs real
+  // user activation: a trusted Enter keydown delivered straight to the view,
+  // ordered ahead of the evaluation on the same connection. Non-Escape keys
+  // count as activation, and the opener fixture has no focusable content the
+  // key could otherwise trigger.
+  view!.sendInput({ type: "key", key: "Enter" });
   const opened = await evaluateIn<{ opened: boolean }>(
     view!,
     `window.openMatrixPopup(${JSON.stringify(label)}, ${protect ? "true" : "false"})`,

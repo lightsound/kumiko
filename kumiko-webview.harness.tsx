@@ -295,13 +295,19 @@ function popupHtml(): string {
         'document.title = "KUMIKO " + ' + JSON.stringify(labelText) + ' + " opener=" + (openerYes ? "yes" : "no") + " bridge=" + (bridgeYes ? "yes" : "no") + " nsh=" + (nshYes ? "yes" : "no") + " storage=" + (storageYes ? "yes" : "no");' +
         'if (window.nsh) window.nsh.postMessage("kumiko-popup-bridge-probe");';
       if (innerUrl) {
-        popupSource += 'setTimeout(function(){ var inner=document.createElement("a"); inner.target="_blank"; inner.href=' + JSON.stringify(innerUrl) + '; inner.textContent="inner"; document.body.appendChild(inner); inner.click(); }, 40);';
+        // With javaScriptCanOpenWindowsAutomatically=false the popup's own
+        // synthetic click on this anchor is popup-blocked before the native
+        // policy delegate can rewrite it (measured), so the anchor is only
+        // created here; the harness drives the click from the opener, where
+        // an evaluation task carries the activation the navigation needs.
+        popupSource += 'var innerAnchor=document.createElement("a"); innerAnchor.id="inner-link"; innerAnchor.target="_blank"; innerAnchor.href=' + JSON.stringify(innerUrl) + '; innerAnchor.textContent="inner"; document.body.appendChild(innerAnchor);';
       }
       if (autoClose) popupSource += 'setTimeout(function(){ window.close(); }, 180);';
       popupSource += '</scr' + 'ipt></body></html>';
       const url = URL.createObjectURL(new Blob([popupSource], { type: 'text/html' }));
       try { window.localStorage.setItem('kumiko-popup-storage', 'yes'); } catch (e) {}
       const child = window.open(url, '_blank', 'width=420,height=360,left=80,top=90');
+      window.popupProbeLastChild = child;
       const result = { opened: !!child, url, innerUrl, label: labelText, autoClose: !!autoClose };
       window.popupProbe.calls.push(result);
       return result;
@@ -560,6 +566,19 @@ async function evaluateIn<T>(view: KumikoWebViewRef, script: string, timeout?: n
 async function evaluate<T>(script: string, timeout?: number): Promise<T> {
   assert(web, "web view ref missing");
   return evaluateIn(web, script, timeout);
+}
+
+// javaScriptCanOpenWindowsAutomatically is false, so window.open needs real
+// user activation. A trusted Enter keydown delivered straight to the view
+// provides it; the keydown and the evaluation that follows are ordered on the
+// same connection, and milliseconds sit far inside the measured transient
+// activation window (~1s on this machine's WebKit). Non-Escape keys count as
+// activation, the popup opener fixtures have no focusable content the key
+// could otherwise trigger, and each open gets its own gesture because future
+// WebKit may consume activation at the first window.open.
+function popupGesture() {
+  assert(web, "web view ref missing");
+  web.sendInput({ type: "key", key: "Enter" });
 }
 
 async function evaluateUntilIn<T>(view: KumikoWebViewRef, script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
@@ -1764,6 +1783,7 @@ async function cpBudgetGate() {
 
 async function cpOpen(label: string, kind: string): Promise<{ id: number; url: string }> {
   await cpBudgetGate();
+  popupGesture();
   const opened = await evaluate<{ opened: boolean; url: string }>(`window.openClosePopup(${JSON.stringify(label)}, ${JSON.stringify(kind)})`);
   assert(opened.opened, `close-probe popup ${label} did not open`);
   await until(() => popupWindows.some((event) => event.phase === "open" && event.url === opened.url), `cp ${label} open event`);
@@ -2195,6 +2215,7 @@ async function run() {
     await expectLoad(2);
     assert((await evaluate<boolean>("typeof window.openTestPopup === 'function'")) === true, "popup probe page did not initialize");
 
+    popupGesture();
     const first = await evaluate<{ opened: boolean; url: string; label: string }>("window.openTestPopup('auto-1', true)");
     assert(first.opened, "window.open returned null for the real popup");
     await until(() => popupWindows.some((event) => event.phase === "open" && event.url === first.url), "real popup open event");
@@ -2219,7 +2240,9 @@ async function run() {
     note("window.close closed real popup");
 
     const popupBudgetStarted = Date.now();
+    popupGesture();
     const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
+    popupGesture();
     const manualB = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-b', false)");
     assert(manualA.opened && manualB.opened, "simultaneous window.open calls returned null");
     await until(() => popupWindows.filter((event) => event.phase === "open" && (event.url === manualA.url || event.url === manualB.url)).length === 2, "simultaneous popup opens");
@@ -2246,7 +2269,10 @@ async function run() {
 
     // auto-1, manual-a and manual-b fill the shared three-per-ten-second
     // window-creation budget. The next window.open must fail in WebKit's
-    // ordinary way (null) rather than producing another native window.
+    // ordinary way (null) rather than producing another native window. The
+    // gesture is deliberate here: with valid activation in place, the budget
+    // refusal is the only reason this open can fail.
+    popupGesture();
     const burstProbe = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('burst-4', false)");
     assert(!burstProbe.opened, "fourth rapid popup unexpectedly returned a window object");
     await sleep(250);
@@ -2258,6 +2284,7 @@ async function run() {
 
     let lastCycleCreatedAt = 0;
     for (let index = 1; index <= 3; index += 1) {
+      popupGesture();
       const cycle = await evaluate<{ opened: boolean; url: string }>(`window.openTestPopup('cycle-${index}', true)`);
       lastCycleCreatedAt = Date.now();
       assert(cycle.opened, `cycle ${index} window.open returned null`);
@@ -2274,12 +2301,38 @@ async function run() {
     const cycleBudgetWait = Math.max(0, 10_300 - (Date.now() - lastCycleCreatedAt));
     await sleep(cycleBudgetWait);
 
+    popupGesture();
     const nested = await evaluate<{ opened: boolean; url: string; innerUrl: string }>("window.openTestPopup('nested-blank', false)");
     assert(nested.opened && nested.innerUrl, "nested popup probe did not initialize");
     await until(() => popupWindows.some((event) => event.phase === "open" && event.url === nested.url), "nested popup open");
     const nestedOpen = popupWindows.find((event) => event.phase === "open" && event.url === nested.url);
     assert(nestedOpen, "missing nested popup open record");
     const opensBeforeInner = popupWindows.filter((event) => event.phase === "open").length;
+    // The popup cannot click its own target=_blank anchor anymore: without a
+    // user gesture in the popup, javaScriptCanOpenWindowsAutomatically=false
+    // popup-blocks the navigation before the native rewrite can apply
+    // (measured). Production users click with real activation inside the
+    // popup; the harness has no input channel into popups, so the opener
+    // drives the same anchor click cross-document instead. blob: popups are
+    // same-origin with the opener, the click executes inside an evaluation
+    // task whose activation WebKit honors (measured), and the navigation
+    // still reaches decidePolicy as a nil-target link activation, so the
+    // same-popup rewrite evidence below is unchanged.
+    popupGesture();
+    let nestedClick = false;
+    const nestedClickDeadline = Date.now() + 4000;
+    while (!nestedClick && Date.now() < nestedClickDeadline) {
+      nestedClick = await evaluate<boolean>(`(() => {
+        const child = window.popupProbeLastChild;
+        if (!child || child.closed) return false;
+        const anchor = child.document ? child.document.getElementById("inner-link") : null;
+        if (!anchor) return false;
+        anchor.click();
+        return true;
+      })()`);
+      if (!nestedClick) await sleep(60);
+    }
+    assert(nestedClick, "nested inner anchor never became clickable from the opener");
     await until(() => popupWindows.some((event) => event.phase === "title" && event.id === nestedOpen.id && (event.title ?? "").includes("nested-inner opener=yes")), "target=_blank inside popup title");
     assert(!popupWindows.some((event) => event.phase === "open" && event.url === nested.innerUrl), "target=_blank inside popup created another native popup");
     assert(popupWindows.filter((event) => event.phase === "open").length === opensBeforeInner, "target=_blank inside popup increased the popup count");

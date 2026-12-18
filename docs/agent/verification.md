@@ -18,6 +18,13 @@
 
 - `bunx fallow audit --base HEAD` — audit the working diff with a failing exit status. Do not use `--brief` as a gate: fallow documents that brief mode always exits 0. `.fallowrc.jsonc` discovers `*.test.ts`, `*.test.tsx` and `*.harness.tsx` support entries by glob, so new standalone tests are audited automatically; only a new non-test fixture driver shape needs a new `supportEntry` pattern.
 
+## Popup activation in real harnesses (measured 2026-12-18)
+
+- Since `javaScriptCanOpenWindowsAutomatically` is false (see the nsh-webkit-platform annex for the measured facts), every harness-driven `window.open` needs user activation. The established pattern is one trusted non-Escape keydown — `webviewRef.sendInput({ type: "key", key: "Enter" })` — immediately before the evaluate-driven open, one gesture per open. Do not batch several opens behind one gesture: this WebKit does not consume activation per open yet, but 311026@main changes that, and the harnesses are written to the stricter future contract.
+- Measurement-honesty caveat: `evaluateJavaScript` IPC itself carries transient activation (measured window 100-1500ms on the macOS 27.2.1 machine), so an evaluate-driven open can succeed even when the gesture was wrong or missing. A passing open probe is therefore never proof that the gesture landed; the negative evidence (a plain page-script open returning null) is what proves the preference. Escape is not proven activation-neutral here; use Enter.
+- Popups have no input injection channel, and activation does not transfer opener→popup. A synthetic `target=_blank` click inside a popup is popup-blocked before the native same-popup rewrite can apply. The webview harness's nested-popup probe therefore drives the click cross-document from the opener inside an evaluation task (blob: popups are same-origin with their opener); that is measured to pass the gate and exercise the real rewrite path. Do not "fix" this by re-adding a self-click inside the popup fixture — it cannot work under the preference.
+- Real `sendInput` clicks (`type: "click"`) carry genuine activation, so the target=_blank/middle-click tab probes need no extra gesture.
+
 ## CI workflows (measured)
 
 - Current workflow configuration uses setup-nsh `v0.10.1` and shared rust-cache generation `kumiko-nsh-0.10.1-r1` in both workflows; verify remains the sole writer and real-harness remains restore-only. The v0.9.0 cache measurements below remain historical evidence about cache behavior and variance; the v0.10.x measurements are the next bullets.

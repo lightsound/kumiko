@@ -121,6 +121,9 @@ fn make_configuration() -> Option<Retained<WKWebViewConfiguration>> {
     extensions::attach_to_configuration(&config);
     let preferences = WKWebViewConfigurationExt::preferences(&*config);
     preferences.set_element_fullscreen_enabled(true);
+    // Same popup posture as component creation (see creation.rs): a prewarmed
+    // spare must behave identically to a fresh configuration once adopted.
+    preferences.set_java_script_can_open_windows_automatically(false);
     let _ = config.website_data_store();
     let _ = config.process_pool_object();
     let _ = config.user_content_controller();

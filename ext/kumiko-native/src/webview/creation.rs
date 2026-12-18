@@ -51,6 +51,11 @@ pub(super) fn make_web(
                 prewarm::share_process_pool(&config);
                 let preferences = WKWebViewConfigurationExt::preferences(&*config);
                 preferences.set_element_fullscreen_enabled(true);
+                // Standard browser popup posture: WebKit's macOS default YES
+                // lets any page window.open() without user interaction. With
+                // NO, WebKit requires transient user activation itself, ahead
+                // of kumiko's own burst budget and close protection.
+                preferences.set_java_script_can_open_windows_automatically(false);
                 if incognito {
                     // WKWebsiteDataStore.h documents +nonPersistentDataStore:
                     // "no data will be written to the file system" and it is
