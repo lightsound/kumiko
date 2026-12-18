@@ -19,6 +19,8 @@ use objc2::{
 use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID};
 use serde_json::json;
 
+use super::webkit_types::Download;
+
 /// The downloads of one web view. The delegate is owned here; the delegate's
 /// callbacks reach only `State`, never the web view or its handler.
 pub struct Downloads {
@@ -37,7 +39,7 @@ struct State {
 
 #[derive(Clone)]
 struct Entry {
-    download: Retained<AnyObject>,
+    download: Retained<Download>,
     id: String,
     url: String,
     filename: String,
@@ -64,28 +66,27 @@ impl Downloads {
     /// Takes `download` as this view's: WebKit asks this transport for its
     /// destination from now on.
     pub fn adopt(&self, download: &AnyObject) {
+        let Some(download) = Download::cast(download) else {
+            return;
+        };
         let key = download_key(download);
         if self.state.active.borrow().contains_key(&key) {
             return;
         }
-        // SAFETY: `download` is a live WKDownload; this transport's delegate
-        // outlives it because the web state owns both.
-        let _: () = unsafe { msg_send![download, setDelegate: &*self.delegate] };
+        download.set_delegate(Some(&self.delegate));
         // Foundation's documented NSUUID API.
         let id = NSUUID::UUID().UUIDString().to_string().to_lowercase();
-        // SAFETY: WKDownload's and NSURLRequest's documented API.
-        let url = unsafe {
-            let request: Option<Retained<NSURLRequest>> = msg_send![download, originalRequest];
-            request
-                .as_ref()
-                .and_then(|r| r.URL())
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default()
-        };
-        // SAFETY: `download` is a live WKDownload this transport delegates.
+        let url = download
+            .original_request()
+            .and_then(|request| request.URL())
+            .and_then(|url| url.absoluteString())
+            .map(|string| string.to_string())
+            .unwrap_or_default();
+        // SAFETY: `download` is a checked WKDownload lent to this transport;
+        // the retain claims this transport's own strong reference so the
+        // delegate callbacks below find live entry state.
         let Some(download) =
-            (unsafe { Retained::retain(download as *const AnyObject as *mut AnyObject) })
+            (unsafe { Retained::retain(download as *const Download as *mut Download) })
         else {
             return;
         };
@@ -134,12 +135,41 @@ impl Downloads {
 
 fn cancel_entry(entry: &Entry) {
     let done = block2::RcBlock::new(|_resume: *mut NSData| {});
-    // SAFETY: the retained WKDownload is live; its completion block holds
-    // nothing. Clearing the delegate first keeps a cancellation failure from
-    // reporting after teardown or a user cancellation.
-    unsafe {
-        let _: () = msg_send![&entry.download, setDelegate: std::ptr::null::<AnyObject>()];
-        let _: () = msg_send![&entry.download, cancel: &*done];
+    // The completion block holds nothing. Clearing the delegate first keeps
+    // a cancellation failure from reporting after teardown or a user
+    // cancellation.
+    entry.download.set_delegate(None);
+    entry.download.cancel_transfer(&done);
+}
+
+impl Download {
+    /// The documented `delegate` setter; `None` detaches the delegate, which
+    /// the weak property allows.
+    fn set_delegate(&self, delegate: Option<&KumikoDownloadDelegate>) {
+        // SAFETY: `self` is a checked WKDownload and `setDelegate:` is its
+        // documented weak-referencing setter accepting nil; the delegate
+        // argument is this transport's live main-thread delegate object.
+        let _: () = unsafe {
+            match delegate {
+                Some(delegate) => msg_send![self, setDelegate: delegate],
+                None => msg_send![self, setDelegate: std::ptr::null::<AnyObject>()],
+            }
+        };
+    }
+
+    /// The documented `cancel:` call; `done` is the resume-data completion.
+    fn cancel_transfer(&self, done: &block2::DynBlock<dyn Fn(*mut NSData)>) {
+        // SAFETY: `self` is a checked WKDownload and `cancel:` is its
+        // documented API taking a copied completion block.
+        let _: () = unsafe { msg_send![self, cancel: done] };
+    }
+
+    /// The documented `originalRequest` property, read defensively as
+    /// nullable.
+    fn original_request(&self) -> Option<Retained<NSURLRequest>> {
+        // SAFETY: `self` is a checked WKDownload and `originalRequest` is its
+        // documented nullable NSURLRequest property.
+        unsafe { msg_send![self, originalRequest] }
     }
 }
 
@@ -166,7 +196,7 @@ define_class!(
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
         fn decide_destination(
             &self,
-            download: &AnyObject,
+            download: &Download,
             response: &NSURLResponse,
             suggested: &NSString,
             done: &block2::Block<dyn Fn(*mut NSURL)>,
@@ -234,7 +264,7 @@ define_class!(
         #[unsafe(method(download:willPerformHTTPRedirection:newRequest:decisionHandler:))]
         fn redirect(
             &self,
-            _download: &AnyObject,
+            _download: &Download,
             _response: &NSURLResponse,
             request: &NSURLRequest,
             decide: &block2::Block<dyn Fn(isize)>,
@@ -253,7 +283,7 @@ define_class!(
 
         /// WebKit finished writing the file: report its size.
         #[unsafe(method(downloadDidFinish:))]
-        fn finished(&self, download: &AnyObject) {
+        fn finished(&self, download: &Download) {
             let Some(entry) = self
                 .ivars()
                 .state
@@ -291,7 +321,7 @@ define_class!(
 
         /// WebKit stopped before finishing: report why.
         #[unsafe(method(download:didFailWithError:resumeData:))]
-        fn failed(&self, download: &AnyObject, error: &NSError, _resume: Option<&NSData>) {
+        fn failed(&self, download: &Download, error: &NSError, _resume: Option<&NSData>) {
             let Some(entry) = self
                 .ivars()
                 .state
@@ -395,8 +425,8 @@ fn emit_download(
     cx.emit("download", payload);
 }
 
-fn download_key(download: &AnyObject) -> usize {
-    download as *const AnyObject as usize
+fn download_key(download: &Download) -> usize {
+    download as *const Download as usize
 }
 
 #[cfg(test)]

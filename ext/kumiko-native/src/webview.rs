@@ -27,6 +27,7 @@ mod popup;
 mod prewarm;
 mod vault;
 mod webkit_runtime;
+mod webkit_types;
 
 pub use component::KumikoWebView;
 use downloads::Downloads;
