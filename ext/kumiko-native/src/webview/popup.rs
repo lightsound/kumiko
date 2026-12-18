@@ -26,12 +26,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSKeyValueObservingOptions, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString, NSURL,
+    NSString,
 };
 use serde_json::json;
 
 use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
-use super::webkit_types::NavigationAction;
+use super::webkit_types::{NavigationAction, WindowFeatures};
 use super::{as_view, class, close_probe, web_url, webkit};
 
 thread_local! {
@@ -274,8 +274,8 @@ define_class!(
             &self,
             web: &AnyObject,
             config: &AnyObject,
-            action: &AnyObject,
-            features: &AnyObject,
+            action: &NavigationAction,
+            features: &WindowFeatures,
         ) -> *mut AnyObject {
             if self.ivars().close_token.get().is_some() {
                 return std::ptr::null_mut();
@@ -454,14 +454,15 @@ impl KumikoPopupHandler {
 
 /// Extracts the request URL WebKit intended for the popup.
 pub(super) fn action_url(action: &AnyObject) -> String {
-    // SAFETY: WKNavigationAction's and NSURLRequest's documented API.
-    unsafe {
-        let request: Retained<AnyObject> = msg_send![action, request];
-        let url: Option<Retained<NSURL>> = msg_send![&request, URL];
-        url.and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default()
-    }
+    let Some(action) = NavigationAction::cast(action) else {
+        return String::new();
+    };
+    action
+        .request()
+        .URL()
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 fn popup_count() -> usize {
@@ -536,17 +537,13 @@ fn primary_screen_height() -> Option<f64> {
 /// The popup content rectangle and whether windowFeatures supplied a screen
 /// position. Width and height default to a conventional OAuth popup size.
 fn popup_frame(features: &AnyObject) -> (NSRect, NSSize, bool) {
-    // SAFETY: the four documented nullable WKWindowFeatures object getters;
-    // each takes no arguments, returns object-or-nil, and the returned object
-    // is type checked before its value is read.
-    let (feature_width, feature_height, feature_x, feature_y) = unsafe {
-        (
-            finite_feature_number(msg_send![features, width]),
-            finite_feature_number(msg_send![features, height]),
-            finite_feature_number(msg_send![features, x]),
-            finite_feature_number(msg_send![features, y]),
-        )
-    };
+    let features = WindowFeatures::cast(features);
+    let (feature_width, feature_height, feature_x, feature_y) = (
+        finite_feature_number(features.and_then(|f| f.width())),
+        finite_feature_number(features.and_then(|f| f.height())),
+        finite_feature_number(features.and_then(|f| f.x())),
+        finite_feature_number(features.and_then(|f| f.y())),
+    );
     let width = feature_width.unwrap_or(600.0).clamp(1.0, 10_000.0);
     let height = feature_height.unwrap_or(700.0).clamp(1.0, 10_000.0);
     let positioned = feature_x.is_some() || feature_y.is_some();

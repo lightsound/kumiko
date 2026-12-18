@@ -235,6 +235,13 @@ extern_class!(
 );
 
 impl NavigationAction {
+    /// The object as a checked navigation action. Same checked-class
+    /// rationale as `Download::cast`.
+    pub(crate) fn cast(object: &AnyObject) -> Option<&Self> {
+        class(c"WKNavigationAction")?;
+        object.downcast_ref::<Self>()
+    }
+
     /// The documented `targetFrame` property; nil means the action wants a
     /// new window.
     pub(crate) fn target_frame(&self) -> Option<Retained<FrameInfo>> {
@@ -330,5 +337,52 @@ impl OpenPanelParameters {
         // `allowsDirectories` is its documented BOOL property.
         let folders: Bool = unsafe { msg_send![self, allowsDirectories] };
         folders.as_bool()
+    }
+}
+
+extern_class!(
+    /// The dynamically loaded WKWindowFeatures class, declared locally so
+    /// its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKWindowFeatures"]
+    pub(crate) struct WindowFeatures;
+);
+
+impl WindowFeatures {
+    /// The object as checked window features. Same checked-class rationale
+    /// as `Download::cast`.
+    pub(crate) fn cast(object: &AnyObject) -> Option<&Self> {
+        class(c"WKWindowFeatures")?;
+        object.downcast_ref::<Self>()
+    }
+
+    /// The documented `width` property. Deliberately `AnyObject`, not
+    /// NSNumber: the defensive downstream type check is product behavior.
+    pub(crate) fn width(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: `self` is a checked WKWindowFeatures and `width` is its
+        // documented nullable property.
+        unsafe { msg_send![self, width] }
+    }
+
+    /// The documented `height` property, kept `AnyObject` like `width`.
+    pub(crate) fn height(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: `self` is a checked WKWindowFeatures and `height` is its
+        // documented nullable property.
+        unsafe { msg_send![self, height] }
+    }
+
+    /// The documented `x` property, kept `AnyObject` like `width`.
+    pub(crate) fn x(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: `self` is a checked WKWindowFeatures and `x` is its
+        // documented nullable property.
+        unsafe { msg_send![self, x] }
+    }
+
+    /// The documented `y` property, kept `AnyObject` like `width`.
+    pub(crate) fn y(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: `self` is a checked WKWindowFeatures and `y` is its
+        // documented nullable property.
+        unsafe { msg_send![self, y] }
     }
 }
