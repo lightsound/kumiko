@@ -9,6 +9,17 @@ export function installVaultCaptureBridge(win: any): void {
   if (win.__kumikoVaultCapture) return;
   win.__kumikoVaultCapture = true;
   var install = function() {
+    var stringToLowerCase = String.prototype.toLowerCase;
+    var stringReplace: (searchValue: string | RegExp, replaceValue: string) => string = String.prototype.replace;
+    var stringSlice = String.prototype.slice;
+    var stringCharAt = String.prototype.charAt;
+    var stringIndexOf = String.prototype.indexOf;
+    var objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+    var captureInputValueDescriptor = function() {
+      var prototype = win.HTMLInputElement && win.HTMLInputElement.prototype;
+      return prototype ? objectGetOwnPropertyDescriptor(prototype, "value") : undefined;
+    };
+    var inputValueDescriptor = captureInputValueDescriptor();
     try {
       if (win.top && win.top !== win) return;
     } catch (e) {
@@ -18,7 +29,7 @@ export function installVaultCaptureBridge(win: any): void {
       try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
     };
     var lower = function(value: any) {
-      return typeof value === "string" ? value.toLowerCase() : "";
+      return typeof value === "string" ? stringToLowerCase.call(value) : "";
     };
     var elementOf = function(value: any) {
       if (!value || !value.tagName) return null;
@@ -179,11 +190,11 @@ export function installVaultCaptureBridge(win: any): void {
     };
     var canonicalPageOrigin = function() {
       try {
-        var protocol = lower(win.location && win.location.protocol).replace(/:$/, "");
+        var protocol = stringReplace.call(lower(win.location && win.location.protocol), /:$/, "");
         var host = lower(win.location && win.location.hostname);
         if (!protocol || !host) return "";
-        if (host.length > 1 && host.charAt(host.length - 1) === ".") host = host.slice(0, -1);
-        if (host.indexOf(":") !== -1 && host.charAt(0) !== "[") host = "[" + host + "]";
+        if (host.length > 1 && stringCharAt.call(host, host.length - 1) === ".") host = stringSlice.call(host, 0, -1);
+        if (stringIndexOf.call(host, ":") !== -1 && stringCharAt.call(host, 0) !== "[") host = "[" + host + "]";
         var port = String((win.location && win.location.port) || "");
         return protocol + "://" + host + (port ? ":" + port : "");
       } catch (e) {
@@ -223,10 +234,8 @@ export function installVaultCaptureBridge(win: any): void {
       return null;
     };
     var writeInput = function(input: any, value: string) {
-      var prototype = win.HTMLInputElement && win.HTMLInputElement.prototype;
-      var descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, "value");
-      if (!descriptor || !descriptor.set) throw new Error("native input setter unavailable");
-      descriptor.set.call(input, value);
+      if (!inputValueDescriptor || !inputValueDescriptor.set) throw new Error("native input setter unavailable");
+      inputValueDescriptor.set.call(input, value);
       input.dispatchEvent(new win.Event("input", { bubbles: true }));
       input.dispatchEvent(new win.Event("change", { bubbles: true }));
     };

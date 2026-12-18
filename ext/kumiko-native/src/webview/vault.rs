@@ -166,13 +166,13 @@ impl Vault {
             }
             return true;
         }
-        if !self.inner.messages.borrow_mut().admit_at(Instant::now()) {
-            return true;
-        }
         let Some((username, password)) = parsed else {
             return true;
         };
         let password = Zeroizing::new(password);
+        if !self.inner.messages.borrow_mut().admit_at(Instant::now()) {
+            return true;
+        }
         if password.is_empty() {
             return true;
         }
