@@ -87,9 +87,11 @@ struct Coordinate {
 }
 
 // SAFETY: the layout and encoding of CoreLocation's documented
-// CLLocationCoordinate2D (`{?=dd}`).
+// CLLocationCoordinate2D (measured `{CLLocationCoordinate2D=dd}` on macOS
+// 27.2.1 / WebKit 22625.2.8.11.9).
 unsafe impl Encode for Coordinate {
-    const ENCODING: Encoding = Encoding::Struct("?", &[f64::ENCODING, f64::ENCODING]);
+    const ENCODING: Encoding =
+        Encoding::Struct("CLLocationCoordinate2D", &[f64::ENCODING, f64::ENCODING]);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
