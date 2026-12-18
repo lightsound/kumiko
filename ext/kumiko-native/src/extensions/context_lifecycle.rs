@@ -11,6 +11,7 @@ use super::{
     objc_collections::{match_pattern_string, object_description, set_objects},
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
+    webkit_types::WebExtension,
 };
 use crate::extension_store::ExtensionRecord;
 use crate::webview::class;
@@ -22,15 +23,18 @@ use crate::webview::class;
 ///
 /// # Safety
 ///
-/// All objects must be live public WKWebExtension objects on the main thread.
+/// `controller` must be a live WKWebExtensionController and all objects must
+/// be live on the main thread; `extension_object` is a checked
+/// WKWebExtension.
 pub(super) unsafe fn prepare_and_load_context(
     controller: &AnyObject,
     window: &Retained<KumikoExtensionWindow>,
     registry: &TabRegistry,
     record: &ExtensionRecord,
-    extension_object: &AnyObject,
+    extension_object: &WebExtension,
 ) -> Result<Retained<AnyObject>, String> {
-    // SAFETY: documented public WKWebExtensionContext and controller APIs.
+    // SAFETY: documented public WKWebExtensionContext and controller APIs;
+    // `extension_object` is a checked WKWebExtension.
     unsafe {
         let context: Retained<AnyObject> = msg_send![
             class(c"WKWebExtensionContext").ok_or_else(|| "WKWebExtensionContext missing".to_owned())?,
@@ -56,8 +60,7 @@ pub(super) unsafe fn prepare_and_load_context(
         let _: () = msg_send![&context, setGrantedPermissionMatchPatterns: &*empty];
         let _: () = msg_send![&context, setDeniedPermissionMatchPatterns: &*empty];
 
-        let requested: Option<Retained<AnyObject>> =
-            msg_send![extension_object, requestedPermissions];
+        let requested = extension_object.requested_permissions();
         if let Some(requested) = requested {
             for permission in set_objects(&requested) {
                 let name = object_description(&permission);
@@ -75,8 +78,7 @@ pub(super) unsafe fn prepare_and_load_context(
             }
         }
 
-        let requested_patterns: Option<Retained<AnyObject>> =
-            msg_send![extension_object, allRequestedMatchPatterns];
+        let requested_patterns = extension_object.all_requested_match_patterns();
         if let Some(requested_patterns) = requested_patterns {
             for pattern in set_objects(&requested_patterns) {
                 let name = match_pattern_string(&pattern);

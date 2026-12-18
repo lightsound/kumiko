@@ -13,6 +13,7 @@ use super::{
     pending_load::validate_fixture_path,
     sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
+    webkit_types::WebExtension,
 };
 use crate::webview::class;
 
@@ -31,13 +32,14 @@ type LoadedFixtureContext = (
 ///
 /// # Safety
 ///
-/// `controller` and `extension_object` must be live public WKWebExtension
-/// objects on the main thread.
+/// `controller` must be a live WKWebExtensionController on the main thread;
+/// `extension_object` is a checked WKWebExtension.
 unsafe fn load_fixture_context(
     controller: &AnyObject,
-    extension_object: &AnyObject,
+    extension_object: &WebExtension,
 ) -> Result<LoadedFixtureContext, String> {
-    // SAFETY: documented public WKWebExtensionContext and controller APIs.
+    // SAFETY: documented public WKWebExtensionContext and controller APIs;
+    // `extension_object` is a checked WKWebExtension.
     unsafe {
         let context: Retained<AnyObject> = msg_send![
             class(c"WKWebExtensionContext").ok_or_else(|| "WKWebExtensionContext missing".to_owned())?,
@@ -127,7 +129,7 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
     // on the main thread. Retaining the extension makes it safe to store.
     let (extension, error) = unsafe {
         (
-            Retained::retain(extension_ptr),
+            Retained::retain(extension_ptr).and_then(WebExtension::downcast),
             error_ptr.as_ref().map(object_description),
         )
     };
@@ -146,7 +148,8 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
             runtime.fixture.detail = "WKWebExtension loading returned no extension".into();
             return;
         };
-        // SAFETY: main-thread objects of the checked dynamic classes.
+        // SAFETY: `extension` is a checked WKWebExtension and `controller`
+        // is the live main-thread WKWebExtensionController.
         match unsafe { load_fixture_context(&runtime.controller, &extension) } {
             Ok((context, permissions, match_patterns, injected_content, errors)) => {
                 // SAFETY: the context has just been loaded on the main thread.

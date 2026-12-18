@@ -17,6 +17,7 @@ use super::{
     run_on_main,
     runtime_bootstrap::ensure_runtime,
     services::set_load_error,
+    webkit_types::WebExtension,
 };
 use crate::extension_store::ExtensionRecord;
 use crate::webview::class;
@@ -47,8 +48,11 @@ fn finish_pending_load(id: &str, generation: u64) -> Result<(), String> {
             runtime.pending.insert(id.to_owned(), pending);
             return Err("the extension package has not finished parsing".to_owned());
         };
-        // SAFETY: main-thread public WKWebExtension objects and documented
-        // context/controller APIs.
+        // SAFETY: `extension` is a checked WKWebExtension and
+        // `runtime.controller` is the live main-thread
+        // WKWebExtensionController; `window`/`registry` are kumiko's custom
+        // main-thread adapter state and only documented controller/context
+        // APIs are sent.
         let result = unsafe {
             prepare_and_load_context(
                 &runtime.controller,
@@ -109,7 +113,7 @@ fn finish_extension_parse(
     // on the main thread. Retaining the extension makes it safe to store.
     let (extension, error) = unsafe {
         (
-            Retained::retain(extension_ptr),
+            Retained::retain(extension_ptr).and_then(WebExtension::downcast),
             error_ptr.as_ref().map(object_description),
         )
     };

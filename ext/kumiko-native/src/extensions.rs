@@ -69,6 +69,7 @@ pub(crate) use tab_registration::{
 use uninstall::uninstall_impl;
 use unsupported_apis::unsupported_apis_for_context;
 use update::update_impl;
+use webkit_types::WebExtension;
 
 use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
@@ -116,7 +117,7 @@ struct FixtureState {
     match_patterns: Vec<String>,
     injected_content: bool,
     errors: Vec<String>,
-    extension: Option<Retained<AnyObject>>,
+    extension: Option<Retained<WebExtension>>,
     context: Option<Retained<AnyObject>>,
 }
 
@@ -152,7 +153,7 @@ struct LoadedExtension {
     /// a context strongly retains its extension object, and unloading must
     /// never leave a context whose extension was freed underneath it.
     #[allow(dead_code)]
-    extension: Retained<AnyObject>,
+    extension: Retained<WebExtension>,
     context: Retained<AnyObject>,
 }
 
@@ -160,7 +161,7 @@ struct PendingExtensionLoad {
     record: ExtensionRecord,
     package_dir: PathBuf,
     generation: u64,
-    extension: Option<Retained<AnyObject>>,
+    extension: Option<Retained<WebExtension>>,
     reply: Option<mpsc::Sender<Result<(), String>>>,
     auto_finish: bool,
 }
