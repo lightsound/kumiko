@@ -74,13 +74,13 @@ pub(super) fn parse_extension_for_inspection(
                                 .map_or_else(Vec::new, permission_strings),
                             required_host_patterns: required_patterns
                                 .as_deref()
-                                .map_or_else(Vec::new, |set| match_pattern_strings(set)),
+                                .map_or_else(Vec::new, match_pattern_strings),
                             optional_permissions: optional
                                 .as_deref()
                                 .map_or_else(Vec::new, permission_strings),
                             optional_host_patterns: optional_patterns
                                 .as_deref()
-                                .map_or_else(Vec::new, |set| match_pattern_strings(set)),
+                                .map_or_else(Vec::new, match_pattern_strings),
                             display_name: {
                                 let value: Option<Retained<NSString>> =
                                     msg_send![&extension, displayName];

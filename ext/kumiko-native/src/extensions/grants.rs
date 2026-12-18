@@ -1,9 +1,8 @@
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::NSString;
 
 use super::{
     GRANTED_EXPLICITLY,
-    objc_collections::{object_description, set_objects},
+    objc_collections::{match_pattern_string, object_description, set_objects},
 };
 
 /// Grants every permission WebKit parsed from the fixture manifest.
@@ -66,8 +65,7 @@ pub(super) unsafe fn grant_requested_match_patterns(
                 setPermissionStatus: GRANTED_EXPLICITLY,
                 forMatchPattern: &**pattern
             ];
-            let string: Option<Retained<NSString>> = msg_send![&**pattern, string];
-            strings.push(string.map_or_else(|| object_description(pattern), |s| s.to_string()));
+            strings.push(match_pattern_string(pattern));
         }
         strings.sort();
         strings
