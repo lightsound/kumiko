@@ -72,12 +72,7 @@ pub(super) fn prepare_and_load_context(
 
     let context = context.into_context();
     controller.load_context(&context)?;
-    // SAFETY: `context` is a checked, just-loaded WKWebExtensionContext;
-    // `window`/`registry` are kumiko's main-thread adapter state per the
-    // replay function's own contract.
-    unsafe {
-        sync_context_tab_state(&context, window, registry);
-    }
+    sync_context_tab_state(&context, window, registry);
     Ok(context)
 }
 
@@ -95,17 +90,9 @@ fn unload_extension_in_runtime(runtime: &mut ExtensionRuntime, id: &str) -> Resu
         return Ok(());
     };
     let context = loaded.context.clone();
-    // SAFETY: `context` is a checked WKWebExtensionContext; the tab replay
-    // sends operate on kumiko's main-thread adapter state per the replay
-    // functions' own contracts.
-    unsafe {
-        close_context_tab_state(&context, &runtime.registry);
-    }
+    close_context_tab_state(&context, &runtime.registry);
     if let Err(error) = runtime.controller.unload_context(&context) {
-        // SAFETY: same checked context and adapter state as above.
-        unsafe {
-            sync_context_tab_state(&context, &runtime.window, &runtime.registry);
-        }
+        sync_context_tab_state(&context, &runtime.window, &runtime.registry);
         return Err(error);
     }
     runtime.loaded.remove(id);

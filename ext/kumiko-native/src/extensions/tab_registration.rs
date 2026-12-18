@@ -1,7 +1,7 @@
 use objc2::{
-    DefinedClass, MainThreadMarker, msg_send,
+    DefinedClass, MainThreadMarker,
     rc::{Retained, Weak},
-    runtime::{AnyObject, Bool},
+    runtime::AnyObject,
 };
 
 use super::{EXTENSION_RUNTIME, ExtensionRuntime, KumikoExtensionTab};
@@ -19,25 +19,12 @@ fn activate_tab(runtime: &ExtensionRuntime, tab: &Retained<KumikoExtensionTab>) 
     }
     *runtime.registry.active.borrow_mut() = Weak::from(tab);
 
-    // SAFETY: documented controller lifecycle method. WebKit's activation
-    // path itself reevaluates selection/highlighting from the tab adapter;
-    // with kumiko's single logical window a separate select/deselect pair
-    // would only duplicate those events.
-    unsafe {
-        if let Some(previous_tab) = previous.as_ref() {
-            let _: () = msg_send![
-                &runtime.controller,
-                didActivateTab: &**tab,
-                previousActiveTab: &**previous_tab
-            ];
-        } else {
-            let _: () = msg_send![
-                &runtime.controller,
-                didActivateTab: &**tab,
-                previousActiveTab: std::ptr::null::<AnyObject>()
-            ];
-        }
-    }
+    // WebKit's activation path itself reevaluates selection/highlighting
+    // from the tab adapter; with kumiko's single logical window a separate
+    // select/deselect pair would only duplicate those events.
+    runtime
+        .controller
+        .did_activate_tab(tab, previous.as_deref());
 }
 
 /// Registers a normal-browser webview as one extension tab. Incognito views
@@ -65,12 +52,10 @@ pub(crate) fn register_tab(
             browser_active,
         );
         runtime.registry.register(&tab);
-        // SAFETY: documented controller lifecycle method. The webview exists
-        // and its configuration already carries this controller; registering
-        // a nil/unassociated view would poison extension messaging state.
-        unsafe {
-            let _: () = msg_send![&runtime.controller, didOpenTab: &*tab];
-        }
+        // The webview exists and its configuration already carries this
+        // controller; registering a nil/unassociated view would poison
+        // extension messaging state.
+        runtime.controller.did_open_tab(&tab);
         if browser_active {
             activate_tab(runtime, &tab);
         }
@@ -89,17 +74,10 @@ pub(crate) fn unregister_tab(tab: &Retained<KumikoExtensionTab>) {
             return;
         };
         runtime.registry.unregister(tab);
-        // SAFETY: documented controller lifecycle method; the window itself
-        // remains open while this component closes. The adapter's owning
-        // controller is used so a future second controller cannot cross-close
-        // another profile's tab.
-        unsafe {
-            let _: () = msg_send![
-                &tab.ivars().controller,
-                didCloseTab: &**tab,
-                windowIsClosing: Bool::NO
-            ];
-        }
+        // The window itself remains open while this component closes. The
+        // adapter's owning controller is used so a future second controller
+        // cannot cross-close another profile's tab.
+        tab.ivars().controller.did_close_tab(tab, false);
     });
 }
 
@@ -142,17 +120,11 @@ pub(crate) fn set_tab_order(tab: &Retained<KumikoExtensionTab>, order_key: f64) 
         {
             return;
         }
-        // SAFETY: documented controller lifecycle method. The tab remains in
-        // the same one logical window; `old_position` is the API's expected
-        // pre-move index.
-        unsafe {
-            let _: () = msg_send![
-                &runtime.controller,
-                didMoveTab: &**tab,
-                fromIndex: old_position,
-                inWindow: &*runtime.window
-            ];
-        }
+        // The tab remains in the same one logical window; `old_position` is
+        // the API's expected pre-move index.
+        runtime
+            .controller
+            .did_move_tab(tab, old_position, &runtime.window);
     });
 }
 
@@ -177,14 +149,10 @@ pub(crate) fn note_navigation_state(web: &AnyObject, properties: usize) {
         }) else {
             return;
         };
-        // SAFETY: documented controller lifecycle method; these bits are the
-        // public Loading, Title and URL values from WKWebExtensionTab.h.
-        unsafe {
-            let _: () = msg_send![
-                &runtime.controller,
-                didChangeTabProperties: properties,
-                forTab: &*tab
-            ];
-        }
+        // These bits are the public Loading, Title and URL values from
+        // WKWebExtensionTab.h.
+        runtime
+            .controller
+            .did_change_tab_properties(properties, &tab);
     });
 }

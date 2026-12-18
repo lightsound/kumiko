@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
-use objc2::{MainThreadMarker, msg_send};
+use objc2::MainThreadMarker;
 use objc2_foundation::{NSString, NSUUID};
 
 use super::{
@@ -56,14 +56,9 @@ pub(super) fn ensure_runtime() -> Result<(), String> {
     let registry = Rc::new(TabRegistry::new());
     let window = KumikoExtensionWindow::new(mtm, registry.clone());
     let delegate = KumikoExtensionControllerDelegate::new(mtm, &window);
-    // SAFETY: `controller` is a checked WKWebExtensionController; `delegate`
-    // and `window` are kumiko's custom main-thread adapter objects and the
-    // three sends are the documented delegate/window lifecycle setters.
-    unsafe {
-        let _: () = msg_send![&controller, setDelegate: &*delegate];
-        let _: () = msg_send![&controller, didOpenWindow: &*window];
-        let _: () = msg_send![&controller, didFocusWindow: &*window];
-    }
+    controller.set_extension_delegate(&delegate);
+    controller.did_open_window(&window);
+    controller.did_focus_window(&window);
 
     EXTENSION_RUNTIME.with(|slot| {
         *slot.borrow_mut() = Some(ExtensionRuntime {

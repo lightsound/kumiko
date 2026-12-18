@@ -39,6 +39,8 @@ pub(crate) fn configuration_matches_controller(config: &AnyObject) -> bool {
     // is a checked WKWebExtensionController.
     unsafe {
         let configured: Option<Retained<AnyObject>> = msg_send![config, webExtensionController];
-        configured.is_some_and(|configured| std::ptr::eq(&*configured, &***controller))
+        configured.is_some_and(|configured| {
+            Retained::as_ptr(&configured) == Retained::as_ptr(&controller).cast::<AnyObject>()
+        })
     }
 }

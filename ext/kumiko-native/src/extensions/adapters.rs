@@ -12,7 +12,7 @@ use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 
 use super::{
     mutation_denial::{deny_browser_mutation, deny_snapshot_capture},
-    webkit_types::WebExtensionController,
+    webkit_types::{WebExtensionContext, WebExtensionController},
 };
 
 pub(crate) const TAB_CHANGED_LOADING: usize = 1 << 1;
@@ -375,5 +375,170 @@ impl KumikoExtensionControllerDelegate {
         });
         // SAFETY: NSObject's designated initializer on a newly allocated object.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+impl WebExtensionController {
+    /// The documented `setDelegate:` setter. `delegate` is kumiko's custom
+    /// main-thread controller-delegate adapter.
+    pub(super) fn set_extension_delegate(&self, delegate: &KumikoExtensionControllerDelegate) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `delegate` is
+        // a live main-thread kumiko adapter object and `setDelegate:` is the
+        // documented setter.
+        let _: () = unsafe { msg_send![self, setDelegate: delegate] };
+    }
+
+    /// The documented `didOpenWindow:` lifecycle broadcast for kumiko's
+    /// logical window adapter.
+    pub(super) fn did_open_window(&self, window: &KumikoExtensionWindow) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `window` is a
+        // live main-thread kumiko adapter object and `didOpenWindow:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didOpenWindow: window] };
+    }
+
+    /// The documented `didFocusWindow:` lifecycle broadcast.
+    pub(super) fn did_focus_window(&self, window: &KumikoExtensionWindow) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `window` is a
+        // live main-thread kumiko adapter object and `didFocusWindow:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didFocusWindow: window] };
+    }
+
+    /// The documented `didOpenTab:` lifecycle broadcast.
+    pub(super) fn did_open_tab(&self, tab: &KumikoExtensionTab) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `tab` is a
+        // live main-thread kumiko adapter object and `didOpenTab:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didOpenTab: tab] };
+    }
+
+    /// The documented `didCloseTab:windowIsClosing:` lifecycle broadcast.
+    pub(super) fn did_close_tab(&self, tab: &KumikoExtensionTab, window_is_closing: bool) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `tab` is a
+        // live main-thread kumiko adapter object and
+        // `didCloseTab:windowIsClosing:` is the documented lifecycle method.
+        let _: () = unsafe {
+            msg_send![self, didCloseTab: tab, windowIsClosing: Bool::new(window_is_closing)]
+        };
+    }
+
+    /// The documented `didActivateTab:previousActiveTab:` lifecycle
+    /// broadcast; `previous` is the nullable documented parameter.
+    pub(super) fn did_activate_tab(
+        &self,
+        tab: &KumikoExtensionTab,
+        previous: Option<&KumikoExtensionTab>,
+    ) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `tab` and
+        // `previous` are live main-thread kumiko adapter objects and
+        // `didActivateTab:previousActiveTab:` is the documented lifecycle
+        // method with a nullable previous tab.
+        let _: () = unsafe {
+            match previous {
+                Some(previous) => msg_send![self, didActivateTab: tab, previousActiveTab: previous],
+                None => msg_send![
+                    self,
+                    didActivateTab: tab,
+                    previousActiveTab: std::ptr::null::<AnyObject>()
+                ],
+            }
+        };
+    }
+
+    /// The documented `didMoveTab:fromIndex:inWindow:` lifecycle broadcast.
+    pub(super) fn did_move_tab(
+        &self,
+        tab: &KumikoExtensionTab,
+        from: usize,
+        window: &KumikoExtensionWindow,
+    ) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `tab` and
+        // `window` are live main-thread kumiko adapter objects and
+        // `didMoveTab:fromIndex:inWindow:` is the documented lifecycle
+        // method.
+        let _: () = unsafe { msg_send![self, didMoveTab: tab, fromIndex: from, inWindow: window] };
+    }
+
+    /// The documented `didChangeTabProperties:forTab:` lifecycle broadcast;
+    /// `properties` is the NSUInteger bitmask from WKWebExtensionTab.h.
+    pub(super) fn did_change_tab_properties(&self, properties: usize, tab: &KumikoExtensionTab) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `tab` is a
+        // live main-thread kumiko adapter object and
+        // `didChangeTabProperties:forTab:` is the documented lifecycle
+        // method.
+        let _: () = unsafe { msg_send![self, didChangeTabProperties: properties, forTab: tab] };
+    }
+}
+
+impl WebExtensionContext {
+    /// The documented `didOpenWindow:` per-context lifecycle method for
+    /// kumiko's logical window adapter.
+    pub(super) fn did_open_window(&self, window: &KumikoExtensionWindow) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `window` is a
+        // live main-thread kumiko adapter object and `didOpenWindow:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didOpenWindow: window] };
+    }
+
+    /// The documented `didFocusWindow:` per-context lifecycle method.
+    pub(super) fn did_focus_window(&self, window: &KumikoExtensionWindow) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `window` is a
+        // live main-thread kumiko adapter object and `didFocusWindow:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didFocusWindow: window] };
+    }
+
+    /// The documented `didOpenTab:` per-context lifecycle method.
+    pub(super) fn did_open_tab(&self, tab: &KumikoExtensionTab) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `tab` is a live
+        // main-thread kumiko adapter object and `didOpenTab:` is the
+        // documented lifecycle method.
+        let _: () = unsafe { msg_send![self, didOpenTab: tab] };
+    }
+
+    /// The documented `didCloseTab:windowIsClosing:` per-context lifecycle
+    /// method.
+    pub(super) fn did_close_tab(&self, tab: &KumikoExtensionTab, window_is_closing: bool) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `tab` is a live
+        // main-thread kumiko adapter object and
+        // `didCloseTab:windowIsClosing:` is the documented lifecycle method.
+        let _: () = unsafe {
+            msg_send![self, didCloseTab: tab, windowIsClosing: Bool::new(window_is_closing)]
+        };
+    }
+
+    /// The documented `didActivateTab:previousActiveTab:` per-context
+    /// lifecycle method; `previous` is the nullable documented parameter.
+    pub(super) fn did_activate_tab(
+        &self,
+        tab: &KumikoExtensionTab,
+        previous: Option<&KumikoExtensionTab>,
+    ) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `tab` and
+        // `previous` are live main-thread kumiko adapter objects and
+        // `didActivateTab:previousActiveTab:` is the documented lifecycle
+        // method with a nullable previous tab.
+        let _: () = unsafe {
+            match previous {
+                Some(previous) => msg_send![self, didActivateTab: tab, previousActiveTab: previous],
+                None => msg_send![
+                    self,
+                    didActivateTab: tab,
+                    previousActiveTab: std::ptr::null::<AnyObject>()
+                ],
+            }
+        };
+    }
+
+    /// The documented `didChangeTabProperties:forTab:` per-context lifecycle
+    /// method; `properties` is the NSUInteger bitmask from
+    /// WKWebExtensionTab.h.
+    pub(super) fn did_change_tab_properties(&self, properties: usize, tab: &KumikoExtensionTab) {
+        // SAFETY: `self` is a checked WKWebExtensionContext, `tab` is a live
+        // main-thread kumiko adapter object and
+        // `didChangeTabProperties:forTab:` is the documented lifecycle
+        // method.
+        let _: () = unsafe { msg_send![self, didChangeTabProperties: properties, forTab: tab] };
     }
 }

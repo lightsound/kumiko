@@ -69,17 +69,9 @@ fn unload_fixture_context(runtime: &mut ExtensionRuntime) -> Result<(), String> 
     let Some(context) = runtime.fixture.context.clone() else {
         return Ok(());
     };
-    // SAFETY: `context` is a checked WKWebExtensionContext; the tab replay
-    // sends operate on kumiko's main-thread adapter state per the replay
-    // functions' own contracts.
-    unsafe {
-        close_context_tab_state(&context, &runtime.registry);
-    }
+    close_context_tab_state(&context, &runtime.registry);
     if let Err(error) = runtime.controller.unload_context(&context) {
-        // SAFETY: same checked context and adapter state as above.
-        unsafe {
-            sync_context_tab_state(&context, &runtime.window, &runtime.registry);
-        }
+        sync_context_tab_state(&context, &runtime.window, &runtime.registry);
         return Err(error);
     }
     runtime.fixture.context = None;
@@ -116,13 +108,7 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
         };
         match load_fixture_context(&runtime.controller, &extension) {
             Ok((context, permissions, match_patterns, injected_content, errors)) => {
-                // SAFETY: `context` is a checked, just-loaded
-                // WKWebExtensionContext; `window`/`registry` are kumiko's
-                // main-thread adapter state per the replay function's own
-                // contract.
-                unsafe {
-                    sync_context_tab_state(&context, &runtime.window, &runtime.registry);
-                }
+                sync_context_tab_state(&context, &runtime.window, &runtime.registry);
                 runtime.fixture.phase = "loaded";
                 runtime.fixture.detail = String::new();
                 runtime.fixture.permissions = permissions;
