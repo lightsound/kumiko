@@ -49,10 +49,27 @@ type ReadyJob = Box<dyn FnOnce()>;
 // A compiled rule list is an immutable token: it exposes no mutable API and
 // is only retained here long enough to hand back to main-thread WebKit
 // callers.
-struct SendableList(Retained<AnyObject>);
-// SAFETY: the object is immutable, exposes no mutable operation to call, and
-// is only moved back to the main thread; retain/release itself is thread-safe.
-unsafe impl Send for SendableList {}
+struct SendableContentRuleList {
+    list: Retained<AnyObject>,
+}
+
+impl SendableContentRuleList {
+    fn new(list: Retained<AnyObject>) -> Self {
+        Self { list }
+    }
+
+    /// Recovers the retained object. The marker is the proof that access
+    /// happens on the main thread.
+    fn into_main_thread(self, _mtm: MainThreadMarker) -> Retained<AnyObject> {
+        self.list
+    }
+}
+
+// SAFETY: the object is an immutable WebKit rule-list token; no mutable API
+// is exposed or called, no object access occurs off the main thread,
+// retain/release is thread-safe, and the only extraction path requires a
+// MainThreadMarker proof.
+unsafe impl Send for SendableContentRuleList {}
 
 enum Prepared {
     Idle,
@@ -289,9 +306,14 @@ fn finish_layer_on_main(
         finish_layer(key, generation, result);
         return;
     }
-    let result = result.map(SendableList);
+    let result = result.map(SendableContentRuleList::new);
     DispatchQueue::main().exec_async(move || {
-        finish_layer(key, generation, result.map(|list| list.0));
+        let mtm = MainThreadMarker::new().expect("main queue");
+        finish_layer(
+            key,
+            generation,
+            result.map(|list| list.into_main_thread(mtm)),
+        );
     });
 }
 
