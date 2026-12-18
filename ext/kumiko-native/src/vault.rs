@@ -14,6 +14,7 @@ use std::{
 };
 
 use core_foundation::{
+    array::CFArray,
     base::{CFType, TCFType},
     boolean::CFBoolean,
     data::CFData,
@@ -22,9 +23,7 @@ use core_foundation::{
     string::CFString,
 };
 use core_foundation_sys::{
-    array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef},
     base::{CFGetTypeID, CFTypeRef, OSStatus},
-    data::CFDataRef,
     dictionary::CFDictionaryRef,
     string::CFStringRef,
 };
@@ -413,23 +412,35 @@ fn dictionary(pairs: &[QueryPair]) -> CFDictionary<CFString, CFType> {
     CFDictionary::from_CFType_pairs(pairs)
 }
 
+/// The outcome of one synchronous SecItemCopyMatching call: the raw status
+/// and, when the API returned an object, that create-rule result already
+/// owned as a CFType.
+struct CopyMatchOutcome {
+    status: OSStatus,
+    result: Option<CFType>,
+}
+
+fn copy_matching(query: &CFDictionary<CFString, CFType>) -> CopyMatchOutcome {
+    let mut result: CFTypeRef = std::ptr::null();
+    // SAFETY: `query` is a live query dictionary for this synchronous call
+    // and `result` is a valid out-pointer.
+    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
+    // SAFETY: a non-null result is a create-rule object owned by this call;
+    // it is consumed exactly once into CFType here.
+    let result = unsafe { (!result.is_null()).then(|| CFType::wrap_under_create_rule(result)) };
+    CopyMatchOutcome { status, result }
+}
+
 /// Whether an exact identity exists, using an attributes-only metadata read.
 /// No password bytes are requested here.
 pub fn keychain_item_exists(origin: &VaultOrigin, username: &str) -> KeychainResult<bool> {
     let mut pairs = base_query(origin, username);
     pairs.push((SecConstant::ReturnAttributes.cf_string(), bool_value(true)));
-    let query = dictionary(&pairs);
-    let mut result: CFTypeRef = std::ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
+    let outcome = copy_matching(&dictionary(&pairs));
+    if outcome.status == errSecItemNotFound {
         return Ok(false);
     }
-    check(status)?;
-    if !result.is_null() {
-        // An attributes-only result contains no secret, but the returned CF
-        // object is still ours to release.
-        unsafe { core_foundation_sys::base::CFRelease(result) };
-    }
+    check(outcome.status)?;
     Ok(true)
 }
 
@@ -445,22 +456,19 @@ pub fn keychain_read_password(
     }
     let mut pairs = base_query(origin, username);
     pairs.push((SecConstant::ReturnData.cf_string(), bool_value(true)));
-    let query = dictionary(&pairs);
-    let mut result: CFTypeRef = std::ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
+    let outcome = copy_matching(&dictionary(&pairs));
+    if outcome.status == errSecItemNotFound {
         return Ok(None);
     }
-    check(status)?;
-    if result.is_null() || unsafe { CFGetTypeID(result) } != CFData::type_id() {
-        if !result.is_null() {
-            unsafe { core_foundation_sys::base::CFRelease(result) };
-        }
+    check(outcome.status)?;
+    let Some(data) = outcome
+        .result
+        .and_then(|result| result.downcast_into::<CFData>())
+    else {
         return Err(KeychainError::new(
             security_framework_sys::base::errSecParam,
         ));
-    }
-    let data = unsafe { CFData::wrap_under_create_rule(result as CFDataRef) };
+    };
     Ok(Some(Zeroizing::new(data.bytes().to_vec())))
 }
 
@@ -599,32 +607,24 @@ pub fn keychain_scan_metadata() -> KeychainResult<Vec<VaultItemMetadata>> {
             SecConstant::MatchLimitAll.cf_string().into_CFType(),
         ),
     ];
-    let query = dictionary(&pairs);
-    let mut result: CFTypeRef = std::ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
+    let outcome = copy_matching(&dictionary(&pairs));
+    if outcome.status == errSecItemNotFound {
         return Ok(Vec::new());
     }
-    check(status)?;
-    if result.is_null() {
+    check(outcome.status)?;
+    let Some(result) = outcome.result else {
         return Ok(Vec::new());
-    }
+    };
     let mut items = Vec::new();
-    if unsafe { CFGetTypeID(result) }
-        == core_foundation::array::CFArray::<*const core::ffi::c_void>::type_id()
-    {
-        let array = result as CFArrayRef;
-        let count = unsafe { CFArrayGetCount(array) };
-        for index in 0..count {
-            let value = unsafe { CFArrayGetValueAtIndex(array, index) };
+    if let Some(array) = result.downcast::<CFArray>() {
+        for value in array.get_all_values() {
             if let Some(metadata) = parse_attribute_dict(value) {
                 items.push(metadata);
             }
         }
-    } else if let Some(metadata) = parse_attribute_dict(result) {
+    } else if let Some(metadata) = parse_attribute_dict(result.as_concrete_TypeRef()) {
         items.push(metadata);
     }
-    unsafe { core_foundation_sys::base::CFRelease(result) };
     Ok(items)
 }
 
