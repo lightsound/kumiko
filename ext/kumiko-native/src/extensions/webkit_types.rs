@@ -162,6 +162,29 @@ impl WebExtension {
         // its documented NSString property.
         unsafe { msg_send![self, displayVersion] }
     }
+
+    /// The documented `+extensionWithResourceBaseURL:completionHandler:`
+    /// parse API. The completion's pointers stay raw `AnyObject`s so every
+    /// call site's retain+downcast defensive checks apply unchanged.
+    pub(super) fn parse_with_resource_base_url(
+        url: &NSURL,
+        completion: &DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+    ) {
+        let extension_class =
+            class(c"WKWebExtension").expect("WKWebExtension class is unavailable");
+        // SAFETY: `extension_class` is the live WKWebExtension class on the
+        // main thread, `url` is a live file NSURL and
+        // `extensionWithResourceBaseURL:completionHandler:` is the documented
+        // public parse API taking a copied completion block; no context is
+        // created or loaded from the parsed object.
+        let _: () = unsafe {
+            msg_send![
+                extension_class,
+                extensionWithResourceBaseURL: url,
+                completionHandler: completion
+            ]
+        };
+    }
 }
 
 impl WebExtensionContext {

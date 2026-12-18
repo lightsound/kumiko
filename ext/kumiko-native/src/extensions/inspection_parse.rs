@@ -1,7 +1,7 @@
 use std::{path::Path, sync::mpsc, time::Duration};
 
 use block2::RcBlock;
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSString, NSURL};
 
 use super::{
@@ -9,7 +9,6 @@ use super::{
     run_on_main, web_extension_available,
     webkit_types::{MatchPattern, WebExtension},
 };
-use crate::webview::class;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ParsedExtensionAccess {
@@ -55,15 +54,7 @@ pub(super) fn parse_extension_for_inspection(
                 let _ = sender.send(result);
             },
         );
-        // SAFETY: documented public WKWebExtension parse API; no context is
-        // created or loaded from the object.
-        unsafe {
-            let _: () = msg_send![
-                class(c"WKWebExtension").expect("checked by web_extension_available"),
-                extensionWithResourceBaseURL: &*url,
-                completionHandler: &*completion
-            ];
-        }
+        WebExtension::parse_with_resource_base_url(&url, &completion);
         Ok(())
     })?;
     receiver

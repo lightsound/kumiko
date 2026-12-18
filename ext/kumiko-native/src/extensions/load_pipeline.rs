@@ -6,7 +6,7 @@ use std::{
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSString, NSURL};
 
 use super::{
@@ -20,7 +20,6 @@ use super::{
     webkit_types::WebExtension,
 };
 use crate::extension_store::ExtensionRecord;
-use crate::webview::class;
 
 fn fresh_controller_wait(created: Instant) -> Duration {
     let elapsed = created.elapsed().as_secs_f64();
@@ -198,16 +197,7 @@ pub(super) fn start_pending_load(
         let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
             finish_extension_parse(id.clone(), generation, extension, error);
         });
-        // SAFETY: documented public +[WKWebExtension
-        // extensionWithResourceBaseURL:completionHandler:], on the main thread,
-        // with a file URL and a copied completion block.
-        unsafe {
-            let _: () = msg_send![
-                class(c"WKWebExtension").expect("checked during runtime setup"),
-                extensionWithResourceBaseURL: &*url,
-                completionHandler: &*completion
-            ];
-        }
+        WebExtension::parse_with_resource_base_url(&url, &completion);
         Ok(generation)
     })
 }
