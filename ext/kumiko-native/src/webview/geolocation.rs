@@ -21,10 +21,11 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSBundle, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSDate, NSError, NSObject, NSObjectProtocol, NSString};
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
+use super::webkit_types::{Location, LocationManager};
 use super::{class, dialogs, evaluate_javascript};
 
 /// The caps applied to untrusted page options. They are deliberately generous:
@@ -157,7 +158,7 @@ enum SiteWaiter {
 
 struct GeoInner {
     web: RefCell<Option<objc2::rc::Weak<AnyObject>>>,
-    manager: RefCell<Option<Retained<AnyObject>>>,
+    manager: RefCell<Option<Retained<LocationManager>>>,
     delegate: RefCell<Option<Retained<KumikoLocationDelegate>>>,
     requests: RefCell<HashMap<u32, GeoRequest>>,
     site_prompting: RefCell<HashSet<String>>,
@@ -198,21 +199,21 @@ define_class!(
 
     impl KumikoLocationDelegate {
         #[unsafe(method(locationManager:didUpdateLocations:))]
-        fn did_update_locations(&self, _manager: &AnyObject, locations: &AnyObject) {
+        fn did_update_locations(&self, _manager: &LocationManager, locations: &NSArray<Location>) {
             if let Some(inner) = self.ivars().inner.upgrade() {
                 did_update_locations(&inner, locations);
             }
         }
 
         #[unsafe(method(locationManager:didFailWithError:))]
-        fn did_fail_with_error(&self, _manager: &AnyObject, error: &AnyObject) {
+        fn did_fail_with_error(&self, _manager: &LocationManager, error: &NSError) {
             if let Some(inner) = self.ivars().inner.upgrade() {
                 did_fail_with_error(&inner, error);
             }
         }
 
         #[unsafe(method(locationManagerDidChangeAuthorization:))]
-        fn did_change_authorization(&self, manager: &AnyObject) {
+        fn did_change_authorization(&self, manager: &LocationManager) {
             if let Some(inner) = self.ivars().inner.upgrade() {
                 did_change_authorization(&inner, manager);
             }
@@ -227,6 +228,148 @@ impl KumikoLocationDelegate {
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Typed CoreLocation sends. CoreLocation is lazily dlopen'd: every class
+/// lookup below runs only after `corelocation()` has loaded the framework,
+/// so these methods can never make the framework an eager dependency.
+impl LocationManager {
+    /// A new manager, or `None` while CoreLocation is not available.
+    fn new() -> Option<Retained<Self>> {
+        if !corelocation() {
+            return None;
+        }
+        // SAFETY: CoreLocation is loaded above, so the class lookup is valid;
+        // `new` is CLLocationManager's documented creation API.
+        unsafe { msg_send![class(c"CLLocationManager")?, new] }
+    }
+
+    /// Whether the system's location services are enabled at all.
+    fn location_services_enabled() -> bool {
+        if !corelocation() {
+            return false;
+        }
+        let Some(cls) = class(c"CLLocationManager") else {
+            return false;
+        };
+        // SAFETY: documented CLLocationManager class property.
+        unsafe {
+            let enabled: Bool = msg_send![cls, locationServicesEnabled];
+            enabled.as_bool()
+        }
+    }
+
+    /// The documented `delegate` setter; `None` detaches the delegate.
+    fn set_delegate(&self, delegate: Option<&KumikoLocationDelegate>) {
+        // SAFETY: `self` is a checked CLLocationManager, `setDelegate:` is
+        // its documented delegate property, and the argument is this
+        // service's live main-thread delegate object or nil.
+        let _: () = unsafe {
+            match delegate {
+                Some(delegate) => msg_send![self, setDelegate: delegate],
+                None => msg_send![self, setDelegate: std::ptr::null::<AnyObject>()],
+            }
+        };
+    }
+
+    /// The documented `startUpdatingLocation` command.
+    fn start_updating(&self) {
+        // SAFETY: `self` is a checked CLLocationManager and
+        // `startUpdatingLocation` is its documented API.
+        let _: () = unsafe { msg_send![self, startUpdatingLocation] };
+    }
+
+    /// The documented `stopUpdatingLocation` command; also the documented
+    /// cancellation of an outstanding `requestLocation`.
+    fn stop_updating(&self) {
+        // SAFETY: `self` is a checked CLLocationManager and
+        // `stopUpdatingLocation` is its documented API.
+        let _: () = unsafe { msg_send![self, stopUpdatingLocation] };
+    }
+
+    /// The documented `requestLocation` command (macOS 10.14), used only
+    /// while no continuous watch is active because CoreLocation documents
+    /// them as mutually exclusive.
+    fn request_location(&self) {
+        // SAFETY: `self` is a checked CLLocationManager and `requestLocation`
+        // is its documented API.
+        let _: () = unsafe { msg_send![self, requestLocation] };
+    }
+
+    /// The documented `requestWhenInUseAuthorization` command (macOS 10.15).
+    /// It is a no-op without the Info.plist usage key; that case is rejected
+    /// before this point.
+    fn request_when_in_use_authorization(&self) {
+        // SAFETY: `self` is a checked CLLocationManager and
+        // `requestWhenInUseAuthorization` is its documented API.
+        let _: () = unsafe { msg_send![self, requestWhenInUseAuthorization] };
+    }
+
+    /// The documented `desiredAccuracy` property.
+    fn set_desired_accuracy(&self, accuracy: f64) {
+        // SAFETY: `self` is a checked CLLocationManager and `desiredAccuracy`
+        // is its documented property taking a CLLocationAccuracy double.
+        let _: () = unsafe { msg_send![self, setDesiredAccuracy: accuracy] };
+    }
+
+    /// The documented macOS 11 `authorizationStatus` property.
+    fn authorization_status(&self) -> i32 {
+        // SAFETY: `self` is a checked CLLocationManager and
+        // `authorizationStatus` is its documented CLAuthorizationStatus
+        // (signed int) property.
+        unsafe { msg_send![self, authorizationStatus] }
+    }
+}
+
+impl Location {
+    /// The documented `coordinate` property: two WGS-84 doubles.
+    fn coordinate(&self) -> Coordinate {
+        // SAFETY: `self` is a checked CLLocation and `coordinate` is its
+        // documented CLLocationCoordinate2D property.
+        unsafe { msg_send![self, coordinate] }
+    }
+
+    /// The documented `horizontalAccuracy` property.
+    fn horizontal_accuracy(&self) -> f64 {
+        // SAFETY: `self` is a checked CLLocation and `horizontalAccuracy` is
+        // its documented property.
+        unsafe { msg_send![self, horizontalAccuracy] }
+    }
+
+    /// The documented `altitude` property.
+    fn altitude(&self) -> f64 {
+        // SAFETY: `self` is a checked CLLocation and `altitude` is its
+        // documented property.
+        unsafe { msg_send![self, altitude] }
+    }
+
+    /// The documented `verticalAccuracy` property.
+    fn vertical_accuracy(&self) -> f64 {
+        // SAFETY: `self` is a checked CLLocation and `verticalAccuracy` is
+        // its documented property.
+        unsafe { msg_send![self, verticalAccuracy] }
+    }
+
+    /// The documented `course` property.
+    fn course(&self) -> f64 {
+        // SAFETY: `self` is a checked CLLocation and `course` is its
+        // documented property.
+        unsafe { msg_send![self, course] }
+    }
+
+    /// The documented `speed` property.
+    fn speed(&self) -> f64 {
+        // SAFETY: `self` is a checked CLLocation and `speed` is its
+        // documented property.
+        unsafe { msg_send![self, speed] }
+    }
+
+    /// The documented `timestamp` property, read defensively as nullable.
+    fn timestamp(&self) -> Option<Retained<NSDate>> {
+        // SAFETY: `self` is a checked CLLocation and `timestamp` is its
+        // documented NSDate property.
+        unsafe { msg_send![self, timestamp] }
     }
 }
 
@@ -330,10 +473,7 @@ impl Geolocation {
         self.inner.mode.set(ServiceMode::Idle);
         self.inner.suppressed_single_error.set(None);
         if let Some(manager) = self.inner.manager.borrow().as_ref() {
-            // SAFETY: documented CLLocationManager stop method.
-            unsafe {
-                let _: () = msg_send![&**manager, stopUpdatingLocation];
-            }
+            manager.stop_updating();
         }
     }
 
@@ -342,10 +482,7 @@ impl Geolocation {
         self.inner.shutdown.set(true);
         self.reset_for_navigation();
         if let Some(manager) = self.inner.manager.borrow().as_ref() {
-            // SAFETY: documented CLLocationManager delegate property.
-            unsafe {
-                let _: () = msg_send![&**manager, setDelegate: std::ptr::null::<AnyObject>()];
-            }
+            manager.set_delegate(None);
         }
     }
 
@@ -365,12 +502,10 @@ impl Geolocation {
             });
         if self.inner.mode.get() == ServiceMode::Single(id) {
             self.inner.mode.set(ServiceMode::Idle);
+            // Stopping also cancels an outstanding requestLocation
+            // (documented CoreLocation behavior).
             if let Some(manager) = self.inner.manager.borrow().as_ref() {
-                // SAFETY: documented CLLocationManager stop method; this is
-                // also the documented cancellation of an outstanding requestLocation.
-                unsafe {
-                    let _: () = msg_send![&**manager, stopUpdatingLocation];
-                }
+                manager.stop_updating();
             }
         }
         reconcile_service(&self.inner);
@@ -483,23 +618,16 @@ fn site_answer(inner: &Rc<GeoInner>, _origin: String, id: u32, granted: bool) {
     gate_system(inner, id);
 }
 
-fn ensure_manager(inner: &Rc<GeoInner>) -> Option<Retained<AnyObject>> {
+fn ensure_manager(inner: &Rc<GeoInner>) -> Option<Retained<LocationManager>> {
     if let Some(manager) = inner.manager.borrow().as_ref() {
         return Some(manager.clone());
     }
-    if !corelocation() {
-        return None;
-    }
-    // SAFETY: public CLLocationManager creation and delegate assignment.
-    unsafe {
-        let cls = class(c"CLLocationManager")?;
-        let manager: Retained<AnyObject> = msg_send![cls, new];
-        let delegate = KumikoLocationDelegate::new(marker(), inner);
-        let _: () = msg_send![&manager, setDelegate: &*delegate];
-        *inner.delegate.borrow_mut() = Some(delegate);
-        *inner.manager.borrow_mut() = Some(manager.clone());
-        Some(manager)
-    }
+    let manager = LocationManager::new()?;
+    let delegate = KumikoLocationDelegate::new(marker(), inner);
+    manager.set_delegate(Some(&delegate));
+    *inner.delegate.borrow_mut() = Some(delegate);
+    *inner.manager.borrow_mut() = Some(manager.clone());
+    Some(manager)
 }
 
 fn usage_description_present() -> bool {
@@ -522,22 +650,6 @@ fn usage_description_present() -> bool {
     false
 }
 
-fn location_services_enabled() -> bool {
-    // SAFETY: documented CLLocationManager class property.
-    unsafe {
-        let Some(cls) = class(c"CLLocationManager") else {
-            return false;
-        };
-        let enabled: Bool = msg_send![cls, locationServicesEnabled];
-        enabled.as_bool()
-    }
-}
-
-fn authorization_status(manager: &AnyObject) -> i32 {
-    // SAFETY: documented macOS 11 CLLocationManager authorizationStatus property.
-    unsafe { msg_send![manager, authorizationStatus] }
-}
-
 fn gate_system(inner: &Rc<GeoInner>, id: u32) {
     if inner.shutdown.get() {
         return;
@@ -552,7 +664,7 @@ fn gate_system(inner: &Rc<GeoInner>, id: u32) {
         );
         return;
     }
-    if !location_services_enabled() {
+    if !LocationManager::location_services_enabled() {
         fail_request(
             inner,
             id,
@@ -572,7 +684,7 @@ fn gate_system(inner: &Rc<GeoInner>, id: u32) {
         );
         return;
     };
-    match authorization_status(&manager) {
+    match manager.authorization_status() {
         // kCLAuthorizationStatusAuthorizedAlways/Authorized = 3;
         // kCLAuthorizationStatusAuthorizedWhenInUse = 4 (not produced on macOS,
         // but accepting it is harmless if a shared runtime ever reports it).
@@ -591,12 +703,7 @@ fn gate_system(inner: &Rc<GeoInner>, id: u32) {
         // call that documented API and start the service as the trigger.
         0 => {
             if !inner.authorization_requested.replace(true) {
-                // SAFETY: documented CLLocationManager requestWhenInUseAuthorization
-                // (macOS 10.15). It is a no-op without the Info.plist usage key;
-                // that case is rejected before this point.
-                unsafe {
-                    let _: () = msg_send![&manager, requestWhenInUseAuthorization];
-                }
+                manager.request_when_in_use_authorization();
             }
             activate_request(inner, id);
         }
@@ -624,11 +731,11 @@ fn activate_request(inner: &Rc<GeoInner>, id: u32) {
     reconcile_service(inner);
 }
 
-fn did_change_authorization(inner: &Rc<GeoInner>, manager: &AnyObject) {
+fn did_change_authorization(inner: &Rc<GeoInner>, manager: &LocationManager) {
     // Services are already started in notDetermined state because that is the
     // documented macOS prompt trigger. The important transition here is a
     // later denial/restriction, which invalidates every active request.
-    if matches!(authorization_status(manager), 1 | 2) {
+    if matches!(manager.authorization_status(), 1 | 2) {
         fail_all_requests(
             inner,
             PERMISSION_DENIED,
@@ -670,49 +777,33 @@ fn reconcile_service(inner: &Rc<GeoInner>) {
     };
     if has_watch {
         let high = active.iter().any(|(_, _, high, _)| *high);
-        // SAFETY: documented CLLocationManager desiredAccuracy and
-        // startUpdatingLocation. Starting updates cancels an outstanding
-        // requestLocation; that single request stays active and is answered
-        // from the continuous stream instead.
-        unsafe {
-            let _: () = msg_send![&manager, setDesiredAccuracy: desired_accuracy(high)];
-        }
+        // Starting updates cancels an outstanding requestLocation
+        // (documented CoreLocation behavior); that single request stays
+        // active and is answered from the continuous stream instead.
+        manager.set_desired_accuracy(desired_accuracy(high));
         if let ServiceMode::Single(id) = inner.mode.get() {
             inner.suppressed_single_error.set(Some(id));
         }
         if inner.mode.get() != ServiceMode::Continuous {
             inner.mode.set(ServiceMode::Continuous);
-            unsafe {
-                let _: () = msg_send![&manager, startUpdatingLocation];
-            }
+            manager.start_updating();
         }
         return;
     }
     if inner.mode.get() == ServiceMode::Continuous {
-        // SAFETY: documented CLLocationManager stop method.
-        unsafe {
-            let _: () = msg_send![&manager, stopUpdatingLocation];
-        }
+        manager.stop_updating();
         inner.mode.set(ServiceMode::Idle);
     }
     if let Some((id, high)) = next_get {
         if inner.mode.get() == ServiceMode::Idle {
-            // SAFETY: documented CLLocationManager requestLocation (macOS
-            // 10.14), used only while no continuous watch is active because
-            // CoreLocation documents them as mutually exclusive.
-            unsafe {
-                let _: () = msg_send![&manager, setDesiredAccuracy: desired_accuracy(high)];
-                let _: () = msg_send![&manager, requestLocation];
-            }
+            manager.set_desired_accuracy(desired_accuracy(high));
+            manager.request_location();
             inner.mode.set(ServiceMode::Single(id));
         }
         return;
     }
     if inner.mode.get() != ServiceMode::Idle {
-        // SAFETY: documented CLLocationManager stop method.
-        unsafe {
-            let _: () = msg_send![&manager, stopUpdatingLocation];
-        }
+        manager.stop_updating();
         inner.mode.set(ServiceMode::Idle);
     }
 }
@@ -743,47 +834,41 @@ fn finite_nonnegative(value: f64) -> JsonValue {
 /// Converts the last public CLLocation properties to the web payload shape.
 /// Negative CoreLocation accuracy/course/speed sentinels become JSON null;
 /// a location with invalid coordinates or horizontal accuracy is no fix.
-fn position_payload(location: &AnyObject) -> Option<(JsonValue, f64)> {
-    // SAFETY: documented public CLLocation properties in CLLocation.h /
-    // CLLocationEssentials.h. `coordinate` is documented as two WGS-84 doubles.
-    unsafe {
-        let coordinate: Coordinate = msg_send![location, coordinate];
-        let horizontal_accuracy: f64 = msg_send![location, horizontalAccuracy];
-        if !coordinate.latitude.is_finite()
-            || !coordinate.longitude.is_finite()
-            || !horizontal_accuracy.is_finite()
-            || horizontal_accuracy < 0.0
-            || coordinate.latitude.abs() > 90.0
-            || coordinate.longitude.abs() > 180.0
-        {
-            return None;
-        }
-        let altitude: f64 = msg_send![location, altitude];
-        let vertical_accuracy: f64 = msg_send![location, verticalAccuracy];
-        let course: f64 = msg_send![location, course];
-        let speed: f64 = msg_send![location, speed];
-        let timestamp: Option<Retained<AnyObject>> = msg_send![location, timestamp];
-        let timestamp = timestamp?;
-        let seconds: f64 = msg_send![&timestamp, timeIntervalSince1970];
-        if !seconds.is_finite() {
-            return None;
-        }
-        let timestamp_ms = (seconds * 1000.0).round();
-        let altitude_valid = vertical_accuracy.is_finite() && vertical_accuracy >= 0.0;
-        let position = json!({
-            "coords": {
-                "latitude": coordinate.latitude,
-                "longitude": coordinate.longitude,
-                "accuracy": horizontal_accuracy,
-                "altitude": if altitude_valid { finite(altitude) } else { JsonValue::Null },
-                "altitudeAccuracy": if altitude_valid { finite_nonnegative(vertical_accuracy) } else { JsonValue::Null },
-                "heading": finite_nonnegative(course),
-                "speed": finite_nonnegative(speed),
-            },
-            "timestamp": timestamp_ms,
-        });
-        Some((position, timestamp_ms))
+fn position_payload(location: &Location) -> Option<(JsonValue, f64)> {
+    let coordinate = location.coordinate();
+    let horizontal_accuracy = location.horizontal_accuracy();
+    if !coordinate.latitude.is_finite()
+        || !coordinate.longitude.is_finite()
+        || !horizontal_accuracy.is_finite()
+        || horizontal_accuracy < 0.0
+        || coordinate.latitude.abs() > 90.0
+        || coordinate.longitude.abs() > 180.0
+    {
+        return None;
     }
+    let altitude = location.altitude();
+    let vertical_accuracy = location.vertical_accuracy();
+    let course = location.course();
+    let speed = location.speed();
+    let seconds = location.timestamp()?.timeIntervalSince1970();
+    if !seconds.is_finite() {
+        return None;
+    }
+    let timestamp_ms = (seconds * 1000.0).round();
+    let altitude_valid = vertical_accuracy.is_finite() && vertical_accuracy >= 0.0;
+    let position = json!({
+        "coords": {
+            "latitude": coordinate.latitude,
+            "longitude": coordinate.longitude,
+            "accuracy": horizontal_accuracy,
+            "altitude": if altitude_valid { finite(altitude) } else { JsonValue::Null },
+            "altitudeAccuracy": if altitude_valid { finite_nonnegative(vertical_accuracy) } else { JsonValue::Null },
+            "heading": finite_nonnegative(course),
+            "speed": finite_nonnegative(speed),
+        },
+        "timestamp": timestamp_ms,
+    });
+    Some((position, timestamp_ms))
 }
 
 fn acceptable(request: &GeoRequest, timestamp_ms: f64) -> bool {
@@ -867,21 +952,13 @@ fn fail_all_requests(inner: &Rc<GeoInner>, code: u32, message: &str) {
     }
 }
 
-fn did_update_locations(inner: &Rc<GeoInner>, locations: &AnyObject) {
+fn did_update_locations(inner: &Rc<GeoInner>, locations: &NSArray<Location>) {
     if inner.shutdown.get() {
         return;
     }
-    // SAFETY: NSArray's documented count/lastObject accessors.
-    let location = unsafe {
-        let count: usize = msg_send![locations, count];
-        if count == 0 {
-            None
-        } else {
-            let last: Option<Retained<AnyObject>> = msg_send![locations, lastObject];
-            last
-        }
+    let Some(location) = locations.lastObject() else {
+        return;
     };
-    let Some(location) = location else { return };
     let Some((position, timestamp_ms)) = position_payload(&location) else {
         return;
     };
@@ -927,13 +1004,13 @@ fn did_update_locations(inner: &Rc<GeoInner>, locations: &AnyObject) {
     }
 }
 
-fn did_fail_with_error(inner: &Rc<GeoInner>, error: &AnyObject) {
+fn did_fail_with_error(inner: &Rc<GeoInner>, error: &NSError) {
     if inner.shutdown.get() {
         return;
     }
-    // SAFETY: documented NSError code. CoreLocation's documented CLError
-    // values: locationUnknown = 0, denied = 1, network = 2.
-    let code: isize = unsafe { msg_send![error, code] };
+    // CoreLocation's documented CLError values: locationUnknown = 0,
+    // denied = 1, network = 2.
+    let code = error.code();
     // Starting continuous updates deliberately cancels an outstanding
     // requestLocation (documented CoreLocation behavior). That cancellation is
     // not a location failure: the request is now served by the continuous

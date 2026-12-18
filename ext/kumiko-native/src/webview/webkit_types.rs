@@ -26,3 +26,21 @@ impl Download {
         object.downcast_ref::<Self>()
     }
 }
+
+extern_class!(
+    /// The dynamically loaded CLLocationManager class, declared locally so
+    /// its runtime class lookup introduces no CoreLocation linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CLLocationManager"]
+    pub(crate) struct LocationManager;
+);
+
+extern_class!(
+    /// The dynamically loaded CLLocation class, declared locally so its
+    /// runtime class lookup introduces no CoreLocation linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CLLocation"]
+    pub(crate) struct Location;
+);
