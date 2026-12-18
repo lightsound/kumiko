@@ -21,7 +21,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSBundle, NSObject, NSObjectProtocol, NSString};
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
@@ -509,19 +509,12 @@ fn usage_description_present() -> bool {
         "NSLocationUsageDescription",
         "NSLocationWhenInUseUsageDescription",
     ] {
-        // SAFETY: Foundation's public NSBundle info-dictionary lookup.
-        unsafe {
-            let Some(bundle_class) = class(c"NSBundle") else {
-                continue;
-            };
-            let bundle: Retained<AnyObject> = msg_send![bundle_class, mainBundle];
-            let value: Option<Retained<AnyObject>> = msg_send![
-                &bundle,
-                objectForInfoDictionaryKey: &*NSString::from_str(key)
-            ];
-            if value.is_some() {
-                return true;
-            }
+        // Foundation's public NSBundle info-dictionary lookup.
+        if NSBundle::mainBundle()
+            .objectForInfoDictionaryKey(&NSString::from_str(key))
+            .is_some()
+        {
+            return true;
         }
     }
     false

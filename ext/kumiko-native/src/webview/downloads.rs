@@ -14,9 +14,9 @@ use nsh_platform_macos::ComponentContext;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol},
+    runtime::{AnyObject, NSObject, NSObjectProtocol},
 };
-use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLRequest, NSURLResponse};
+use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID};
 use serde_json::json;
 
 /// The downloads of one web view. The delegate is owned here; the delegate's
@@ -71,19 +71,17 @@ impl Downloads {
         // SAFETY: `download` is a live WKDownload; this transport's delegate
         // outlives it because the web state owns both.
         let _: () = unsafe { msg_send![download, setDelegate: &*self.delegate] };
-        // SAFETY: WKDownload's, NSUUID's and NSURLRequest's documented API.
-        let (id, url) = unsafe {
-            let uuid: Retained<AnyObject> =
-                msg_send![AnyClass::get(c"NSUUID").expect("Foundation"), UUID];
-            let id: Retained<NSString> = msg_send![&uuid, UUIDString];
+        // Foundation's documented NSUUID API.
+        let id = NSUUID::UUID().UUIDString().to_string().to_lowercase();
+        // SAFETY: WKDownload's and NSURLRequest's documented API.
+        let url = unsafe {
             let request: Option<Retained<NSURLRequest>> = msg_send![download, originalRequest];
-            let url = request
+            request
                 .as_ref()
                 .and_then(|r| r.URL())
                 .and_then(|u| u.absoluteString())
                 .map(|s| s.to_string())
-                .unwrap_or_default();
-            (id.to_string().to_lowercase(), url)
+                .unwrap_or_default()
         };
         // SAFETY: `download` is a live WKDownload this transport delegates.
         let Some(download) =

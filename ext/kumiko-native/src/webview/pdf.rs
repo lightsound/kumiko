@@ -9,10 +9,10 @@ use std::{
 use nsh_platform_apple::web_download;
 use nsh_platform_macos::ComponentContext;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSData, NSDataWritingOptions, NSError, NSString, NSURL};
+use objc2_foundation::{NSData, NSDataWritingOptions, NSError, NSString, NSURL, NSUUID};
 use serde_json::json;
 
-use super::{class, downloads::unique_path, web_url};
+use super::{downloads::unique_path, web_url};
 
 /// What one save command knew when it was issued. A later navigation must not
 /// rewrite the name or reported origin of the PDF the user asked for here.
@@ -40,12 +40,8 @@ fn target(web: &AnyObject, data_dir: Option<&str>) -> Target {
             host,
         )
     };
-    let id = unsafe {
-        // SAFETY: Foundation's documented NSUUID API.
-        let uuid: Retained<AnyObject> = msg_send![class(c"NSUUID").expect("Foundation"), UUID];
-        let id: Retained<NSString> = msg_send![&uuid, UUIDString];
-        id.to_string().to_lowercase()
-    };
+    // Foundation's documented NSUUID API.
+    let id = NSUUID::UUID().UUIDString().to_string().to_lowercase();
     let filename = pdf_file_name(&title, &host);
     Target {
         id,
