@@ -31,6 +31,8 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse, NSPopUpButton,
 };
 use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString};
+
+use super::webkit_types::ScriptMessage;
 use objc2_local_authentication::{LAContext, LAPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -142,7 +144,12 @@ impl Vault {
     /// Handles a page bridge body. The return value is true for every vault
     /// namespaced message, including malformed ones: vault input is consumed
     /// at the native boundary and is never forwarded as a generic message.
-    pub fn handle_script_message(&self, web: &AnyObject, message: &AnyObject, data: &str) -> bool {
+    pub fn handle_script_message(
+        &self,
+        web: &AnyObject,
+        message: &ScriptMessage,
+        data: &str,
+    ) -> bool {
         // Incognito is inert at the boundary. Namespace recognition still has
         // to decode JSON string escapes (for example, a page can encode the
         // colon in the type), so parse here too; the boundary is that the pair
@@ -1420,42 +1427,31 @@ fn parse_vault_message(data: &str) -> Option<Option<(String, String)>> {
     }
 }
 
-fn main_frame_message(message: &AnyObject) -> bool {
-    // SAFETY: public WKScriptMessage.frameInfo and WKFrameInfo.isMainFrame.
-    unsafe {
-        let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
-        let Some(frame) = frame else {
-            return false;
-        };
-        let main: Bool = msg_send![&frame, isMainFrame];
-        main.as_bool()
-    }
+fn main_frame_message(message: &ScriptMessage) -> bool {
+    let Some(frame) = message.frame_info() else {
+        return false;
+    };
+    frame.is_main_frame()
 }
 
-fn message_security_origin(message: &AnyObject) -> Result<VaultOrigin, crate::vault::OriginError> {
-    // SAFETY: public WKScriptMessage.frameInfo, WKFrameInfo.securityOrigin and
-    // WKSecurityOrigin protocol/host/port properties. These WebKit-owned fields
-    // are the only origin input; message JSON fields are deliberately ignored.
-    unsafe {
-        let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
-        let Some(frame) = frame else {
-            return Err(crate::vault::OriginError::Invalid);
-        };
-        let origin: Option<Retained<AnyObject>> = msg_send![&frame, securityOrigin];
-        let Some(origin) = origin else {
-            return Err(crate::vault::OriginError::Invalid);
-        };
-        let protocol: Option<Retained<NSString>> = msg_send![&origin, protocol];
-        let host: Option<Retained<NSString>> = msg_send![&origin, host];
-        let port: isize = msg_send![&origin, port];
-        let Some(protocol) = protocol else {
-            return Err(crate::vault::OriginError::Invalid);
-        };
-        let Some(host) = host else {
-            return Err(crate::vault::OriginError::Invalid);
-        };
-        origin_from_security_origin(&protocol.to_string(), &host.to_string(), port)
-    }
+fn message_security_origin(
+    message: &ScriptMessage,
+) -> Result<VaultOrigin, crate::vault::OriginError> {
+    // These WebKit-owned fields are the only origin input; message JSON
+    // fields are deliberately ignored.
+    let Some(frame) = message.frame_info() else {
+        return Err(crate::vault::OriginError::Invalid);
+    };
+    let Some(origin) = frame.security_origin() else {
+        return Err(crate::vault::OriginError::Invalid);
+    };
+    let Some(protocol) = origin.protocol() else {
+        return Err(crate::vault::OriginError::Invalid);
+    };
+    let Some(host) = origin.host() else {
+        return Err(crate::vault::OriginError::Invalid);
+    };
+    origin_from_security_origin(&protocol.to_string(), &host.to_string(), origin.port())
 }
 
 fn command_origin(args: &JsonValue) -> Option<VaultOrigin> {

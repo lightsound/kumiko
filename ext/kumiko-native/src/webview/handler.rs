@@ -33,6 +33,7 @@ use super::notification::WebNotifications;
 use super::permissions::{PermissionKind, SitePermissions};
 use super::vault::Vault;
 use super::webkit_runtime::{as_view, class, describe};
+use super::webkit_types::{FrameInfo, ScriptMessage, SecurityOrigin};
 use super::{close_probe, dialogs, popup};
 use crate::extensions;
 
@@ -148,11 +149,16 @@ define_class!(
     impl KumikoWebHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive_message(&self, _controller: &AnyObject, message: &AnyObject) {
-            // SAFETY: `webView` and `body` of a WKScriptMessage. The weak
-            // owner comparison is object identity, not equality: a popup
-            // inheriting this user-content controller through WebKit's exact
-            // window.open configuration must not post into the tab's bridge.
-            let sender: Option<Retained<AnyObject>> = unsafe { msg_send![message, webView] };
+            // The delegate contract guarantees a WKScriptMessage; the checked
+            // cast is a static assertion of that.
+            let Some(message) = ScriptMessage::cast(message) else {
+                return;
+            };
+            // The weak owner comparison is object identity, not equality: a
+            // popup inheriting this user-content controller through WebKit's
+            // exact window.open configuration must not post into the tab's
+            // bridge.
+            let sender = message.web_view();
             let owner = self
                 .ivars()
                 .web
@@ -166,7 +172,7 @@ define_class!(
                 log::warn!("kumiko/webview: ignored script message from an inherited popup bridge");
                 return;
             }
-            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
+            let body = message.body();
             // Vault posts carry a password across the page boundary. Every
             // bridge body is therefore zeroized on drop even though only the
             // consumed vault path ever contains secret material; WebKit's own
@@ -227,10 +233,10 @@ define_class!(
             // WKSecurityOrigin and NSURLRequest).
             let (new_window, main_frame, url, scheme, navigation_type, modifiers, source_origin) = unsafe {
                 let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
-                let main_frame = frame.as_ref().is_some_and(|frame| {
-                    let main: Bool = msg_send![frame, isMainFrame];
-                    main.as_bool()
-                });
+                let main_frame = frame
+                    .as_ref()
+                    .and_then(|frame| FrameInfo::cast(frame))
+                    .is_some_and(|frame| frame.is_main_frame());
                 let request: Retained<AnyObject> = msg_send![action, request];
                 let url: Option<Retained<NSURL>> = msg_send![&request, URL];
                 let scheme = url
@@ -240,10 +246,10 @@ define_class!(
                     .unwrap_or_default();
                 let source_frame: Option<Retained<AnyObject>> = msg_send![action, sourceFrame];
                 let source_origin = source_frame
-                    .and_then(|frame| {
-                        let origin: Option<Retained<AnyObject>> = msg_send![&frame, securityOrigin];
-                        origin.map(|origin| geolocation::security_origin_string(&origin))
-                    })
+                    .as_ref()
+                    .and_then(|frame| FrameInfo::cast(frame))
+                    .and_then(|frame| frame.security_origin())
+                    .map(|origin| geolocation::security_origin_string(&origin))
                     .unwrap_or_default();
                 let flags: NSEventModifierFlags = msg_send![action, modifierFlags];
                 let navigation_type: isize = msg_send![action, navigationType];
@@ -436,7 +442,9 @@ define_class!(
         ) {
             // Full origins are the security boundary here: different schemes
             // or ports on one host must not inherit camera/microphone consent.
-            let origin = geolocation::security_origin_string(origin);
+            let origin = SecurityOrigin::cast(origin)
+                .map(geolocation::security_origin_string)
+                .unwrap_or_default();
             let permission_kind = PermissionKind::Media(kind);
             if let Some(granted) = self
                 .ivars()
@@ -471,7 +479,9 @@ define_class!(
             _frame: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
-            let origin = geolocation::security_origin_string(origin);
+            let origin = SecurityOrigin::cast(origin)
+                .map(geolocation::security_origin_string)
+                .unwrap_or_default();
             let decide = decide.copy();
             self.ivars().geolocation.request_webview_permission(
                 web,

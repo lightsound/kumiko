@@ -25,7 +25,7 @@ use objc2_foundation::{NSArray, NSBundle, NSDate, NSError, NSObject, NSObjectPro
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
-use super::webkit_types::{Location, LocationManager};
+use super::webkit_types::{Location, LocationManager, ScriptMessage, SecurityOrigin};
 use super::{class, dialogs, evaluate_javascript};
 
 /// The caps applied to untrusted page options. They are deliberately generous:
@@ -404,7 +404,12 @@ impl Geolocation {
     /// Handles one script message body. Returns whether it belonged to the
     /// geolocation namespace, including malformed geolocation payloads (which
     /// are deliberately not forwarded to the browser shell).
-    pub fn handle_script_message(&self, web: &AnyObject, message: &AnyObject, data: &str) -> bool {
+    pub fn handle_script_message(
+        &self,
+        web: &AnyObject,
+        message: &ScriptMessage,
+        data: &str,
+    ) -> bool {
         let Ok(value) = serde_json::from_str::<JsonValue>(data) else {
             return false;
         };
@@ -1102,54 +1107,44 @@ fn timeout_request(inner: &Rc<GeoInner>, id: u32, generation: u64) {
 /// Canonical `scheme://host[:port]` text of WebKit's documented
 /// WKSecurityOrigin object. The JSON body of a page message is page controlled
 /// and is never consulted for this key.
-pub(super) fn security_origin_string(origin: &AnyObject) -> String {
-    // SAFETY: public WKSecurityOrigin protocol/host/port properties.
-    unsafe {
-        let protocol: Option<Retained<NSString>> = msg_send![origin, protocol];
-        let host: Option<Retained<NSString>> = msg_send![origin, host];
-        let port: isize = msg_send![origin, port];
-        let protocol = protocol
-            .map(|value| value.to_string().to_lowercase())
-            .unwrap_or_default();
-        let host = host
-            .map(|value| value.to_string().to_lowercase())
-            .unwrap_or_default();
-        if protocol.is_empty() {
-            return String::new();
-        }
-        if host.is_empty() {
-            return format!("{protocol}://");
-        }
-        let host = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host
-        };
-        let default_port =
-            (protocol == "http" && port == 80) || (protocol == "https" && port == 443);
-        if port > 0 && !default_port {
-            format!("{protocol}://{host}:{port}")
-        } else {
-            format!("{protocol}://{host}")
-        }
+pub(super) fn security_origin_string(origin: &SecurityOrigin) -> String {
+    let protocol = origin
+        .protocol()
+        .map(|value| value.to_string().to_lowercase())
+        .unwrap_or_default();
+    let host = origin
+        .host()
+        .map(|value| value.to_string().to_lowercase())
+        .unwrap_or_default();
+    let port = origin.port();
+    if protocol.is_empty() {
+        return String::new();
+    }
+    if host.is_empty() {
+        return format!("{protocol}://");
+    }
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let default_port = (protocol == "http" && port == 80) || (protocol == "https" && port == 443);
+    if port > 0 && !default_port {
+        format!("{protocol}://{host}:{port}")
+    } else {
+        format!("{protocol}://{host}")
     }
 }
 
 /// The origin WebKit attributes to the script message through its frameInfo.
-pub(super) fn script_message_origin(message: &AnyObject) -> String {
-    // SAFETY: public WKScriptMessage.frameInfo and
-    // WKFrameInfo.securityOrigin properties.
-    unsafe {
-        let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
-        let Some(frame) = frame else {
-            return String::new();
-        };
-        let origin: Option<Retained<AnyObject>> = msg_send![&frame, securityOrigin];
-        let Some(origin) = origin else {
-            return String::new();
-        };
-        security_origin_string(&origin)
-    }
+pub(super) fn script_message_origin(message: &ScriptMessage) -> String {
+    let Some(frame) = message.frame_info() else {
+        return String::new();
+    };
+    let Some(origin) = frame.security_origin() else {
+        return String::new();
+    };
+    security_origin_string(&origin)
 }
 
 #[cfg(test)]
