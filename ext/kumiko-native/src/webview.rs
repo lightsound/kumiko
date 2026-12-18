@@ -35,8 +35,8 @@ use loading::evaluate_javascript;
 use navigation_state::web_url;
 use observer::{KumikoWebObserver, set_web_observation};
 pub(crate) use prewarm::prewarm_later;
+use webkit_runtime::as_view;
 pub(super) use webkit_runtime::set_draws_background_transparent;
-use webkit_runtime::{as_view, forwarded_object};
 pub(crate) use webkit_runtime::{class, webkit};
 
 use crate::extensions;

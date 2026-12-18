@@ -18,21 +18,20 @@ use nsh_platform_macos::ComponentContext;
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained, Weak},
-    runtime::{AnyClass, AnyObject, Bool, Sel},
-    sel,
+    runtime::{AnyClass, AnyObject, Bool},
 };
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSApplication, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSKeyValueObservingOptions, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
-    NSURL,
+    NSKeyValueObservingOptions, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSString, NSURL,
 };
 use serde_json::json;
 
 use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
-use super::{as_view, class, close_probe, forwarded_object, web_url, webkit};
+use super::{as_view, class, close_probe, web_url, webkit};
 
 thread_local! {
     /// Live popups, keyed by the diagnostic id emitted in `popupWindow`.
@@ -520,25 +519,11 @@ fn set_window_title(id: usize, title: &str) {
     });
 }
 
-/// Reads a nullable NSNumber property of WKWindowFeatures.
-///
-/// # Safety
-///
-/// `selector` must be one of WKWindowFeatures' nullable NSNumber getters.
-unsafe fn feature_number(features: &AnyObject, selector: Sel) -> Option<f64> {
-    // SAFETY: the getter is a documented no-argument object-returning
-    // property. Raw sending is used here because the selector is dynamic.
-    let object = unsafe { Retained::retain(forwarded_object(features, selector)) }?;
-    let is_number = class(c"NSNumber").is_some_and(|number_class| {
-        // SAFETY: NSObject's documented class introspection.
-        let is_number: Bool = unsafe { msg_send![&*object, isKindOfClass: number_class] };
-        is_number.as_bool()
-    });
-    if !is_number {
-        return None;
-    }
-    // SAFETY: NSNumber's documented doubleValue getter.
-    let value: f64 = unsafe { msg_send![&*object, doubleValue] };
+/// The finite double of a nullable NSNumber property of WKWindowFeatures:
+/// nil, a non-NSNumber object and a NaN or infinite value all read as
+/// missing.
+fn finite_feature_number(object: Option<Retained<AnyObject>>) -> Option<f64> {
+    let value = object?.downcast::<NSNumber>().ok()?.as_f64();
     value.is_finite().then_some(value)
 }
 
@@ -558,13 +543,15 @@ fn primary_screen_height() -> Option<f64> {
 /// The popup content rectangle and whether windowFeatures supplied a screen
 /// position. Width and height default to a conventional OAuth popup size.
 fn popup_frame(features: &AnyObject) -> (NSRect, NSSize, bool) {
-    // SAFETY: these are the documented nullable WKWindowFeatures getters.
+    // SAFETY: the four documented nullable WKWindowFeatures object getters;
+    // each takes no arguments, returns object-or-nil, and the returned object
+    // is type checked before its value is read.
     let (feature_width, feature_height, feature_x, feature_y) = unsafe {
         (
-            feature_number(features, sel!(width)),
-            feature_number(features, sel!(height)),
-            feature_number(features, sel!(x)),
-            feature_number(features, sel!(y)),
+            finite_feature_number(msg_send![features, width]),
+            finite_feature_number(msg_send![features, height]),
+            finite_feature_number(msg_send![features, x]),
+            finite_feature_number(msg_send![features, y]),
         )
     };
     let width = feature_width.unwrap_or(600.0).clamp(1.0, 10_000.0);
