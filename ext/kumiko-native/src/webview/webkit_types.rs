@@ -9,7 +9,8 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSError, NSObject, NSString};
+use objc2_app_kit::NSEventModifierFlags;
+use objc2_foundation::{NSError, NSObject, NSString, NSURLRequest, NSURLResponse};
 
 use crate::webview::{class, webkit};
 
@@ -173,13 +174,6 @@ extern_class!(
 );
 
 impl FrameInfo {
-    /// The object as a checked frame info. Same checked-class rationale as
-    /// `Download::cast`.
-    pub(crate) fn cast(object: &AnyObject) -> Option<&Self> {
-        class(c"WKFrameInfo")?;
-        object.downcast_ref::<Self>()
-    }
-
     /// The documented `isMainFrame` property.
     pub(crate) fn is_main_frame(&self) -> bool {
         // SAFETY: `self` is a checked WKFrameInfo and `isMainFrame` is its
@@ -207,13 +201,6 @@ extern_class!(
 );
 
 impl ScriptMessage {
-    /// The object as a checked script message. Same checked-class rationale
-    /// as `Download::cast`.
-    pub(crate) fn cast(object: &AnyObject) -> Option<&Self> {
-        class(c"WKScriptMessage")?;
-        object.downcast_ref::<Self>()
-    }
-
     /// The documented `frameInfo` property, read defensively as nullable.
     pub(crate) fn frame_info(&self) -> Option<Retained<FrameInfo>> {
         // SAFETY: `self` is a checked WKScriptMessage and `frameInfo` is its
@@ -235,5 +222,113 @@ impl ScriptMessage {
         // SAFETY: `self` is a checked WKScriptMessage and `webView` is its
         // documented nullable WKWebView property.
         unsafe { msg_send![self, webView] }
+    }
+}
+
+extern_class!(
+    /// The dynamically loaded WKNavigationAction class, declared locally so
+    /// its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKNavigationAction"]
+    pub(crate) struct NavigationAction;
+);
+
+impl NavigationAction {
+    /// The documented `targetFrame` property; nil means the action wants a
+    /// new window.
+    pub(crate) fn target_frame(&self) -> Option<Retained<FrameInfo>> {
+        // SAFETY: `self` is a checked WKNavigationAction and `targetFrame`
+        // is its documented nullable WKFrameInfo property.
+        unsafe { msg_send![self, targetFrame] }
+    }
+
+    /// The documented `request` property (nonnull per the header).
+    pub(crate) fn request(&self) -> Retained<NSURLRequest> {
+        // SAFETY: `self` is a checked WKNavigationAction and `request` is
+        // its documented nonnull NSURLRequest property.
+        unsafe { msg_send![self, request] }
+    }
+
+    /// The documented `sourceFrame` property (nullable).
+    pub(crate) fn source_frame(&self) -> Option<Retained<FrameInfo>> {
+        // SAFETY: `self` is a checked WKNavigationAction and `sourceFrame`
+        // is its documented nullable WKFrameInfo property.
+        unsafe { msg_send![self, sourceFrame] }
+    }
+
+    /// The documented `navigationType` property.
+    pub(crate) fn navigation_type(&self) -> isize {
+        // SAFETY: `self` is a checked WKNavigationAction and `navigationType`
+        // is its documented WKNavigationType (NSInteger) property.
+        unsafe { msg_send![self, navigationType] }
+    }
+
+    /// The documented `modifierFlags` property.
+    pub(crate) fn modifier_flags(&self) -> NSEventModifierFlags {
+        // SAFETY: `self` is a checked WKNavigationAction and `modifierFlags`
+        // is its documented NSEventModifierFlags property.
+        unsafe { msg_send![self, modifierFlags] }
+    }
+}
+
+extern_class!(
+    /// The dynamically loaded WKNavigationResponse class, declared locally so
+    /// its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKNavigationResponse"]
+    pub(crate) struct NavigationResponse;
+);
+
+impl NavigationResponse {
+    /// The documented `isForMainFrame` property.
+    pub(crate) fn is_for_main_frame(&self) -> bool {
+        // SAFETY: `self` is a checked WKNavigationResponse and
+        // `isForMainFrame` is its documented BOOL property.
+        let main: Bool = unsafe { msg_send![self, isForMainFrame] };
+        main.as_bool()
+    }
+
+    /// The documented `response` property (nonnull per the header).
+    pub(crate) fn response(&self) -> Retained<NSURLResponse> {
+        // SAFETY: `self` is a checked WKNavigationResponse and `response` is
+        // its documented nonnull NSURLResponse property.
+        unsafe { msg_send![self, response] }
+    }
+
+    /// The documented `canShowMIMEType` property.
+    pub(crate) fn can_show_mime_type(&self) -> bool {
+        // SAFETY: `self` is a checked WKNavigationResponse and
+        // `canShowMIMEType` is its documented BOOL property.
+        let shows: Bool = unsafe { msg_send![self, canShowMIMEType] };
+        shows.as_bool()
+    }
+}
+
+extern_class!(
+    /// The dynamically loaded WKOpenPanelParameters class, declared locally
+    /// so its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKOpenPanelParameters"]
+    pub(crate) struct OpenPanelParameters;
+);
+
+impl OpenPanelParameters {
+    /// The documented `allowsMultipleSelection` property.
+    pub(crate) fn allows_multiple_selection(&self) -> bool {
+        // SAFETY: `self` is a checked WKOpenPanelParameters and
+        // `allowsMultipleSelection` is its documented BOOL property.
+        let multiple: Bool = unsafe { msg_send![self, allowsMultipleSelection] };
+        multiple.as_bool()
+    }
+
+    /// The documented `allowsDirectories` property.
+    pub(crate) fn allows_directories(&self) -> bool {
+        // SAFETY: `self` is a checked WKOpenPanelParameters and
+        // `allowsDirectories` is its documented BOOL property.
+        let folders: Bool = unsafe { msg_send![self, allowsDirectories] };
+        folders.as_bool()
     }
 }

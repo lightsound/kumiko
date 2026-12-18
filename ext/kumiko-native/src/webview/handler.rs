@@ -17,7 +17,9 @@ use objc2::{
     runtime::{AnyObject, Bool},
 };
 use objc2_app_kit::NSEventModifierFlags;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey};
+use objc2_foundation::{
+    NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey,
+};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -33,7 +35,9 @@ use super::notification::WebNotifications;
 use super::permissions::{PermissionKind, SitePermissions};
 use super::vault::Vault;
 use super::webkit_runtime::{as_view, class, describe};
-use super::webkit_types::{FrameInfo, ScriptMessage, SecurityOrigin};
+use super::webkit_types::{
+    NavigationAction, NavigationResponse, OpenPanelParameters, ScriptMessage, SecurityOrigin,
+};
 use super::{close_probe, dialogs, popup};
 use crate::extensions;
 
@@ -70,21 +74,14 @@ fn download_key(object: &AnyObject) -> usize {
 }
 
 /// `(scheme, url)` when this response belongs to the main frame.
-fn main_frame_response_target(response: &AnyObject) -> Option<(String, String)> {
-    // SAFETY: WKNavigationResponse.isForMainFrame/response and
-    // NSURLResponse/NSURL's documented properties.
-    unsafe {
-        let main: Bool = msg_send![response, isForMainFrame];
-        if !main.as_bool() {
-            return None;
-        }
-        let inner: Retained<AnyObject> = msg_send![response, response];
-        let url: Option<Retained<NSURL>> = msg_send![&inner, URL];
-        let url = url?;
-        let scheme = url.scheme()?.to_string().to_lowercase();
-        let absolute = url.absoluteString()?.to_string();
-        Some((scheme, absolute))
+fn main_frame_response_target(response: &NavigationResponse) -> Option<(String, String)> {
+    if !response.is_for_main_frame() {
+        return None;
     }
+    let url = response.response().URL()?;
+    let scheme = url.scheme()?.to_string().to_lowercase();
+    let absolute = url.absoluteString()?.to_string();
+    Some((scheme, absolute))
 }
 
 pub(super) struct KumikoWebIvars {
@@ -148,12 +145,7 @@ define_class!(
 
     impl KumikoWebHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn did_receive_message(&self, _controller: &AnyObject, message: &AnyObject) {
-            // The delegate contract guarantees a WKScriptMessage; the checked
-            // cast is a static assertion of that.
-            let Some(message) = ScriptMessage::cast(message) else {
-                return;
-            };
+        fn did_receive_message(&self, _controller: &AnyObject, message: &ScriptMessage) {
             // The weak owner comparison is object identity, not equality: a
             // popup inheriting this user-content controller through WebKit's
             // exact window.open configuration must not post into the tab's
@@ -218,7 +210,7 @@ define_class!(
         fn decide_policy(
             &self,
             _web: &AnyObject,
-            action: &AnyObject,
+            action: &NavigationAction,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // While a close probe owns this document, no navigation may leave
@@ -229,42 +221,32 @@ define_class!(
                 decide.call((0isize,));
                 return;
             }
-            // SAFETY: WebKit's documented API (WKNavigationAction, WKFrameInfo,
-            // WKSecurityOrigin and NSURLRequest).
-            let (new_window, main_frame, url, scheme, navigation_type, modifiers, source_origin) = unsafe {
-                let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
-                let main_frame = frame
-                    .as_ref()
-                    .and_then(|frame| FrameInfo::cast(frame))
-                    .is_some_and(|frame| frame.is_main_frame());
-                let request: Retained<AnyObject> = msg_send![action, request];
-                let url: Option<Retained<NSURL>> = msg_send![&request, URL];
-                let scheme = url
-                    .as_ref()
-                    .and_then(|u| u.scheme())
-                    .map(|s| s.to_string().to_lowercase())
-                    .unwrap_or_default();
-                let source_frame: Option<Retained<AnyObject>> = msg_send![action, sourceFrame];
-                let source_origin = source_frame
-                    .as_ref()
-                    .and_then(|frame| FrameInfo::cast(frame))
-                    .and_then(|frame| frame.security_origin())
-                    .map(|origin| geolocation::security_origin_string(&origin))
-                    .unwrap_or_default();
-                let flags: NSEventModifierFlags = msg_send![action, modifierFlags];
-                let navigation_type: isize = msg_send![action, navigationType];
-                (
-                    frame.is_none(),
-                    main_frame,
-                    url.and_then(|u| u.absoluteString())
-                        .map(|s| s.to_string())
-                        .unwrap_or_default(),
-                    scheme,
-                    navigation_type,
-                    flags,
-                    source_origin,
-                )
-            };
+            // WKNavigationAction's documented properties; a nil targetFrame
+            // means the action wants a new window.
+            let frame = action.target_frame();
+            let main_frame = frame
+                .as_ref()
+                .is_some_and(|frame| frame.is_main_frame());
+            let request = action.request();
+            let url = request.URL();
+            let scheme = url
+                .as_ref()
+                .and_then(|u| u.scheme())
+                .map(|s| s.to_string().to_lowercase())
+                .unwrap_or_default();
+            let source_origin = action
+                .source_frame()
+                .and_then(|frame| frame.security_origin())
+                .map(|origin| geolocation::security_origin_string(&origin))
+                .unwrap_or_default();
+            let modifiers = action.modifier_flags();
+            let navigation_type = action.navigation_type();
+            let (new_window, url) = (
+                frame.is_none(),
+                url.and_then(|u| u.absoluteString())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+            );
             let open_in_new_tab = |cx: &ComponentContext| {
                 if !admit_window_creation(&self.ivars().window_creations) {
                     log::warn!("kumiko/webview: refused new-tab burst from web content");
@@ -499,7 +481,7 @@ define_class!(
         fn run_open_panel(
             &self,
             _web: &AnyObject,
-            parameters: &AnyObject,
+            parameters: &OpenPanelParameters,
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
         ) {
@@ -509,13 +491,11 @@ define_class!(
                 complete.call((std::ptr::null_mut(),));
                 return;
             }
-            // SAFETY: WebKit's documented WKOpenPanelParameters.
-            let (multiple, folders) = unsafe {
-                let multiple: Bool = msg_send![parameters, allowsMultipleSelection];
-                let folders: Bool = msg_send![parameters, allowsDirectories];
-                (multiple.as_bool(), folders.as_bool())
-            };
-            dialogs::open_panel(multiple, folders, complete);
+            dialogs::open_panel(
+                parameters.allows_multiple_selection(),
+                parameters.allows_directories(),
+                complete,
+            );
         }
 
         /// `alert()`: a sheet on the web view's window when there is one.
@@ -619,7 +599,7 @@ define_class!(
         fn decide_response(
             &self,
             _web: &AnyObject,
-            response: &AnyObject,
+            response: &NavigationResponse,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // A response arriving during a close probe belongs to a navigation
@@ -657,10 +637,8 @@ define_class!(
             if download && let Some(navigation) = self.ivars().navigation.get() {
                 self.ivars().downloading.borrow_mut().insert(navigation);
             }
-            // SAFETY: WKNavigationResponse's documented MIME support flag.
-            let shows: Bool = unsafe { msg_send![response, canShowMIMEType] };
             // WKNavigationResponsePolicyCancel = 0, Allow = 1, Download = 2.
-            decide.call((if download { 2 } else { shows.as_bool() as isize },));
+            decide.call((if download { 2 } else { response.can_show_mime_type() as isize },));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -734,7 +712,7 @@ define_class!(
             &self,
             web: &AnyObject,
             navigation: Option<&AnyObject>,
-            error: &AnyObject,
+            error: &NSError,
         ) {
             self.failed(web, navigation, error, false);
         }
@@ -744,7 +722,7 @@ define_class!(
             &self,
             web: &AnyObject,
             navigation: Option<&AnyObject>,
-            error: &AnyObject,
+            error: &NSError,
         ) {
             self.failed(web, navigation, error, true);
         }
@@ -897,7 +875,7 @@ impl KumikoWebHandler {
         &self,
         web: &AnyObject,
         navigation: Option<&AnyObject>,
-        error: &AnyObject,
+        error: &NSError,
         provisional: bool,
     ) {
         let downloading = navigation.is_some_and(|navigation| {
@@ -906,11 +884,10 @@ impl KumikoWebHandler {
                 .borrow_mut()
                 .remove(&download_key(navigation))
         });
-        // SAFETY: NSError's documented domain and code. WebKit reports 102
-        // for a navigation deliberately converted into a download.
-        let (domain, code): (Retained<NSString>, isize) =
-            unsafe { (msg_send![error, domain], msg_send![error, code]) };
-        let domain = domain.to_string();
+        // WebKit reports 102 for a navigation deliberately converted into a
+        // download.
+        let domain = error.domain().to_string();
+        let code = error.code();
         if downloading && domain == "WebKitErrorDomain" && code == 102 {
             return;
         }
@@ -920,8 +897,7 @@ impl KumikoWebHandler {
         if domain == "NSURLErrorDomain" && code == -999 {
             return;
         }
-        // SAFETY: `localizedDescription` of an NSError.
-        let message: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
+        let message = error.localizedDescription();
         let url = error_failing_url(error).unwrap_or_else(|| web_url(web));
         self.ivars().cx.emit(
             "error",

@@ -31,6 +31,7 @@ use objc2_foundation::{
 use serde_json::json;
 
 use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
+use super::webkit_types::NavigationAction;
 use super::{as_view, class, close_probe, web_url, webkit};
 
 thread_local! {
@@ -178,7 +179,7 @@ define_class!(
         fn decide_policy(
             &self,
             web: &AnyObject,
-            action: &AnyObject,
+            action: &NavigationAction,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // The close guard freezes the document exactly as it does in the
@@ -189,33 +190,25 @@ define_class!(
                 decide.call((0isize,));
                 return;
             }
-            // SAFETY: WebKit's documented WKNavigationAction, WKFrameInfo and
-            // NSURLRequest API.
-            let (new_window, main_frame, url, scheme, navigation_type, request) = unsafe {
-                let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
-                let main_frame = frame.as_ref().is_some_and(|frame| {
-                    let main: Bool = msg_send![frame, isMainFrame];
-                    main.as_bool()
-                });
-                let request: Retained<AnyObject> = msg_send![action, request];
-                let url: Option<Retained<NSURL>> = msg_send![&request, URL];
-                let scheme = url
-                    .as_ref()
-                    .and_then(|u| u.scheme())
-                    .map(|s| s.to_string().to_lowercase())
-                    .unwrap_or_default();
-                let navigation_type: isize = msg_send![action, navigationType];
-                (
-                    frame.is_none(),
-                    main_frame,
-                    url.and_then(|u| u.absoluteString())
-                        .map(|s| s.to_string())
-                        .unwrap_or_default(),
-                    scheme,
-                    navigation_type,
-                    request,
-                )
-            };
+            // WKNavigationAction's documented properties; a nil targetFrame
+            // means the action wants a new window.
+            let frame = action.target_frame();
+            let main_frame = frame
+                .as_ref()
+                .is_some_and(|frame| frame.is_main_frame());
+            let request = action.request();
+            let url = request.URL();
+            let scheme = url
+                .as_ref()
+                .and_then(|u| u.scheme())
+                .map(|s| s.to_string().to_lowercase())
+                .unwrap_or_default();
+            let navigation_type = action.navigation_type();
+            let new_window = frame.is_none();
+            let url = url
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
             if !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
                 && !scheme.is_empty()
             {
