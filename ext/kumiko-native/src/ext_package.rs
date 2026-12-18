@@ -471,7 +471,28 @@ fn hostish(permission: &str) -> bool {
 }
 
 fn file_scheme(pattern: &str) -> bool {
-    pattern.trim_start().len() >= 5 && pattern.trim_start()[..5].eq_ignore_ascii_case("file:")
+    let pattern = pattern.trim_start();
+    pattern.len() >= 5 && pattern.as_bytes()[..5].eq_ignore_ascii_case(b"file:")
+}
+
+fn validate_match_scheme(pattern: &str) -> Result<()> {
+    if file_scheme(pattern) {
+        return refuse(
+            "file-scheme extension access is not supported; remove file: match patterns",
+        );
+    }
+    if pattern == "<all_urls>" {
+        return Ok(());
+    }
+    let Some((scheme, _)) = pattern.split_once("://") else {
+        return Ok(());
+    };
+    if !matches!(scheme, "http" | "https" | "*") {
+        return refuse(format!(
+            "match pattern scheme \"{scheme}\" is outside the supported set: http, https, *"
+        ));
+    }
+    Ok(())
 }
 
 fn classify_permissions(
@@ -481,11 +502,7 @@ fn classify_permissions(
     hosts: &mut BTreeSet<String>,
 ) -> Result<()> {
     for value in values {
-        if file_scheme(value) {
-            return refuse(
-                "file-scheme extension access is not supported; remove file: match patterns",
-            );
-        }
+        validate_match_scheme(value)?;
         if hostish(value) {
             hosts.insert(value.clone());
             continue;
@@ -578,11 +595,7 @@ fn validate_content_scripts(root: &Path, manifest: &serde_json::Value) -> Result
                 let Some(pattern) = item.as_str() else {
                     return refuse("a content-script \"matches\" entry must contain only strings");
                 };
-                if file_scheme(pattern) {
-                    return refuse(
-                        "file-scheme extension access is not supported; remove file: match patterns",
-                    );
-                }
+                validate_match_scheme(pattern)?;
                 matches.insert(pattern.to_owned());
             }
         }
@@ -603,6 +616,19 @@ fn validate_content_scripts(root: &Path, manifest: &serde_json::Value) -> Result
         }
     }
     Ok(matches)
+}
+
+/// WebKit accepts `preferred_environment` as a string or an array and uses
+/// only the first supported entry (`document` or `service_worker`).
+fn preferred_background_environment(value: &serde_json::Value) -> Option<&str> {
+    if let Some(environment) = value.as_str() {
+        return matches!(environment, "document" | "service_worker").then_some(environment);
+    }
+    value
+        .as_array()?
+        .iter()
+        .filter_map(|environment| environment.as_str())
+        .find(|environment| matches!(*environment, "document" | "service_worker"))
 }
 
 /// Validates the manifest and v1 feature policy of an already unpacked tree,
@@ -640,6 +666,13 @@ pub fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
         .ok_or_else(|| "manifest.json has a missing or invalid extension version".to_owned())?
         .to_owned();
 
+    if object.contains_key("externally_connectable") {
+        return refuse("externally_connectable is not supported");
+    }
+    if object.contains_key("web_accessible_resources") {
+        return refuse("web_accessible_resources is not supported");
+    }
+
     let mut required_apis = BTreeSet::new();
     let mut optional_apis = BTreeSet::new();
     let mut required_hosts = BTreeSet::new();
@@ -671,14 +704,27 @@ pub fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
     let content_matches = validate_content_scripts(root, &manifest)?;
     required_hosts.extend(content_matches);
 
-    if let Some(service_worker) = object
+    if let Some(background) = object
         .get("background")
-        .and_then(|background| background.get("service_worker"))
+        .and_then(|background| background.as_object())
     {
-        let Some(service_worker) = service_worker.as_str() else {
-            return refuse("manifest.json background.service_worker must be a string");
-        };
-        require_file(root, service_worker)?;
+        let document_form = background.contains_key("page")
+            || background.contains_key("scripts")
+            || background
+                .get("preferred_environment")
+                .and_then(preferred_background_environment)
+                == Some("document");
+        if document_form {
+            return refuse(
+                "document-form backgrounds are not supported; use background.service_worker",
+            );
+        }
+        if let Some(service_worker) = background.get("service_worker") {
+            let Some(service_worker) = service_worker.as_str() else {
+                return refuse("manifest.json background.service_worker must be a string");
+            };
+            require_file(root, service_worker)?;
+        }
     }
 
     let mut warnings = Vec::new();
@@ -999,6 +1045,170 @@ mod tests {
             let (_root, result) = valid_tree(manifest);
             assert_eq!(result.unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn validate_tree_rejects_security_operative_manifest_keys() {
+        let cases = [
+            (
+                r#"{"manifest_version":3,"name":"x","version":"1","externally_connectable":{"matches":["https://a.test/*"]}}"#,
+                "externally_connectable is not supported",
+            ),
+            (
+                r#"{"manifest_version":3,"name":"x","version":"1","externally_connectable":null}"#,
+                "externally_connectable is not supported",
+            ),
+            (
+                r#"{"manifest_version":3,"name":"x","version":"1","web_accessible_resources":[{"resources":["a.js"],"matches":["https://a.test/*"]}]}"#,
+                "web_accessible_resources is not supported",
+            ),
+            (
+                r#"{"manifest_version":3,"name":"x","version":"1","web_accessible_resources":null}"#,
+                "web_accessible_resources is not supported",
+            ),
+        ];
+        for (manifest, error) in cases {
+            let (_root, result) = valid_tree(manifest);
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn validate_tree_rejects_document_form_backgrounds() {
+        let error = "document-form backgrounds are not supported; use background.service_worker";
+        let cases = [
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"page":"page.html"}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"scripts":["bg.js"]}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","scripts":["generated.js"],"preferred_environment":"service_worker"}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","preferred_environment":"document"}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","preferred_environment":["document","service_worker"]}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","preferred_environment":["unsupported","document"]}}"#,
+        ];
+        for manifest in cases {
+            let (_root, result) = valid_tree(manifest);
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    fn validate_tree_accepts_service_worker_backgrounds() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("bg.js"), b"").unwrap();
+        let manifests = [
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js"}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","preferred_environment":"service_worker"}}"#,
+            r#"{"manifest_version":3,"name":"x","version":"1","background":{"service_worker":"bg.js","preferred_environment":["service_worker","document"]}}"#,
+        ];
+        for manifest in manifests {
+            write_manifest(root.path(), manifest);
+            validate_tree(root.path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn validate_tree_rejects_non_web_match_schemes_in_permission_fields() {
+        let fields = [
+            "permissions",
+            "optional_permissions",
+            "host_permissions",
+            "optional_host_permissions",
+        ];
+        let cases = [
+            (
+                "file:///*",
+                "file-scheme extension access is not supported; remove file: match patterns",
+            ),
+            (
+                "webkit-extension://*/*",
+                "match pattern scheme \"webkit-extension\" is outside the supported set: http, https, *",
+            ),
+            (
+                "ftp://a.test/*",
+                "match pattern scheme \"ftp\" is outside the supported set: http, https, *",
+            ),
+            (
+                "ws://a.test/*",
+                "match pattern scheme \"ws\" is outside the supported set: http, https, *",
+            ),
+        ];
+        for field in fields {
+            for (pattern, error) in cases {
+                let manifest = format!(
+                    r#"{{"manifest_version":3,"name":"x","version":"1","{field}":["{pattern}"]}}"#
+                );
+                let (_root, result) = valid_tree(&manifest);
+                assert_eq!(result.unwrap_err(), error, "{field} accepted {pattern}");
+            }
+        }
+    }
+
+    #[test]
+    fn validate_tree_rejects_non_web_match_schemes_in_content_scripts() {
+        let cases = [
+            (
+                "file:///*",
+                "file-scheme extension access is not supported; remove file: match patterns",
+            ),
+            (
+                "webkit-extension://*/*",
+                "match pattern scheme \"webkit-extension\" is outside the supported set: http, https, *",
+            ),
+            (
+                "ftp://a.test/*",
+                "match pattern scheme \"ftp\" is outside the supported set: http, https, *",
+            ),
+            (
+                "ws://a.test/*",
+                "match pattern scheme \"ws\" is outside the supported set: http, https, *",
+            ),
+            (
+                "ééé://a.test/*",
+                "match pattern scheme \"ééé\" is outside the supported set: http, https, *",
+            ),
+        ];
+        for (pattern, error) in cases {
+            let manifest = format!(
+                r#"{{"manifest_version":3,"name":"x","version":"1","content_scripts":[{{"matches":["{pattern}"]}}]}}"#
+            );
+            let (_root, result) = valid_tree(&manifest);
+            assert_eq!(
+                result.unwrap_err(),
+                error,
+                "content script accepted {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_tree_accepts_web_and_wildcard_match_patterns() {
+        let root = tempfile::tempdir().unwrap();
+        write_manifest(
+            root.path(),
+            r#"{"manifest_version":3,"name":"x","version":"1","host_permissions":["<all_urls>","http://required.test/*","https://required.test/*","*://required.test/*"],"optional_host_permissions":["<all_urls>","http://optional.test/*","https://optional.test/*","*://optional.test/*"],"content_scripts":[{"matches":["<all_urls>","http://content.test/*","https://content.test/*","*://content.test/*"],"js":["c.js"]}]}"#,
+        );
+        fs::write(root.path().join("c.js"), b"").unwrap();
+        let policy = validate_tree(root.path()).unwrap();
+        assert_eq!(
+            policy.required_host_patterns,
+            [
+                "*://content.test/*",
+                "*://required.test/*",
+                "<all_urls>",
+                "http://content.test/*",
+                "http://required.test/*",
+                "https://content.test/*",
+                "https://required.test/*"
+            ]
+        );
+        assert_eq!(
+            policy.optional_host_patterns,
+            [
+                "*://optional.test/*",
+                "<all_urls>",
+                "http://optional.test/*",
+                "https://optional.test/*"
+            ]
+        );
     }
 
     #[test]
