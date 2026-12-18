@@ -846,6 +846,36 @@ fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, userna
     evaluate_real_owner_auth(inner, id, origin, username, context);
 }
 
+/// Owns the single raw strong LAContext reference an asynchronous
+/// evaluatePolicy reply requires: LocalAuthentication needs the context
+/// strongly referenced for the whole evaluation. The owner gives the reply
+/// block exactly one reclamation even if a malformed host invoked it twice.
+struct OwnerAuthKeepAlive {
+    context: AtomicPtr<LAContext>,
+}
+
+impl OwnerAuthKeepAlive {
+    fn new(context: Retained<LAContext>) -> Self {
+        Self {
+            context: AtomicPtr::new(Retained::into_raw(context)),
+        }
+    }
+
+    /// Reclaims the owned strong reference at most once; a second or
+    /// malformed duplicate reply sees the null left by the first swap.
+    fn finish(&self) {
+        // SAFETY: the pointer came from one Retained::into_raw above, the
+        // atomic swap leaves only this call as reclaimer, and null means the
+        // reference was already reclaimed.
+        let context = self.context.swap(std::ptr::null_mut(), Ordering::SeqCst);
+        if !context.is_null()
+            && let Some(context) = unsafe { Retained::from_raw(context) }
+        {
+            drop(context);
+        }
+    }
+}
+
 fn evaluate_real_owner_auth(
     inner: &Rc<VaultInner>,
     id: u64,
@@ -866,8 +896,7 @@ fn evaluate_real_owner_auth(
             fill.owner_auth_context = Some(context.clone());
         }
     }
-    let context_ptr = Retained::into_raw(context);
-    let context_holder = Arc::new(AtomicPtr::new(context_ptr));
+    let keep_alive = OwnerAuthKeepAlive::new(context.clone());
     let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
     let inner_bound = Arc::new(MainThreadBound::new(inner.clone(), mtm));
     let reply_origin = origin.clone();
@@ -883,14 +912,9 @@ fn evaluate_real_owner_auth(
         };
         OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
         // The framework requires the context to stay strongly referenced for
-        // the whole evaluation. The atomic swap reclaims that one strong
+        // the whole evaluation. The keep-alive reclaims that one strong
         // reference even if a malformed host ever invoked the reply twice.
-        let context_ptr = context_holder.swap(std::ptr::null_mut(), Ordering::SeqCst);
-        if !context_ptr.is_null()
-            && let Some(context) = unsafe { Retained::from_raw(context_ptr) }
-        {
-            drop(context);
-        }
+        keep_alive.finish();
         let inner_bound = inner_bound.clone();
         let outcome_origin = reply_origin.clone();
         let outcome_username = reply_username.clone();
@@ -901,11 +925,11 @@ fn evaluate_real_owner_auth(
         });
     });
     let reason = NSString::from_str(&format!("fill a password for {}", origin.canonical()));
-    // SAFETY: the context is kept alive by the raw strong reference reclaimed
-    // in the reply block, the reason is non-empty, and every capture in the
+    // SAFETY: the keep-alive owns the strong context reference required for
+    // the whole evaluation, the reason is non-empty, and every capture in the
     // reply is Send (the component state is behind MainThreadBound).
     unsafe {
-        (&*context_ptr).evaluatePolicy_localizedReason_reply(
+        context.evaluatePolicy_localizedReason_reply(
             LAPolicy::DeviceOwnerAuthentication,
             &reason,
             &reply,
