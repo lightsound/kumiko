@@ -848,6 +848,80 @@ mod tests {
         (root, result)
     }
 
+    fn manifest_with_name(name: &str) -> String {
+        serde_json::json!({
+            "manifest_version": 3,
+            "name": name,
+            "version": "1",
+        })
+        .to_string()
+    }
+
+    fn manifest_with_service_worker(path: &str) -> String {
+        serde_json::json!({
+            "manifest_version": 3,
+            "name": "x",
+            "version": "1",
+            "background": {"service_worker": path},
+        })
+        .to_string()
+    }
+
+    fn padded_manifest(byte_len: usize) -> String {
+        let base = r#"{"manifest_version":3,"name":"x","version":"1"}"#;
+        assert!(byte_len >= base.len());
+        let mut manifest = base.to_owned();
+        manifest.push_str(&" ".repeat(byte_len - manifest.len()));
+        manifest
+    }
+
+    fn archive_with_entry_count(count: usize) -> Vec<u8> {
+        assert!(count > 0);
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(MANIFEST.1).unwrap();
+        for index in 1..count {
+            zip.start_file(
+                format!("file{index}.js"),
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn compressed_zero_archive(zero_len: usize) -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(MANIFEST.1).unwrap();
+        zip.start_file(
+            "zeros.bin",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        let chunk = [0u8; 64 * 1024];
+        let mut remaining = zero_len;
+        while remaining > 0 {
+            let take = remaining.min(chunk.len());
+            zip.write_all(&chunk[..take]).unwrap();
+            remaining -= take;
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn sparse_file(path: &Path, len: u64) {
+        let file = fs::File::create(path).unwrap();
+        file.set_len(len).unwrap();
+    }
+
     #[test]
     fn unpacks_read_only_and_hashes_the_same_tree_alike() {
         let bytes = archive(&[MANIFEST, ("js/", b""), ("js/bg.js", b"1")]);
@@ -868,6 +942,11 @@ mod tests {
             fs::metadata(out.join("js")).unwrap().permissions().mode() & 0o777,
             0o555
         );
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
         let (again, result) = try_unpack(&bytes);
         result.unwrap();
         assert_eq!(
@@ -876,6 +955,22 @@ mod tests {
         );
         remove_tree(&out).unwrap();
         assert!(!out.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_mode_applies_exact_permission_bits_for_representative_modes() {
+        let root = tempfile::tempdir().unwrap();
+        for (index, mode) in [0o444, 0o555, 0o600, 0o700, 0o755].into_iter().enumerate() {
+            let path = root.path().join(format!("mode{index}"));
+            fs::write(&path, b"").unwrap();
+            set_mode(&path, mode).unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode,
+                "{mode:o}"
+            );
+        }
     }
 
     #[test]
@@ -911,6 +1006,78 @@ mod tests {
             refused(&[MANIFEST, (&deep, b"")]),
             "the archive is nested too deeply"
         );
+    }
+
+    #[test]
+    fn entry_path_accepts_exact_depth_and_component_boundaries() {
+        let max_component = "x".repeat(MAX_COMPONENT);
+        assert_eq!(
+            entry_path(&max_component).unwrap().unwrap(),
+            PathBuf::from(&max_component)
+        );
+
+        let exact_deep = format!("{}f.js", "d/".repeat(MAX_DEPTH - 1));
+        assert_eq!(exact_deep.split('/').count(), MAX_DEPTH);
+        assert_eq!(
+            entry_path(&exact_deep)
+                .unwrap()
+                .unwrap()
+                .components()
+                .count(),
+            MAX_DEPTH
+        );
+
+        let over_component = "x".repeat(MAX_COMPONENT + 1);
+        assert_eq!(
+            entry_path(&over_component).unwrap_err(),
+            "the archive holds an unsafe file name"
+        );
+        let over_deep = format!("{}f.js", "d/".repeat(MAX_DEPTH));
+        assert_eq!(over_deep.split('/').count(), MAX_DEPTH + 1);
+        assert_eq!(
+            entry_path(&over_deep).unwrap_err(),
+            "the archive is nested too deeply"
+        );
+    }
+
+    #[test]
+    fn entry_path_rejects_each_unsafe_component_independently() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "a//b.js",
+            "/abs.js",
+            "a/./b.js",
+            "a/../b.js",
+            "a\\b.js",
+            "a:b.js",
+            "a\u{1}b.js",
+            "a\u{0}b.js",
+            "a./b.js",
+            "a /b.js",
+            "CON",
+            "lpt1",
+        ] {
+            assert_eq!(
+                entry_path(name).unwrap_err(),
+                "the archive holds an unsafe file name",
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            entry_path("good/nested.js").unwrap().unwrap(),
+            PathBuf::from("good/nested.js")
+        );
+    }
+
+    #[test]
+    fn temporary_names_are_prefixed_and_unique() {
+        let first = temporary_name();
+        let second = temporary_name();
+        assert!(first.starts_with(TEMP_PREFIX));
+        assert!(second.starts_with(TEMP_PREFIX));
+        assert_ne!(first, second);
     }
 
     #[test]
@@ -998,6 +1165,144 @@ mod tests {
     }
 
     #[test]
+    fn archive_byte_cap_boundary_is_exact() {
+        let exact_error = {
+            let bytes = vec![0_u8; MAX_ARCHIVE_BYTES as usize];
+            try_unpack(&bytes).1.unwrap_err()
+        };
+        assert_eq!(exact_error, "not a valid zip archive");
+
+        let over_error = {
+            let bytes = vec![0_u8; MAX_ARCHIVE_BYTES as usize + 1];
+            try_unpack(&bytes).1.unwrap_err()
+        };
+        assert_eq!(over_error, "the archive is larger than 64 MB");
+    }
+
+    #[test]
+    fn unpack_accepts_exactly_max_entries_and_rejects_one_more() {
+        let exact = archive_with_entry_count(MAX_ENTRIES);
+        let (root, result) = try_unpack(&exact);
+        result.unwrap();
+        remove_tree(&root.path().join("out")).unwrap();
+
+        let over = archive_with_entry_count(MAX_ENTRIES + 1);
+        assert_eq!(
+            try_unpack(&over).1.unwrap_err(),
+            "the archive has too many files"
+        );
+    }
+
+    #[test]
+    fn unpack_accepts_exact_archive_depth_and_rejects_one_more() {
+        let exact_deep = format!("{}f.js", "d/".repeat(MAX_DEPTH - 1));
+        let bytes = archive(&[MANIFEST, (exact_deep.as_str(), b"")]);
+        let (root, result) = try_unpack(&bytes);
+        result.unwrap();
+        remove_tree(&root.path().join("out")).unwrap();
+
+        let over_deep = format!("{}f.js", "d/".repeat(MAX_DEPTH));
+        assert_eq!(
+            refused(&[MANIFEST, (over_deep.as_str(), b"")]),
+            "the archive is nested too deeply"
+        );
+    }
+
+    #[test]
+    fn validate_tree_manifest_size_boundary_is_exact() {
+        let exact = padded_manifest(MAX_MANIFEST as usize);
+        let (_root, result) = valid_tree(&exact);
+        result.unwrap();
+
+        let over = padded_manifest(MAX_MANIFEST as usize + 1);
+        let (_root, result) = valid_tree(&over);
+        assert_eq!(result.unwrap_err(), "manifest.json is missing or too large");
+    }
+
+    #[test]
+    fn unpack_manifest_size_boundary_is_exact() {
+        let exact = padded_manifest(MAX_MANIFEST as usize);
+        let bytes = archive(&[("manifest.json", exact.as_bytes())]);
+        let (root, result) = try_unpack(&bytes);
+        result.unwrap();
+        remove_tree(&root.path().join("out")).unwrap();
+
+        let over = padded_manifest(MAX_MANIFEST as usize + 1);
+        let bytes = archive(&[("manifest.json", over.as_bytes())]);
+        assert_eq!(
+            try_unpack(&bytes).1.unwrap_err(),
+            "manifest.json is missing or too large"
+        );
+    }
+
+    #[test]
+    fn extract_accepts_exact_written_cap_and_rejects_one_byte_over() {
+        let zero_len = (MAX_WRITTEN - MANIFEST.1.len() as u64) as usize;
+        let exact = compressed_zero_archive(zero_len);
+        let (root, result) = try_unpack(&exact);
+        result.unwrap();
+        remove_tree(&root.path().join("out")).unwrap();
+
+        let over = compressed_zero_archive(zero_len + 1);
+        let (root, result) = try_unpack(&over);
+        assert_eq!(
+            result.unwrap_err(),
+            "the archive unpacks to more than 64 MB"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn zip_folder_accepts_exact_entry_cap_and_rejects_one_more() {
+        let folder = tempfile::tempdir().unwrap();
+        for index in 0..MAX_ENTRIES {
+            fs::write(folder.path().join(format!("file{index}.js")), b"").unwrap();
+        }
+        zip_folder(folder.path()).unwrap();
+
+        fs::write(folder.path().join("one-more.js"), b"").unwrap();
+        assert_eq!(
+            zip_folder(folder.path()).unwrap_err(),
+            "the folder has too many files"
+        );
+    }
+
+    #[test]
+    fn zip_folder_depth_boundary_is_exact() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut deepest = folder.path().to_path_buf();
+        for depth in 0..MAX_DEPTH {
+            deepest = deepest.join(format!("d{depth}"));
+        }
+        fs::create_dir_all(&deepest).unwrap();
+        zip_folder(folder.path()).unwrap();
+
+        fs::create_dir(deepest.join("over")).unwrap();
+        assert_eq!(
+            zip_folder(folder.path()).unwrap_err(),
+            "the folder is nested too deeply"
+        );
+    }
+
+    #[test]
+    fn zip_folder_written_size_boundary_is_exact_and_cumulative() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = folder.path().join("first.bin");
+        let second = folder.path().join("second.bin");
+        sparse_file(&first, 1);
+        sparse_file(&second, MAX_WRITTEN - 1);
+        let zipped = zip_folder(folder.path()).unwrap();
+        assert!(zipped.len() as u64 >= MAX_WRITTEN);
+        drop(zipped);
+
+        sparse_file(&second, MAX_WRITTEN);
+        assert_eq!(
+            zip_folder(folder.path()).unwrap_err(),
+            "the folder is larger than 64 MB"
+        );
+    }
+
+    #[test]
     fn validate_tree_rejects_mv2_missing_invalid_and_bad_identity() {
         let (_root, result) = valid_tree(r#"{"manifest_version":2,"name":"x","version":"1"}"#);
         assert_eq!(
@@ -1019,6 +1324,121 @@ mod tests {
             result.unwrap_err(),
             "manifest.json has a missing or invalid extension version"
         );
+    }
+
+    #[test]
+    fn validate_tree_rejects_names_empty_after_trimming() {
+        for name in ["", "   "] {
+            let manifest = manifest_with_name(name);
+            let (_root, result) = valid_tree(&manifest);
+            assert_eq!(
+                result.unwrap_err(),
+                "manifest.json has a missing or invalid extension name",
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_tree_enforces_the_name_length_boundary() {
+        let exact = "x".repeat(256);
+        let manifest = manifest_with_name(&exact);
+        let (_root, result) = valid_tree(&manifest);
+        assert_eq!(result.unwrap().name, exact);
+
+        let over = "x".repeat(257);
+        let manifest = manifest_with_name(&over);
+        let (_root, result) = valid_tree(&manifest);
+        assert_eq!(
+            result.unwrap_err(),
+            "manifest.json has a missing or invalid extension name"
+        );
+    }
+
+    #[test]
+    fn validate_tree_rejects_control_characters_in_names() {
+        for name in ["a\u{0}b", "a\u{1}b", "a\u{7f}b", "a\nb"] {
+            let manifest = manifest_with_name(name);
+            let (_root, result) = valid_tree(&manifest);
+            assert_eq!(
+                result.unwrap_err(),
+                "manifest.json has a missing or invalid extension name",
+                "{name:?}"
+            );
+        }
+    }
+
+    fn service_worker_validation_error(raw: &str) -> String {
+        let root = tempfile::tempdir().unwrap();
+        write_manifest(root.path(), &manifest_with_service_worker(raw));
+        validate_tree(root.path()).unwrap_err()
+    }
+
+    fn unsafe_resource_error(raw: &str) -> String {
+        format!("manifest.json references unsafe resource path \"{raw}\"")
+    }
+
+    #[test]
+    fn resource_path_rejects_empty() {
+        assert_eq!(
+            service_worker_validation_error(""),
+            unsafe_resource_error("")
+        );
+    }
+
+    #[test]
+    fn resource_path_rejects_a_leading_slash() {
+        let raw = "/tmp/bg.js";
+        assert_eq!(
+            service_worker_validation_error(raw),
+            unsafe_resource_error(raw)
+        );
+    }
+
+    #[test]
+    fn resource_path_rejects_backslashes() {
+        let raw = "nested\\bg.js";
+        assert_eq!(
+            service_worker_validation_error(raw),
+            unsafe_resource_error(raw)
+        );
+    }
+
+    #[test]
+    fn resource_path_rejects_colons() {
+        let raw = "nested:bg.js";
+        assert_eq!(
+            service_worker_validation_error(raw),
+            unsafe_resource_error(raw)
+        );
+    }
+
+    #[test]
+    fn resource_path_rejects_control_characters() {
+        let raw = "nested\u{1}bg.js";
+        assert_eq!(
+            service_worker_validation_error(raw),
+            unsafe_resource_error(raw)
+        );
+    }
+
+    #[test]
+    fn resource_path_accepts_a_nested_normal_path() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("nested/bg.js"), b"").unwrap();
+        write_manifest(root.path(), &manifest_with_service_worker("nested/bg.js"));
+        validate_tree(root.path()).unwrap();
+    }
+
+    #[test]
+    fn valid_version_boundaries_are_exact() {
+        for valid in ["1", "1.2.3.4", "65535", "1.65535.0.0"] {
+            assert!(valid_version(valid), "{valid}");
+        }
+        for invalid in ["", "1.", ".1", "1..2", "1.2.3.4.5", "x", "65536"] {
+            assert!(!valid_version(invalid), "{invalid}");
+        }
     }
 
     #[test]
@@ -1250,6 +1670,19 @@ mod tests {
         assert_eq!(policy.optional_permissions, ["alarms", "history"]);
         assert_eq!(policy.optional_host_patterns, ["https://optional.test/*"]);
         assert_eq!(policy.file_count, 2);
+    }
+
+    #[test]
+    fn validate_tree_reports_exact_file_and_byte_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"x","version":"1"}"#;
+        write_manifest(root.path(), manifest);
+        fs::write(root.path().join("three.bin"), b"abc").unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::write(root.path().join("nested/five.bin"), b"abcde").unwrap();
+        let policy = validate_tree(root.path()).unwrap();
+        assert_eq!(policy.file_count, 3);
+        assert_eq!(policy.byte_size, manifest.len() as u64 + 3 + 5);
     }
 
     #[test]

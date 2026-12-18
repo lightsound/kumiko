@@ -908,6 +908,59 @@ mod tests {
     }
 
     #[test]
+    fn precise_type_maps_every_supported_keyword_exactly() {
+        let cases = [
+            ("script", "script"),
+            ("image", "image"),
+            ("stylesheet", "style-sheet"),
+            ("font", "font"),
+            ("media", "media"),
+            ("popup", "popup"),
+            ("xmlhttprequest", "fetch"),
+            ("websocket", "websocket"),
+            ("ping", "ping"),
+            ("other", "other"),
+            ("subdocument", "child-document"),
+        ];
+        for (keyword, mapped) in cases {
+            assert_eq!(precise_type(keyword), Some(mapped), "{keyword}");
+        }
+        for unsupported in ["document", "object", "object-subrequest", "unknown"] {
+            assert_eq!(precise_type(unsupported), None, "{unsupported}");
+        }
+    }
+
+    #[test]
+    fn every_positive_type_keyword_reaches_the_output_exactly() {
+        let cases = [
+            ("script", "script"),
+            ("image", "image"),
+            ("stylesheet", "style-sheet"),
+            ("font", "font"),
+            ("media", "media"),
+            ("popup", "popup"),
+            ("xmlhttprequest", "fetch"),
+            ("websocket", "websocket"),
+            ("ping", "ping"),
+            ("subdocument", "child-document"),
+        ];
+        for (keyword, mapped) in cases {
+            let rules = convert_one(&format!("/track${keyword}"));
+            assert_eq!(
+                rules[0]["trigger"]["resource-type"],
+                json!([mapped]),
+                "{keyword}"
+            );
+        }
+
+        // Positive `other` alone is the documented inexpressible case: its
+        // exact precise_type mapping exists, but WebKit's "other" would also
+        // block pings, so the public conversion narrows it away.
+        let skipped = skipped_reasons("[Adblock Plus 1.1]\n/track$other\n");
+        assert_eq!(skipped.get("type-other-inexpressible"), Some(&1));
+    }
+
+    #[test]
     fn negative_types_expand_over_precise_universe() {
         let rules = convert_one("||tracker.example^$~script");
         let types = rules[0]["trigger"]["resource-type"]
@@ -932,6 +985,88 @@ mod tests {
 
     fn has_type(types: &[String], name: &str) -> bool {
         types.iter().any(|t| t == name)
+    }
+
+    #[test]
+    fn positive_type_combinations_dedupe_and_use_canonical_order() {
+        let types = types_of(&convert_one(
+            "/track$subdocument,websocket,xmlhttprequest,popup,media,font,stylesheet,image,script,image",
+        ));
+        let expected: Vec<String> = [
+            "image",
+            "style-sheet",
+            "script",
+            "font",
+            "media",
+            "popup",
+            "fetch",
+            "websocket",
+            "child-document",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(types, expected);
+    }
+
+    #[test]
+    fn negative_type_expansion_has_exact_membership() {
+        let without_script: Vec<String> = [
+            "image",
+            "style-sheet",
+            "font",
+            "svg-document",
+            "media",
+            "popup",
+            "fetch",
+            "websocket",
+            "other",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            types_of(&convert_one("||tracker.example^$~script")),
+            without_script
+        );
+
+        let without_other: Vec<String> = [
+            "image",
+            "style-sheet",
+            "script",
+            "font",
+            "svg-document",
+            "media",
+            "popup",
+            "fetch",
+            "websocket",
+            "ping",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            types_of(&convert_one("||tracker.example^$~other")),
+            without_other
+        );
+    }
+
+    #[test]
+    fn mixed_positive_and_negative_type_options_are_rejected() {
+        for options in ["script,~image", "document,~document", "~document,script"] {
+            let skipped = skipped_reasons(&format!("[Adblock Plus 1.1]\n/track${options}\n"));
+            assert_eq!(
+                skipped.get("option:type-combination"),
+                Some(&1),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_type_options_use_the_catch_all_skip_reason() {
+        let skipped = skipped_reasons("[Adblock Plus 1.1]\n/track$unknown\n/track$~unknown\n");
+        assert_eq!(skipped.get("option:unknown"), Some(&2));
     }
 
     #[test]
@@ -1075,6 +1210,97 @@ mod tests {
         assert_eq!(skipped.get("domain-invalid"), Some(&1));
     }
 
+    fn boundary_domain(last_label_len: usize) -> String {
+        format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(last_label_len)
+        )
+    }
+
+    #[test]
+    fn valid_ascii_domain_boundaries_are_exact() {
+        let max = boundary_domain(61);
+        assert_eq!(max.len(), 253);
+        assert!(valid_ascii_domain(&max));
+        assert!(valid_ascii_domain("a-b_c.test"));
+
+        let over = boundary_domain(62);
+        assert_eq!(over.len(), 254);
+        for invalid in [
+            over.as_str(),
+            "",
+            "bücher.de",
+            "bad!.test",
+            "a..test",
+            ".test",
+            "test.",
+        ] {
+            assert!(!valid_ascii_domain(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn domain_option_enforces_the_ascii_domain_boundaries() {
+        let max = boundary_domain(61);
+        let rules = convert_one(&format!("||tracker.example^$domain={max}"));
+        assert_eq!(rules[0]["trigger"]["if-domain"], json!([format!("*{max}")]));
+
+        for domain in [boundary_domain(62), String::new(), "a..test".to_owned()] {
+            let skipped = skipped_reasons(&format!(
+                "[Adblock Plus 1.1]\n||x.example^$domain={domain}\n"
+            ));
+            assert_eq!(skipped.get("domain-invalid"), Some(&1), "{domain}");
+        }
+    }
+
+    #[test]
+    fn convert_pattern_rejects_empty_nonascii_and_control_independently() {
+        for raw in ["", "/träck", "/tra\u{1}ck"] {
+            assert!(
+                matches!(convert_pattern(raw), Err("invalid-pattern")),
+                "{raw:?}"
+            );
+        }
+        assert!(convert_pattern("/track").is_ok());
+    }
+
+    #[test]
+    fn broadness_floor_counts_exactly_four_alphanumerics() {
+        assert!(matches!(convert_pattern("abc"), Err("too-broad")));
+        assert!(convert_pattern("abcd").is_ok());
+    }
+
+    #[test]
+    fn cosmetic_markers_are_detected_independently() {
+        for marker in ["##", "#@#", "#$#", "#?#", "#%#"] {
+            assert!(is_cosmetic(&format!("example.com{marker}.ad")), "{marker}");
+        }
+        assert!(!is_cosmetic("example.com/banner.js"));
+    }
+
+    #[test]
+    fn priority_orders_exact_domain_wildcard_start_then_substring() {
+        let source = "[Adblock Plus 1.1]\n\
+            /substring-tracker\n\
+            ||wild*.example^\n\
+            |https://start.example/track\n\
+            ||precise.example^\n";
+        let conversion = convert_filter_list(source).expect("conversion");
+        let rules: Vec<Value> = serde_json::from_str(&conversion.json).unwrap();
+        assert_eq!(rules.len(), 4);
+        let filters: Vec<&str> = rules
+            .iter()
+            .map(|rule| rule["trigger"]["url-filter"].as_str().unwrap())
+            .collect();
+        assert!(filters[0].contains("precise\\.example"), "{filters:?}");
+        assert!(filters[1].contains("wild.*"), "{filters:?}");
+        assert!(filters[2].starts_with("^https://start\\.example/track"));
+        assert_eq!(filters[3], "/substring-tracker");
+    }
+
     #[test]
     fn too_broad_patterns_are_skipped() {
         let skipped = skipped_reasons("[Adblock Plus 1.1]\n/ad.\nx*y\n||a.bc^\n");
@@ -1130,6 +1356,111 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(last, "/substring-tracker-rule");
+    }
+
+    fn repeated_line_source(line: &str, count: usize) -> String {
+        let mut source = String::from("[Adblock Plus 1.1]\n");
+        source.push_str(&format!("{line}\n").repeat(count));
+        source
+    }
+
+    #[test]
+    fn output_cap_exact_boundary_has_no_capped_rules() {
+        // `/advertise.js^` ends in a separator and therefore emits exactly two
+        // regex variants. Repeating it fills the output budget exactly.
+        let block_lines = MAX_OUTPUT_RULES / 2;
+        let conversion = convert_filter_list(&repeated_line_source("/advertise.js^", block_lines))
+            .expect("conversion");
+        assert_eq!(conversion.block_source_rules, block_lines);
+        assert_eq!(conversion.output_rules, MAX_OUTPUT_RULES);
+        assert!(!conversion.skipped.contains_key("capped"));
+    }
+
+    #[test]
+    fn exceptions_reduce_the_block_budget_before_capping() {
+        // One two-variant exception leaves MAX_OUTPUT_RULES - 2 block output
+        // slots. Feed exactly that many block slots plus one extra candidate:
+        // the extra candidate must be counted as capped, not partially emitted.
+        let exception = repeated_line_source("@@/allow.js^", 1);
+        let exact_block_lines = (MAX_OUTPUT_RULES - 2) / 2;
+        let mut source = exception;
+        source.push_str(&"/advertise.js^\n".repeat(exact_block_lines + 1));
+        let conversion = convert_filter_list(&source).expect("conversion");
+        assert_eq!(conversion.exception_source_rules, 1);
+        assert_eq!(conversion.block_source_rules, exact_block_lines);
+        assert_eq!(conversion.output_rules, MAX_OUTPUT_RULES);
+        assert_eq!(conversion.skipped.get("capped"), Some(&1));
+    }
+
+    #[test]
+    fn exception_half_cap_boundary_is_exact() {
+        let exact_lines = (MAX_OUTPUT_RULES / 2) / 2;
+        let conversion = convert_filter_list(&repeated_line_source("@@/allow.js^", exact_lines))
+            .expect("conversion");
+        assert_eq!(conversion.exception_source_rules, exact_lines);
+        assert_eq!(conversion.output_rules, MAX_OUTPUT_RULES / 2);
+
+        let over_lines = exact_lines + 1;
+        let error = convert_filter_list(&repeated_line_source("@@/allow.js^", over_lines))
+            .err()
+            .expect("over-cap exceptions must fail");
+        assert_eq!(
+            error,
+            format!(
+                "exception rules alone exceed half the output cap ({})",
+                over_lines * 2
+            )
+        );
+    }
+
+    #[test]
+    fn input_and_network_line_counts_are_exact() {
+        let long_line = "x".repeat(MAX_LINE_BYTES + 1);
+        let source = format!(
+            "[Adblock Plus 1.1]\n! comment\n\n||aa0t^\n@@||aa1t^\n##.cosmetic\n/abc\n{long_line}\n"
+        );
+        let conversion = convert_filter_list(&source).expect("conversion");
+        assert_eq!(conversion.input_lines, 8);
+        assert_eq!(conversion.network_lines, 3);
+        assert_eq!(conversion.block_source_rules, 1);
+        assert_eq!(conversion.exception_source_rules, 1);
+        assert_eq!(conversion.skipped.get("cosmetic"), Some(&1));
+        assert_eq!(conversion.skipped.get("too-broad"), Some(&1));
+        assert_eq!(conversion.skipped.get("line-too-long"), Some(&1));
+    }
+
+    #[test]
+    fn line_length_cap_boundary_is_exact() {
+        let exact_line = "a".repeat(MAX_LINE_BYTES);
+        let source = format!("[Adblock Plus 1.1]\n{exact_line}\n");
+        let conversion = convert_filter_list(&source).expect("conversion");
+        assert_eq!(conversion.network_lines, 1);
+        assert_eq!(conversion.block_source_rules, 1);
+        assert!(!conversion.skipped.contains_key("line-too-long"));
+
+        let over_line = "a".repeat(MAX_LINE_BYTES + 1);
+        let source = format!("[Adblock Plus 1.1]\n{over_line}\n");
+        let conversion = convert_filter_list(&source).expect("conversion");
+        assert_eq!(conversion.network_lines, 0);
+        assert_eq!(conversion.output_rules, 0);
+        assert_eq!(conversion.skipped.get("line-too-long"), Some(&1));
+    }
+
+    #[test]
+    fn source_byte_cap_boundary_is_exact() {
+        let mut source = String::from("[Adblock Plus 1.1]\n!");
+        source.push_str(&"x".repeat(MAX_SOURCE_BYTES - source.len()));
+        assert_eq!(source.len(), MAX_SOURCE_BYTES);
+        assert!(convert_filter_list(&source).is_ok());
+
+        source.push('x');
+        assert_eq!(
+            convert_filter_list(&source).err().unwrap(),
+            format!(
+                "filter list too large: {} bytes (max {MAX_SOURCE_BYTES})",
+                MAX_SOURCE_BYTES + 1
+            )
+        );
     }
 
     #[test]
