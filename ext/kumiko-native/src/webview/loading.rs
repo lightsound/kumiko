@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use nsh_core::JsonValue;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSMutableURLRequest, NSString, NSURL, NSURLRequest};
 
-use super::{class, downloads::Downloads, navigation_policy::file_read_scope};
+use super::{downloads::Downloads, navigation_policy::file_read_scope};
 
 /// Starts an explicit download for a context-menu URL. Only http(s) requests
 /// are accepted here too; the TS menu is page-triggered input, not a trust
@@ -28,13 +28,11 @@ pub(super) fn start_download(web: &AnyObject, downloads: &Rc<Downloads>, args: &
         log::warn!("kumiko/webview: ignored startDownload for a non-web URL");
         return;
     }
-    let Some(cls) = class(c"NSMutableURLRequest") else {
-        return;
-    };
-    // SAFETY: Foundation's documented NSMutableURLRequest and WebKit's
-    // documented startDownloadUsingRequest:completionHandler: (macOS 11.3+).
+    // Foundation's documented NSMutableURLRequest API.
+    let request = NSMutableURLRequest::requestWithURL(&url);
+    // SAFETY: WebKit's documented startDownloadUsingRequest:completionHandler:
+    // (macOS 11.3+).
     unsafe {
-        let request: Retained<AnyObject> = msg_send![cls, requestWithURL: &*url];
         let downloads = downloads.clone();
         let done = block2::RcBlock::new(move |download: *mut AnyObject| {
             if !download.is_null() {
@@ -76,8 +74,8 @@ pub(super) fn load_url(web: &AnyObject, src: &str) {
                 loadFileURL: &**url,
                 allowingReadAccessToURL: &*scope
             ];
-        } else if let (Some(url), Some(cls)) = (url, class(c"NSURLRequest")) {
-            let request: Retained<AnyObject> = msg_send![cls, requestWithURL: &*url];
+        } else if let Some(url) = url {
+            let request = NSURLRequest::requestWithURL(&url);
             let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
         }
     }
@@ -90,26 +88,23 @@ pub(super) fn load_with_headers(web: &AnyObject, src: &str, headers: Option<&Jso
         load_url(web, src);
         return;
     }
-    let (Some(url), Some(cls)) = (
-        NSURL::URLWithString(&NSString::from_str(src)),
-        class(c"NSMutableURLRequest"),
-    ) else {
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(src)) else {
         return;
     };
-    // SAFETY: Foundation's and WebKit's documented API.
-    unsafe {
-        let request: Retained<AnyObject> = msg_send![cls, requestWithURL: &*url];
-        if let Some(headers) = headers.and_then(|headers| headers.as_object()) {
-            for (name, value) in headers {
-                if let Some(value) = value.as_str() {
-                    let _: () = msg_send![
-                        &request,
-                        setValue: &*NSString::from_str(value),
-                        forHTTPHeaderField: &*NSString::from_str(name)
-                    ];
-                }
+    // Foundation's documented NSMutableURLRequest API.
+    let request = NSMutableURLRequest::requestWithURL(&url);
+    if let Some(headers) = headers.and_then(|headers| headers.as_object()) {
+        for (name, value) in headers {
+            if let Some(value) = value.as_str() {
+                request.setValue_forHTTPHeaderField(
+                    Some(&NSString::from_str(value)),
+                    &NSString::from_str(name),
+                );
             }
         }
+    }
+    // SAFETY: WebKit's documented loadRequest:.
+    unsafe {
         let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
     }
 }
