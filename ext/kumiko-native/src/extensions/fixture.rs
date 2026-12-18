@@ -9,14 +9,17 @@ use super::{
     pending_load::validate_fixture_path,
     sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::{WebExtension, WebExtensionContext, WebExtensionController},
+    webkit_types::{
+        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionController,
+        WKWebExtensionControllerExt, WKWebExtensionExt,
+    },
 };
 
 const TEST_EXTENSION_IDENTIFIER: &str = "B81D9F22-F1B8-4CC6-9C79-A1AE9F3B2410";
 const TEST_EXTENSION_ORIGIN: &str = "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/";
 
 type LoadedFixtureContext = (
-    Retained<WebExtensionContext>,
+    Retained<WKWebExtensionContext>,
     Vec<String>,
     Vec<String>,
     bool,
@@ -28,10 +31,10 @@ type LoadedFixtureContext = (
 /// Called on the main thread. The context's unloaded-phase configuration is
 /// type-proven by the `UnloadedWebExtensionContext` wrapper.
 fn load_fixture_context(
-    controller: &WebExtensionController,
-    extension_object: &WebExtension,
+    controller: &WKWebExtensionController,
+    extension_object: &WKWebExtension,
 ) -> Result<LoadedFixtureContext, String> {
-    let context = WebExtensionContext::for_extension(extension_object)
+    let context = WKWebExtensionContext::for_extension(extension_object)
         .ok_or_else(|| "WKWebExtensionContext missing".to_owned())?;
     context.set_unique_identifier(&NSString::from_str(TEST_EXTENSION_IDENTIFIER));
     if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(TEST_EXTENSION_ORIGIN)) {
@@ -46,12 +49,14 @@ fn load_fixture_context(
 
     let probe_url = NSURL::URLWithString(&NSString::from_str("http://127.0.0.1/probe"));
     let injected_content = probe_url.is_some_and(|url| context.has_injected_content_for_url(&url));
-    let errors = context.errors().as_deref().map_or_else(Vec::new, |errors| {
-        array_objects(errors)
-            .iter()
-            .map(|error| object_description(error))
-            .collect()
-    });
+    let errors = WKWebExtensionContextExt::errors(&*context)
+        .as_deref()
+        .map_or_else(Vec::new, |errors| {
+            array_objects(errors)
+                .iter()
+                .map(|error| object_description(error))
+                .collect()
+        });
     Ok((
         context,
         permissions,
@@ -86,7 +91,7 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
     // on the main thread. Retaining the extension makes it safe to store.
     let (extension, error) = unsafe {
         (
-            Retained::retain(extension_ptr).and_then(WebExtension::downcast),
+            Retained::retain(extension_ptr).and_then(WKWebExtension::downcast),
             error_ptr.as_ref().map(object_description),
         )
     };
@@ -146,6 +151,6 @@ pub(super) fn start_fixture_load(path: String) -> Result<(), String> {
     let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
         finish_fixture_load(extension, error);
     });
-    WebExtension::parse_with_resource_base_url(&url, &completion);
+    WKWebExtension::parse_with_resource_base_url(&url, &completion);
     Ok(())
 }

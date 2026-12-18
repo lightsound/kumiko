@@ -17,7 +17,7 @@ use super::{
     run_on_main,
     runtime_bootstrap::ensure_runtime,
     services::set_load_error,
-    webkit_types::WebExtension,
+    webkit_types::{WKWebExtension, WKWebExtensionExt},
 };
 use crate::extension_store::ExtensionRecord;
 
@@ -105,7 +105,7 @@ fn finish_extension_parse(
     // on the main thread. Retaining the extension makes it safe to store.
     let (extension, error) = unsafe {
         (
-            Retained::retain(extension_ptr).and_then(WebExtension::downcast),
+            Retained::retain(extension_ptr).and_then(WKWebExtension::downcast),
             error_ptr.as_ref().map(object_description),
         )
     };
@@ -197,7 +197,7 @@ pub(super) fn start_pending_load(
         let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
             finish_extension_parse(id.clone(), generation, extension, error);
         });
-        WebExtension::parse_with_resource_base_url(&url, &completion);
+        WKWebExtension::parse_with_resource_base_url(&url, &completion);
         Ok(generation)
     })
 }

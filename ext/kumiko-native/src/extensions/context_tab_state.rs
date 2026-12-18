@@ -2,7 +2,7 @@ use objc2::rc::Retained;
 
 use super::{
     KumikoExtensionWindow, TAB_CHANGED_LOADING, TAB_CHANGED_TITLE, TAB_CHANGED_URL, TabRegistry,
-    webkit_types::WebExtensionContext,
+    WKWebExtensionContextAdapterExt, webkit_types::WKWebExtensionContext,
 };
 
 /// Replays the live browser-window/tab state into a newly loaded context on
@@ -13,7 +13,7 @@ use super::{
 /// activation is replayed only for the active tab; WebKit derives
 /// selection/highlighting from that activation and the adapter state.
 pub(super) fn sync_context_tab_state(
-    context: &WebExtensionContext,
+    context: &WKWebExtensionContext,
     window: &Retained<KumikoExtensionWindow>,
     registry: &TabRegistry,
 ) {
@@ -36,7 +36,7 @@ pub(super) fn sync_context_tab_state(
 /// extension-visible lifecycle honest and prevent a reloaded/reused context
 /// from accumulating stale or duplicate tab state. The browser window is
 /// genuinely still open, so only tab registrations are closed here.
-pub(super) fn close_context_tab_state(context: &WebExtensionContext, registry: &TabRegistry) {
+pub(super) fn close_context_tab_state(context: &WKWebExtensionContext, registry: &TabRegistry) {
     for tab in registry.live_tabs() {
         context.did_close_tab(&tab, false);
     }

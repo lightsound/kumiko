@@ -1,7 +1,7 @@
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSArray, NSSet, NSString};
 
-use super::webkit_types::MatchPattern;
+use super::webkit_types::{WKWebExtensionMatchPattern, WKWebExtensionMatchPatternExt};
 
 pub(super) fn object_description(object: &AnyObject) -> String {
     // SAFETY: every NSObject implements description.
@@ -12,8 +12,8 @@ pub(super) fn object_description(object: &AnyObject) -> String {
 /// A match-pattern object's canonical string, or its description when the
 /// string is absent or the object is not a WKWebExtensionMatchPattern.
 pub(super) fn match_pattern_string(pattern: &AnyObject) -> String {
-    MatchPattern::cast(pattern)
-        .and_then(MatchPattern::pattern_string)
+    WKWebExtensionMatchPattern::cast(pattern)
+        .and_then(WKWebExtensionMatchPatternExt::pattern_string)
         .map_or_else(|| object_description(pattern), |string| string.to_string())
 }
 

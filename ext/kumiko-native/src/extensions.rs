@@ -44,11 +44,11 @@ mod unsupported_apis;
 mod update;
 mod webkit_types;
 
-use adapters::TabRegistry;
 pub(crate) use adapters::{
     KumikoExtensionControllerDelegate, KumikoExtensionTab, KumikoExtensionWindow,
     TAB_CHANGED_LOADING, TAB_CHANGED_TITLE, TAB_CHANGED_URL,
 };
+use adapters::{TabRegistry, WKWebExtensionContextAdapterExt, WKWebExtensionControllerAdapterExt};
 use context_lifecycle::unload_extension_on_main;
 use context_tab_state::{close_context_tab_state, sync_context_tab_state};
 pub(crate) use controller_configuration::{
@@ -70,7 +70,8 @@ use uninstall::uninstall_impl;
 use unsupported_apis::unsupported_apis_for_context;
 use update::update_impl;
 use webkit_types::{
-    WebExtension, WebExtensionContext, WebExtensionController, WebExtensionControllerConfiguration,
+    WKWebExtension, WKWebExtensionContext, WKWebExtensionController,
+    WKWebExtensionControllerConfiguration, WKWebExtensionControllerConfigurationExt,
 };
 
 use dispatch2::DispatchQueue;
@@ -115,8 +116,8 @@ struct FixtureState {
     match_patterns: Vec<String>,
     injected_content: bool,
     errors: Vec<String>,
-    extension: Option<Retained<WebExtension>>,
-    context: Option<Retained<WebExtensionContext>>,
+    extension: Option<Retained<WKWebExtension>>,
+    context: Option<Retained<WKWebExtensionContext>>,
 }
 
 impl FixtureState {
@@ -151,22 +152,22 @@ struct LoadedExtension {
     /// a context strongly retains its extension object, and unloading must
     /// never leave a context whose extension was freed underneath it.
     #[allow(dead_code)]
-    extension: Retained<WebExtension>,
-    context: Retained<WebExtensionContext>,
+    extension: Retained<WKWebExtension>,
+    context: Retained<WKWebExtensionContext>,
 }
 
 struct PendingExtensionLoad {
     record: ExtensionRecord,
     package_dir: PathBuf,
     generation: u64,
-    extension: Option<Retained<WebExtension>>,
+    extension: Option<Retained<WKWebExtension>>,
     reply: Option<mpsc::Sender<Result<(), String>>>,
     auto_finish: bool,
 }
 
 struct ExtensionRuntime {
-    configuration: Retained<WebExtensionControllerConfiguration>,
-    controller: Retained<WebExtensionController>,
+    configuration: Retained<WKWebExtensionControllerConfiguration>,
+    controller: Retained<WKWebExtensionController>,
     controller_identifier: String,
     window: Retained<KumikoExtensionWindow>,
     delegate: Retained<KumikoExtensionControllerDelegate>,

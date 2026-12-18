@@ -6,11 +6,15 @@ use objc2_foundation::{NSString, NSUUID};
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, FixtureState, KumikoExtensionControllerDelegate,
     KumikoExtensionWindow, TEST_CONTROLLER_IDENTIFIER, TabRegistry,
+    WKWebExtensionControllerAdapterExt,
     random_uuid::random_uuid,
     services::services_result,
     signatures::adopt_webextension_protocols,
     test_fixture_configured, web_extension_available,
-    webkit_types::{WebExtensionController, WebExtensionControllerConfiguration},
+    webkit_types::{
+        WKWebExtensionController, WKWebExtensionControllerConfiguration,
+        WKWebExtensionControllerConfigurationExt, WKWebExtensionControllerExt,
+    },
 };
 use crate::extension_store;
 
@@ -46,10 +50,10 @@ pub(super) fn ensure_runtime() -> Result<(), String> {
     let identifier = controller_identifier_for_runtime()?;
     let uuid = NSUUID::from_string(&NSString::from_str(&identifier))
         .ok_or_else(|| "the extension controller identifier is not a valid UUID".to_owned())?;
-    let Some(configuration) = WebExtensionControllerConfiguration::with_identifier(&uuid) else {
+    let Some(configuration) = WKWebExtensionControllerConfiguration::with_identifier(&uuid) else {
         return Err("WKWebExtensionControllerConfiguration could not be created".into());
     };
-    let Some(controller) = WebExtensionController::with_configuration(&configuration) else {
+    let Some(controller) = WKWebExtensionController::with_configuration(&configuration) else {
         return Err("WKWebExtensionController could not be created".into());
     };
 

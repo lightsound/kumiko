@@ -4,7 +4,9 @@ use objc2::{
     runtime::AnyObject,
 };
 
-use super::{EXTENSION_RUNTIME, ExtensionRuntime, KumikoExtensionTab};
+use super::{
+    EXTENSION_RUNTIME, ExtensionRuntime, KumikoExtensionTab, WKWebExtensionControllerAdapterExt,
+};
 
 /// Marks `tab` active because the browser shell said so. Activation is never
 /// inferred from registration order: the native component receives kumiko's

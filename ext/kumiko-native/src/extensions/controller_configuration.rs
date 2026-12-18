@@ -1,8 +1,8 @@
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 
-use super::{EXTENSION_RUNTIME, webkit_types::WebExtensionController};
+use super::{EXTENSION_RUNTIME, webkit_types::WKWebExtensionController};
 
-fn current_controller() -> Option<Retained<WebExtensionController>> {
+fn current_controller() -> Option<Retained<WKWebExtensionController>> {
     EXTENSION_RUNTIME.with(|slot| {
         slot.borrow()
             .as_ref()

@@ -3,15 +3,18 @@ use objc2_foundation::NSString;
 use super::{
     GRANTED_EXPLICITLY,
     objc_collections::{match_pattern_string, object_description, set_objects},
-    webkit_types::{MatchPattern, WebExtension, WebExtensionContext},
+    webkit_types::{
+        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionExt,
+        WKWebExtensionMatchPattern, WKWebExtensionMatchPatternExt,
+    },
 };
 
 /// Grants every permission WebKit parsed from the fixture manifest on the
 /// main thread. Permission elements are NSString values; a malformed
 /// wrong-class element is not sent to the grant call.
 pub(super) fn grant_requested_permissions(
-    extension_object: &WebExtension,
-    context: &WebExtensionContext,
+    extension_object: &WKWebExtension,
+    context: &WKWebExtensionContext,
 ) -> Vec<String> {
     let Some(requested) = extension_object.requested_permissions() else {
         return Vec::new();
@@ -32,8 +35,8 @@ pub(super) fn grant_requested_permissions(
 /// content-script matches, as the milestone-0 fixture requires, on the main
 /// thread. A malformed wrong-class element is not sent to the grant call.
 pub(super) fn grant_requested_match_patterns(
-    extension_object: &WebExtension,
-    context: &WebExtensionContext,
+    extension_object: &WKWebExtension,
+    context: &WKWebExtensionContext,
 ) -> Vec<String> {
     let Some(requested) = extension_object.all_requested_match_patterns() else {
         return Vec::new();
@@ -41,7 +44,7 @@ pub(super) fn grant_requested_match_patterns(
     let patterns = set_objects(&requested);
     let mut strings = Vec::new();
     for pattern in &patterns {
-        if let Some(pattern) = MatchPattern::cast(pattern) {
+        if let Some(pattern) = WKWebExtensionMatchPattern::cast(pattern) {
             context.set_match_pattern_status(GRANTED_EXPLICITLY, pattern);
         }
         strings.push(match_pattern_string(pattern));

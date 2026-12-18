@@ -7,7 +7,10 @@ use objc2_foundation::{NSString, NSURL};
 use super::{
     objc_collections::{match_pattern_strings, object_description, permission_strings},
     run_on_main, web_extension_available,
-    webkit_types::{MatchPattern, WebExtension},
+    webkit_types::{
+        WKWebExtension, WKWebExtensionExt, WKWebExtensionMatchPattern,
+        WKWebExtensionMatchPatternExt,
+    },
 };
 
 #[derive(Clone, Debug, Default)]
@@ -44,7 +47,7 @@ pub(super) fn parse_extension_for_inspection(
                     if let Some(error) = error_ptr.as_ref() {
                         Err(object_description(error))
                     } else if let Some(extension) =
-                        Retained::retain(extension_ptr).and_then(WebExtension::downcast)
+                        Retained::retain(extension_ptr).and_then(WKWebExtension::downcast)
                     {
                         Ok(parse_extension(&extension))
                     } else {
@@ -54,7 +57,7 @@ pub(super) fn parse_extension_for_inspection(
                 let _ = sender.send(result);
             },
         );
-        WebExtension::parse_with_resource_base_url(&url, &completion);
+        WKWebExtension::parse_with_resource_base_url(&url, &completion);
         Ok(())
     })?;
     receiver
@@ -65,9 +68,9 @@ pub(super) fn parse_extension_for_inspection(
 /// Reads the checked extension's documented inspection properties through
 /// the typed boundary. WebKit headers declare the string properties non-null;
 /// the Option handling is kept as defensive compatibility.
-fn parse_extension(extension: &WebExtension) -> ParsedExtensionAccess {
+fn parse_extension(extension: &WKWebExtension) -> ParsedExtensionAccess {
     let file_url = NSURL::URLWithString(&NSString::from_str("file:///etc/passwd"));
-    let all_urls_matches_file = MatchPattern::all_urls()
+    let all_urls_matches_file = WKWebExtensionMatchPattern::all_urls()
         .is_some_and(|pattern| file_url.is_some_and(|url| pattern.matches_url(&url)));
     ParsedExtensionAccess {
         required_permissions: extension

@@ -7,7 +7,11 @@ use super::{
     objc_collections::{match_pattern_string, object_description, set_objects},
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::{MatchPattern, WebExtension, WebExtensionContext, WebExtensionController},
+    webkit_types::{
+        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionController,
+        WKWebExtensionControllerExt, WKWebExtensionExt, WKWebExtensionMatchPattern,
+        WKWebExtensionMatchPatternExt,
+    },
 };
 use crate::extension_store::ExtensionRecord;
 
@@ -20,13 +24,13 @@ use crate::extension_store::ExtensionRecord;
 /// unloaded-phase configuration is type-proven by the
 /// `UnloadedWebExtensionContext` wrapper.
 pub(super) fn prepare_and_load_context(
-    controller: &WebExtensionController,
+    controller: &WKWebExtensionController,
     window: &Retained<KumikoExtensionWindow>,
     registry: &TabRegistry,
     record: &ExtensionRecord,
-    extension_object: &WebExtension,
-) -> Result<Retained<WebExtensionContext>, String> {
-    let context = WebExtensionContext::for_extension(extension_object)
+    extension_object: &WKWebExtension,
+) -> Result<Retained<WKWebExtensionContext>, String> {
+    let context = WKWebExtensionContext::for_extension(extension_object)
         .ok_or_else(|| "WKWebExtensionContext missing".to_owned())?;
     let identifier = record.id.to_ascii_lowercase();
     context.set_unique_identifier(&NSString::from_str(&identifier));
@@ -63,7 +67,7 @@ pub(super) fn prepare_and_load_context(
                 .required_host_patterns
                 .iter()
                 .any(|allowed| allowed == &name)
-                && let Some(pattern) = MatchPattern::cast(&pattern)
+                && let Some(pattern) = WKWebExtensionMatchPattern::cast(&pattern)
             {
                 context.set_match_pattern_status(GRANTED_EXPLICITLY, pattern);
             }
