@@ -10,7 +10,10 @@ use objc2::{
 };
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 
-use super::mutation_denial::{deny_browser_mutation, deny_snapshot_capture};
+use super::{
+    mutation_denial::{deny_browser_mutation, deny_snapshot_capture},
+    webkit_types::WebExtensionController,
+};
 
 pub(crate) const TAB_CHANGED_LOADING: usize = 1 << 1;
 pub(crate) const TAB_CHANGED_TITLE: usize = 1 << 7;
@@ -162,7 +165,7 @@ pub struct KumikoExtensionTabIvars {
     pub(super) web: Weak<AnyObject>,
     pub(super) window: Retained<KumikoExtensionWindow>,
     pub(super) registry: Rc<TabRegistry>,
-    pub(super) controller: Retained<AnyObject>,
+    pub(super) controller: Retained<WebExtensionController>,
     pub(super) order_key: Cell<f64>,
     pub(super) browser_active: Cell<bool>,
     pub(super) registration_sequence: Cell<u64>,
@@ -306,7 +309,7 @@ impl KumikoExtensionTab {
         web: &AnyObject,
         window: &Retained<KumikoExtensionWindow>,
         registry: Rc<TabRegistry>,
-        controller: &Retained<AnyObject>,
+        controller: &Retained<WebExtensionController>,
         order_key: f64,
         browser_active: bool,
     ) -> Retained<Self> {

@@ -1,8 +1,8 @@
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 
-use super::EXTENSION_RUNTIME;
+use super::{EXTENSION_RUNTIME, webkit_types::WebExtensionController};
 
-fn current_controller() -> Option<Retained<AnyObject>> {
+fn current_controller() -> Option<Retained<WebExtensionController>> {
     EXTENSION_RUNTIME.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -21,8 +21,8 @@ pub(crate) fn attach_to_configuration(config: &AnyObject) {
         return;
     };
     // SAFETY: documented WKWebViewConfiguration.webExtensionController
-    // (macOS 15.4+); both objects are main-thread objects and the dynamic
-    // classes were availability-checked when the controller was created.
+    // (macOS 15.4+); `config` is a live main-thread WKWebViewConfiguration
+    // and `controller` is a checked WKWebExtensionController.
     unsafe {
         let _: () = msg_send![config, setWebExtensionController: &*controller];
     }
@@ -34,9 +34,11 @@ pub(crate) fn configuration_matches_controller(config: &AnyObject) -> bool {
     let Some(controller) = current_controller() else {
         return true;
     };
-    // SAFETY: documented WKWebViewConfiguration.webExtensionController.
+    // SAFETY: documented WKWebViewConfiguration.webExtensionController;
+    // `config` is a live main-thread WKWebViewConfiguration and `controller`
+    // is a checked WKWebExtensionController.
     unsafe {
         let configured: Option<Retained<AnyObject>> = msg_send![config, webExtensionController];
-        configured.is_some_and(|configured| std::ptr::eq(&*configured, &*controller))
+        configured.is_some_and(|configured| std::ptr::eq(&*configured, &***controller))
     }
 }

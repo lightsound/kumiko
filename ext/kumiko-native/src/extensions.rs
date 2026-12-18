@@ -69,15 +69,13 @@ pub(crate) use tab_registration::{
 use uninstall::uninstall_impl;
 use unsupported_apis::unsupported_apis_for_context;
 use update::update_impl;
-use webkit_types::{WebExtension, WebExtensionContext};
+use webkit_types::{
+    WebExtension, WebExtensionContext, WebExtensionController, WebExtensionControllerConfiguration,
+};
 
 use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
-use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, msg_send,
-    rc::Retained,
-    runtime::{AnyObject, AnyProtocol, Bool},
-};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, rc::Retained, runtime::AnyProtocol};
 use serde_json::json;
 
 use crate::extension_store::{self, ExtensionRecord, InspectedExtension, Inspection};
@@ -167,8 +165,8 @@ struct PendingExtensionLoad {
 }
 
 struct ExtensionRuntime {
-    configuration: Retained<AnyObject>,
-    controller: Retained<AnyObject>,
+    configuration: Retained<WebExtensionControllerConfiguration>,
+    controller: Retained<WebExtensionController>,
     controller_identifier: String,
     window: Retained<KumikoExtensionWindow>,
     delegate: Retained<KumikoExtensionControllerDelegate>,
@@ -325,7 +323,7 @@ fn status_json() -> String {
             })
             .to_string();
         };
-        let persistent: Bool = unsafe { msg_send![&runtime.configuration, isPersistent] };
+        let persistent = runtime.configuration.is_persistent();
         let active_tab = runtime.registry.active_tab();
         let active_tab_index = active_tab
             .as_ref()
@@ -335,7 +333,7 @@ fn status_json() -> String {
             "phase": runtime.fixture.phase,
             "detail": runtime.fixture.detail,
             "path": runtime.fixture.path,
-            "controllerPersistent": persistent.as_bool(),
+            "controllerPersistent": persistent,
             "controllerIdentifier": runtime.controller_identifier.as_str(),
             "controllerAgeSeconds": runtime.created.elapsed().as_secs_f64(),
             "restartPhase": fixture_env_value(RESTART_PHASE_ENV),

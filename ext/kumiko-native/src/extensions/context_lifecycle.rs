@@ -1,9 +1,5 @@
-use objc2::{
-    msg_send,
-    rc::Retained,
-    runtime::{AnyObject, Bool},
-};
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2::rc::Retained;
+use objc2_foundation::{NSString, NSURL};
 
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, GRANTED_EXPLICITLY, KumikoExtensionWindow, TabRegistry,
@@ -11,7 +7,7 @@ use super::{
     objc_collections::{match_pattern_string, object_description, set_objects},
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::{MatchPattern, WebExtension, WebExtensionContext},
+    webkit_types::{MatchPattern, WebExtension, WebExtensionContext, WebExtensionController},
 };
 use crate::extension_store::ExtensionRecord;
 
@@ -20,14 +16,11 @@ use crate::extension_store::ExtensionRecord;
 /// nor a stale package can widen what the user accepted; optional permissions
 /// and host patterns are never granted.
 ///
-/// # Safety
-///
-/// `controller` must be a live WKWebExtensionController and all objects must
-/// be live on the main thread; `extension_object` is a checked
-/// WKWebExtension. The context's unloaded-phase configuration is type-proven
-/// by the `UnloadedWebExtensionContext` wrapper, not by this contract.
-pub(super) unsafe fn prepare_and_load_context(
-    controller: &AnyObject,
+/// Called on the main thread with kumiko's adapter state. The context's
+/// unloaded-phase configuration is type-proven by the
+/// `UnloadedWebExtensionContext` wrapper.
+pub(super) fn prepare_and_load_context(
+    controller: &WebExtensionController,
     window: &Retained<KumikoExtensionWindow>,
     registry: &TabRegistry,
     record: &ExtensionRecord,
@@ -78,25 +71,14 @@ pub(super) unsafe fn prepare_and_load_context(
     }
 
     let context = context.into_context();
-    // SAFETY: `controller` is the live WKWebExtensionController, `context` is
-    // a checked WKWebExtensionContext whose unloaded-phase configuration has
-    // been consumed, and `loadExtensionContext:` is the documented load call.
+    controller.load_context(&context)?;
+    // SAFETY: `context` is a checked, just-loaded WKWebExtensionContext;
+    // `window`/`registry` are kumiko's main-thread adapter state per the
+    // replay function's own contract.
     unsafe {
-        let mut error: Option<Retained<NSError>> = None;
-        let loaded: Bool = msg_send![
-            controller,
-            loadExtensionContext: &*context,
-            error: Some(&mut error)
-        ];
-        if !loaded.as_bool() {
-            return Err(error.map_or_else(
-                || "loadExtensionContext failed".to_owned(),
-                |error| error.localizedDescription().to_string(),
-            ));
-        }
         sync_context_tab_state(&context, window, registry);
-        Ok(context)
     }
+    Ok(context)
 }
 
 fn cancel_pending_in_runtime(runtime: &mut ExtensionRuntime, id: &str) {
@@ -113,23 +95,18 @@ fn unload_extension_in_runtime(runtime: &mut ExtensionRuntime, id: &str) -> Resu
         return Ok(());
     };
     let context = loaded.context.clone();
-    // SAFETY: main-thread public WKWebExtension objects and documented
-    // context/controller lifecycle APIs.
+    // SAFETY: `context` is a checked WKWebExtensionContext; the tab replay
+    // sends operate on kumiko's main-thread adapter state per the replay
+    // functions' own contracts.
     unsafe {
         close_context_tab_state(&context, &runtime.registry);
-        let mut error: Option<Retained<NSError>> = None;
-        let unloaded: Bool = msg_send![
-            &runtime.controller,
-            unloadExtensionContext: &*context,
-            error: Some(&mut error)
-        ];
-        if !unloaded.as_bool() {
+    }
+    if let Err(error) = runtime.controller.unload_context(&context) {
+        // SAFETY: same checked context and adapter state as above.
+        unsafe {
             sync_context_tab_state(&context, &runtime.window, &runtime.registry);
-            return Err(error.map_or_else(
-                || "unloadExtensionContext failed".to_owned(),
-                |error| error.localizedDescription().to_string(),
-            ));
         }
+        return Err(error);
     }
     runtime.loaded.remove(id);
     Ok(())

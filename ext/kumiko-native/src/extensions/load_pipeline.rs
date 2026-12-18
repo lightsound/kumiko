@@ -48,20 +48,13 @@ fn finish_pending_load(id: &str, generation: u64) -> Result<(), String> {
             runtime.pending.insert(id.to_owned(), pending);
             return Err("the extension package has not finished parsing".to_owned());
         };
-        // SAFETY: `extension` is a checked WKWebExtension and
-        // `runtime.controller` is the live main-thread
-        // WKWebExtensionController; `window`/`registry` are kumiko's custom
-        // main-thread adapter state and only documented controller/context
-        // APIs are sent.
-        let result = unsafe {
-            prepare_and_load_context(
-                &runtime.controller,
-                &runtime.window,
-                &runtime.registry,
-                &pending.record,
-                &extension,
-            )
-        };
+        let result = prepare_and_load_context(
+            &runtime.controller,
+            &runtime.window,
+            &runtime.registry,
+            &pending.record,
+            &extension,
+        );
         match result {
             Ok(context) => {
                 runtime.loaded.insert(

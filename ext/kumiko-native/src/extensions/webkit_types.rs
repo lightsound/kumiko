@@ -7,10 +7,10 @@ use std::ops::Deref;
 
 use objc2::{
     MainThreadOnly, extern_class, msg_send,
-    rc::Retained,
+    rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSDictionary, NSObject, NSSet, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSError, NSObject, NSSet, NSString, NSURL, NSUUID};
 
 use crate::webview::class;
 
@@ -39,6 +39,25 @@ extern_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "WKWebExtensionContext"]
     pub(super) struct WebExtensionContext;
+);
+
+extern_class!(
+    /// The dynamically loaded WKWebExtensionControllerConfiguration class,
+    /// declared locally so its runtime class lookup introduces no WebKit
+    /// linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKWebExtensionControllerConfiguration"]
+    pub(super) struct WebExtensionControllerConfiguration;
+);
+
+extern_class!(
+    /// The dynamically loaded WKWebExtensionController class, declared
+    /// locally so its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKWebExtensionController"]
+    pub(super) struct WebExtensionController;
 );
 
 impl MatchPattern {
@@ -264,5 +283,85 @@ impl Deref for UnloadedWebExtensionContext {
     /// reference cannot reach them.
     fn deref(&self) -> &Self::Target {
         &self.context
+    }
+}
+
+impl WebExtensionControllerConfiguration {
+    /// The documented `+configurationWithIdentifier:` factory, read
+    /// defensively as nullable and checked-downcast so a wrong-class result
+    /// produces `None` instead of being reinterpreted.
+    pub(super) fn with_identifier(uuid: &NSUUID) -> Option<Retained<Self>> {
+        let configuration_class = class(c"WKWebExtensionControllerConfiguration")?;
+        // SAFETY: `configuration_class` is the live
+        // WKWebExtensionControllerConfiguration class, `uuid` is a live
+        // NSUUID and `configurationWithIdentifier:` is the documented
+        // factory.
+        let configuration: Option<Retained<AnyObject>> =
+            unsafe { msg_send![configuration_class, configurationWithIdentifier: uuid] };
+        configuration.and_then(|configuration| configuration.downcast::<Self>().ok())
+    }
+
+    /// The documented `isPersistent` property.
+    pub(super) fn is_persistent(&self) -> bool {
+        // SAFETY: `self` is a checked WKWebExtensionControllerConfiguration
+        // and `isPersistent` is its documented Bool property.
+        let persistent: Bool = unsafe { msg_send![self, isPersistent] };
+        persistent.as_bool()
+    }
+}
+
+impl WebExtensionController {
+    /// The documented `alloc`/`initWithConfiguration:` initializer, read
+    /// defensively as nullable and checked-downcast so a wrong-class result
+    /// produces `None` instead of being reinterpreted.
+    pub(super) fn with_configuration(
+        configuration: &WebExtensionControllerConfiguration,
+    ) -> Option<Retained<Self>> {
+        let controller_class = class(c"WKWebExtensionController")?;
+        // SAFETY: `controller_class` is the live WKWebExtensionController
+        // class, `configuration` is a checked
+        // WKWebExtensionControllerConfiguration and
+        // `alloc`/`initWithConfiguration:` is the documented initializer.
+        let controller: Option<Retained<AnyObject>> = unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![controller_class, alloc];
+            msg_send![alloc, initWithConfiguration: configuration]
+        };
+        controller.and_then(|controller| controller.downcast::<Self>().ok())
+    }
+
+    /// The documented `loadExtensionContext:error:` call. WebKit's failure
+    /// report is surfaced as the NSError's localizedDescription.
+    pub(super) fn load_context(&self, context: &WebExtensionContext) -> Result<(), String> {
+        let mut error: Option<Retained<NSError>> = None;
+        // SAFETY: `self` is a checked WKWebExtensionController, `context` is
+        // a checked WKWebExtensionContext and `loadExtensionContext:error:`
+        // is the documented load call with an out-error parameter.
+        let loaded: Bool =
+            unsafe { msg_send![self, loadExtensionContext: context, error: Some(&mut error)] };
+        if !loaded.as_bool() {
+            return Err(error.map_or_else(
+                || "loadExtensionContext failed".to_owned(),
+                |error| error.localizedDescription().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The documented `unloadExtensionContext:error:` call. WebKit's failure
+    /// report is surfaced as the NSError's localizedDescription.
+    pub(super) fn unload_context(&self, context: &WebExtensionContext) -> Result<(), String> {
+        let mut error: Option<Retained<NSError>> = None;
+        // SAFETY: `self` is a checked WKWebExtensionController, `context` is
+        // a checked WKWebExtensionContext and `unloadExtensionContext:error:`
+        // is the documented unload call with an out-error parameter.
+        let unloaded: Bool =
+            unsafe { msg_send![self, unloadExtensionContext: context, error: Some(&mut error)] };
+        if !unloaded.as_bool() {
+            return Err(error.map_or_else(
+                || "unloadExtensionContext failed".to_owned(),
+                |error| error.localizedDescription().to_string(),
+            ));
+        }
+        Ok(())
     }
 }

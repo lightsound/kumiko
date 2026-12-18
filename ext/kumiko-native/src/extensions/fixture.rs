@@ -1,10 +1,6 @@
 use block2::RcBlock;
-use objc2::{
-    msg_send,
-    rc::Retained,
-    runtime::{AnyObject, Bool},
-};
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::{NSString, NSURL};
 
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, FixtureState, close_context_tab_state, ensure_runtime,
@@ -13,7 +9,7 @@ use super::{
     pending_load::validate_fixture_path,
     sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
-    webkit_types::{WebExtension, WebExtensionContext},
+    webkit_types::{WebExtension, WebExtensionContext, WebExtensionController},
 };
 use crate::webview::class;
 
@@ -30,14 +26,10 @@ type LoadedFixtureContext = (
 
 /// Creates, grants and loads the fixture context.
 ///
-/// # Safety
-///
-/// `controller` must be a live WKWebExtensionController on the main thread;
-/// `extension_object` is a checked WKWebExtension. The context's
-/// unloaded-phase configuration is type-proven by the
-/// `UnloadedWebExtensionContext` wrapper, not by this contract.
-unsafe fn load_fixture_context(
-    controller: &AnyObject,
+/// Called on the main thread. The context's unloaded-phase configuration is
+/// type-proven by the `UnloadedWebExtensionContext` wrapper.
+fn load_fixture_context(
+    controller: &WebExtensionController,
     extension_object: &WebExtension,
 ) -> Result<LoadedFixtureContext, String> {
     let context = WebExtensionContext::for_extension(extension_object)
@@ -51,23 +43,7 @@ unsafe fn load_fixture_context(
     let match_patterns = grant_requested_match_patterns(extension_object, &context);
 
     let context = context.into_context();
-    // SAFETY: `controller` is the live WKWebExtensionController, `context` is
-    // a checked WKWebExtensionContext whose unloaded-phase configuration has
-    // been consumed, and `loadExtensionContext:` is the documented load call.
-    let mut error: Option<Retained<NSError>> = None;
-    let loaded: Bool = unsafe {
-        msg_send![
-            controller,
-            loadExtensionContext: &*context,
-            error: Some(&mut error)
-        ]
-    };
-    if !loaded.as_bool() {
-        return Err(error.map_or_else(
-            || "loadExtensionContext failed".to_owned(),
-            |error| error.localizedDescription().to_string(),
-        ));
-    }
+    controller.load_context(&context)?;
 
     let probe_url = NSURL::URLWithString(&NSString::from_str("http://127.0.0.1/probe"));
     let injected_content = probe_url.is_some_and(|url| context.has_injected_content_for_url(&url));
@@ -93,23 +69,18 @@ fn unload_fixture_context(runtime: &mut ExtensionRuntime) -> Result<(), String> 
     let Some(context) = runtime.fixture.context.clone() else {
         return Ok(());
     };
-    // SAFETY: main-thread public WKWebExtension objects and documented
-    // context/controller lifecycle APIs.
+    // SAFETY: `context` is a checked WKWebExtensionContext; the tab replay
+    // sends operate on kumiko's main-thread adapter state per the replay
+    // functions' own contracts.
     unsafe {
         close_context_tab_state(&context, &runtime.registry);
-        let mut error: Option<Retained<NSError>> = None;
-        let unloaded: Bool = msg_send![
-            &runtime.controller,
-            unloadExtensionContext: &*context,
-            error: Some(&mut error)
-        ];
-        if !unloaded.as_bool() {
+    }
+    if let Err(error) = runtime.controller.unload_context(&context) {
+        // SAFETY: same checked context and adapter state as above.
+        unsafe {
             sync_context_tab_state(&context, &runtime.window, &runtime.registry);
-            return Err(error.map_or_else(
-                || "unloadExtensionContext failed".to_owned(),
-                |error| error.localizedDescription().to_string(),
-            ));
         }
+        return Err(error);
     }
     runtime.fixture.context = None;
     runtime.fixture.extension = None;
@@ -143,11 +114,12 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
             runtime.fixture.detail = "WKWebExtension loading returned no extension".into();
             return;
         };
-        // SAFETY: `extension` is a checked WKWebExtension and `controller`
-        // is the live main-thread WKWebExtensionController.
-        match unsafe { load_fixture_context(&runtime.controller, &extension) } {
+        match load_fixture_context(&runtime.controller, &extension) {
             Ok((context, permissions, match_patterns, injected_content, errors)) => {
-                // SAFETY: the context has just been loaded on the main thread.
+                // SAFETY: `context` is a checked, just-loaded
+                // WKWebExtensionContext; `window`/`registry` are kumiko's
+                // main-thread adapter state per the replay function's own
+                // contract.
                 unsafe {
                     sync_context_tab_state(&context, &runtime.window, &runtime.registry);
                 }
