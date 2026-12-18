@@ -8,7 +8,7 @@ use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, GRANTED_EXPLICITLY, KumikoExtensionWindow, TabRegistry,
     close_context_tab_state,
-    objc_collections::{object_description, set_objects},
+    objc_collections::{match_pattern_string, object_description, set_objects},
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
 };
@@ -79,8 +79,7 @@ pub(super) unsafe fn prepare_and_load_context(
             msg_send![extension_object, allRequestedMatchPatterns];
         if let Some(requested_patterns) = requested_patterns {
             for pattern in set_objects(&requested_patterns) {
-                let string: Option<Retained<NSString>> = msg_send![&*pattern, string];
-                let name = string.map_or_else(|| object_description(&pattern), |s| s.to_string());
+                let name = match_pattern_string(&pattern);
                 if record
                     .required_host_patterns
                     .iter()

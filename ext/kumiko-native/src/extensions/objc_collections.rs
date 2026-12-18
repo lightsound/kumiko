@@ -1,39 +1,12 @@
-use objc2::{MainThreadOnly, extern_class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSArray, NSObject, NSSet, NSString};
+use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::{NSArray, NSSet, NSString};
 
-use crate::webview::class;
+use super::webkit_types::MatchPattern;
 
 pub(super) fn object_description(object: &AnyObject) -> String {
     // SAFETY: every NSObject implements description.
     let description: Retained<NSString> = unsafe { msg_send![object, description] };
     description.to_string()
-}
-
-extern_class!(
-    /// The dynamically loaded WKWebExtensionMatchPattern class, declared
-    /// locally so its runtime class lookup introduces no WebKit linkage.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "WKWebExtensionMatchPattern"]
-    struct MatchPattern;
-);
-
-impl MatchPattern {
-    /// The object as a checked match pattern. `ClassType::class()` panics
-    /// while the dynamically loaded class is absent, so the dynamic lookup
-    /// establishes availability first; a loaded WebKit class never unloads.
-    fn cast(object: &AnyObject) -> Option<&Self> {
-        class(c"WKWebExtensionMatchPattern")?;
-        object.downcast_ref::<Self>()
-    }
-
-    /// The documented `string` property, read defensively as nullable to
-    /// preserve the existing description-fallback behavior.
-    fn pattern_string(&self) -> Option<Retained<NSString>> {
-        // SAFETY: `self` is a checked WKWebExtensionMatchPattern and `string`
-        // is its documented NSString property.
-        unsafe { msg_send![self, string] }
-    }
 }
 
 /// A match-pattern object's canonical string, or its description when the

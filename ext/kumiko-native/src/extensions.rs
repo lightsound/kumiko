@@ -42,6 +42,7 @@ mod tab_registration;
 mod uninstall;
 mod unsupported_apis;
 mod update;
+mod webkit_types;
 
 use adapters::TabRegistry;
 pub(crate) use adapters::{

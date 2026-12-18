@@ -1,16 +1,13 @@
 use std::{path::Path, sync::mpsc, time::Duration};
 
 use block2::RcBlock;
-use objc2::{
-    msg_send,
-    rc::Retained,
-    runtime::{AnyObject, Bool},
-};
+use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::{NSString, NSURL};
 
 use super::{
     objc_collections::{match_pattern_strings, object_description, permission_strings},
     run_on_main, web_extension_available,
+    webkit_types::{MatchPattern, WebExtension},
 };
 use crate::webview::class;
 
@@ -41,62 +38,16 @@ pub(super) fn parse_extension_for_inspection(
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let completion = RcBlock::new(
             move |extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject| {
-                // SAFETY: WebKit completion objects are live on the main thread
-                // for the duration of this callback.
+                // SAFETY: WebKit hands this callback live object pointers on
+                // the main thread for its duration; `retain` claims a strong
+                // reference on the completion-owned extension object.
                 let result = unsafe {
                     if let Some(error) = error_ptr.as_ref() {
                         Err(object_description(error))
-                    } else if let Some(extension) = Retained::retain(extension_ptr) {
-                        let requested: Option<Retained<AnyObject>> =
-                            msg_send![&extension, requestedPermissions];
-                        let optional: Option<Retained<AnyObject>> =
-                            msg_send![&extension, optionalPermissions];
-                        let required_patterns: Option<Retained<AnyObject>> =
-                            msg_send![&extension, allRequestedMatchPatterns];
-                        let optional_patterns: Option<Retained<AnyObject>> =
-                            msg_send![&extension, optionalPermissionMatchPatterns];
-                        let all_urls: Option<Retained<AnyObject>> = msg_send![
-                            class(c"WKWebExtensionMatchPattern")
-                                .expect("checked by web_extension_available"),
-                            allURLsMatchPattern
-                        ];
-                        let file_url =
-                            NSURL::URLWithString(&NSString::from_str("file:///etc/passwd"));
-                        let all_urls_matches_file = all_urls.is_some_and(|pattern| {
-                            file_url.is_some_and(|url| {
-                                let matches: Bool = msg_send![&*pattern, matchesURL: &*url];
-                                matches.as_bool()
-                            })
-                        });
-                        Ok(ParsedExtensionAccess {
-                            required_permissions: requested
-                                .as_deref()
-                                .map_or_else(Vec::new, permission_strings),
-                            required_host_patterns: required_patterns
-                                .as_deref()
-                                .map_or_else(Vec::new, match_pattern_strings),
-                            optional_permissions: optional
-                                .as_deref()
-                                .map_or_else(Vec::new, permission_strings),
-                            optional_host_patterns: optional_patterns
-                                .as_deref()
-                                .map_or_else(Vec::new, match_pattern_strings),
-                            display_name: {
-                                let value: Option<Retained<NSString>> =
-                                    msg_send![&extension, displayName];
-                                value
-                                    .map(|value| value.to_string())
-                                    .filter(|value| !value.is_empty())
-                            },
-                            display_version: {
-                                let value: Option<Retained<NSString>> =
-                                    msg_send![&extension, displayVersion];
-                                value
-                                    .map(|value| value.to_string())
-                                    .filter(|value| !value.is_empty())
-                            },
-                            all_urls_matches_file,
-                        })
+                    } else if let Some(extension) =
+                        Retained::retain(extension_ptr).and_then(WebExtension::downcast)
+                    {
+                        Ok(parse_extension(&extension))
                     } else {
                         Err("WKWebExtension loading returned no extension".to_owned())
                     }
@@ -118,4 +69,40 @@ pub(super) fn parse_extension_for_inspection(
     receiver
         .recv_timeout(Duration::from_secs(20))
         .map_err(|_| "the extension package did not finish parsing".to_owned())?
+}
+
+/// Reads the checked extension's documented inspection properties through
+/// the typed boundary. WebKit headers declare the string properties non-null;
+/// the Option handling is kept as defensive compatibility.
+fn parse_extension(extension: &WebExtension) -> ParsedExtensionAccess {
+    let file_url = NSURL::URLWithString(&NSString::from_str("file:///etc/passwd"));
+    let all_urls_matches_file = MatchPattern::all_urls()
+        .is_some_and(|pattern| file_url.is_some_and(|url| pattern.matches_url(&url)));
+    ParsedExtensionAccess {
+        required_permissions: extension
+            .requested_permissions()
+            .as_deref()
+            .map_or_else(Vec::new, permission_strings),
+        required_host_patterns: extension
+            .all_requested_match_patterns()
+            .as_deref()
+            .map_or_else(Vec::new, match_pattern_strings),
+        optional_permissions: extension
+            .optional_permissions()
+            .as_deref()
+            .map_or_else(Vec::new, permission_strings),
+        optional_host_patterns: extension
+            .optional_permission_match_patterns()
+            .as_deref()
+            .map_or_else(Vec::new, match_pattern_strings),
+        display_name: extension
+            .display_name()
+            .map(|value| value.to_string())
+            .filter(|value| !value.is_empty()),
+        display_version: extension
+            .display_version()
+            .map(|value| value.to_string())
+            .filter(|value| !value.is_empty()),
+        all_urls_matches_file,
+    }
 }
