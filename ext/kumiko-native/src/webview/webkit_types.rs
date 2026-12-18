@@ -1,21 +1,24 @@
 //! Checked representations of the WebKit and CoreLocation classes this
-//! module uses. The leaf WebKit classes come from `objc2-web-kit`; the
+//! module uses. The WebKit classes come from `objc2-web-kit`; the
 //! crate-local extension traits below preserve kumiko's deliberate defensive
 //! reads where WebKit's closed-source binary is not trusted to honor every
 //! header nullability or object-type contract. CoreLocation remains
-//! dynamically loaded, while the content rule list types remain local mirrors
-//! pending their own migration slices. Where a crate-local accessor has the
+//! dynamically loaded. Where a crate-local accessor has the
 //! same Rust name as a generated inherent accessor, use sites invoke the
 //! trait explicitly: method syntax would otherwise resolve to the generated
 //! header-contract accessor and bypass kumiko's chosen boundary.
 
 use block2::DynBlock;
-use objc2::{MainThreadOnly, extern_class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker, MainThreadOnly, extern_class, msg_send, rc::Retained, runtime::AnyObject,
+};
 use objc2_app_kit::NSEventModifierFlags;
 use objc2_foundation::{NSError, NSObject, NSString, NSURLRequest, NSURLResponse};
 pub(crate) use objc2_web_kit::{
-    WKDownload, WKFrameInfo, WKNavigationAction, WKNavigationResponse, WKOpenPanelParameters,
-    WKScriptMessage, WKSecurityOrigin, WKWindowFeatures,
+    WKContentRuleList, WKContentRuleListStore, WKDownload, WKFrameInfo, WKNavigationAction,
+    WKNavigationResponse, WKOpenPanelParameters, WKPreferences, WKScriptMessage, WKSecurityOrigin,
+    WKUserContentController, WKWebViewConfiguration, WKWebpagePreferences, WKWebsiteDataStore,
+    WKWindowFeatures,
 };
 
 use crate::webview::{class, webkit};
@@ -53,76 +56,237 @@ extern_class!(
     pub(crate) struct Location;
 );
 
-extern_class!(
-    /// The WKContentRuleList class, still a local runtime-class mirror
-    /// pending its own migration slice.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "WKContentRuleList"]
-    pub(crate) struct ContentRuleList;
-);
+/// kumiko's defensive factory and raw-completion boundary for
+/// `WKContentRuleListStore`.
+pub(crate) trait WKContentRuleListStoreExt {
+    /// WebKit's default store, `None` while WebKit itself is unavailable,
+    /// the store API answers nil, or the answer is not a content-rule-list
+    /// store.
+    fn default_store() -> Option<Retained<Self>>;
 
-extern_class!(
-    /// The WKContentRuleListStore class, still a local runtime-class mirror
-    /// pending its own migration slice.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "WKContentRuleListStore"]
-    pub(crate) struct ContentRuleListStore;
-);
+    /// The documented `lookUpContentRuleListForIdentifier:completionHandler:`
+    /// lookup. A miss has no object and falls through to compilation.
+    fn lookup_list(
+        &self,
+        identifier: &NSString,
+        completion: &DynBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>,
+    );
 
-impl ContentRuleListStore {
-    /// WebKit's default store, `None` while WebKit itself is unavailable or
-    /// the store API answers nil.
-    pub(crate) fn default_store() -> Option<Retained<Self>> {
+    /// The documented
+    /// `compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:`
+    /// compile.
+    fn compile_list(
+        &self,
+        identifier: &NSString,
+        encoded: &NSString,
+        completion: &DynBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>,
+    );
+}
+
+impl WKContentRuleListStoreExt for WKContentRuleListStore {
+    fn default_store() -> Option<Retained<Self>> {
         if !webkit() {
             return None;
         }
         let cls = class(c"WKContentRuleListStore")?;
         // SAFETY: WebKit's documented +[WKContentRuleListStore defaultStore]
-        // API (macOS 10.13+), used on the main thread.
-        unsafe { msg_send![cls, defaultStore] }
+        // API (macOS 10.13+), used on the main thread. The result is read as
+        // a nullable AnyObject and checked-downcast rather than trusted to be
+        // the documented class, so a missing, null or wrong-class result
+        // yields `None`.
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, defaultStore] };
+        store.and_then(|store| store.downcast::<Self>().ok())
     }
 
-    /// The documented `lookUpContentRuleListForIdentifier:completionHandler:`
-    /// lookup. A miss has no object and falls through to compilation.
-    pub(crate) fn lookup_list(
+    fn lookup_list(
         &self,
         identifier: &NSString,
-        completion: &DynBlock<dyn Fn(*mut ContentRuleList, *mut NSError)>,
+        completion: &DynBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>,
     ) {
         // SAFETY: `self` is a checked WKContentRuleListStore, this is its
         // documented lookup API (macOS 10.13+), and it is invoked on the
-        // main thread with a copied completion block.
-        let _: () = unsafe {
-            msg_send![
-                self,
-                lookUpContentRuleListForIdentifier: identifier,
-                completionHandler: completion
-            ]
-        };
+        // main thread with a copied completion block. The raw list pointer is
+        // deliberately the same type the pre-migration mirror used: retaining
+        // it is the completion boundary's only object operation. In
+        // particular, no class-proving message is sent here because WebKit's
+        // completion queue is not a stable contract and kumiko's cross-thread
+        // handoff defense forbids object access off the main thread.
+        unsafe {
+            self.lookUpContentRuleListForIdentifier_completionHandler(
+                Some(identifier),
+                Some(completion),
+            )
+        }
     }
 
-    /// The documented
-    /// `compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:`
-    /// compile.
-    pub(crate) fn compile_list(
+    fn compile_list(
         &self,
         identifier: &NSString,
         encoded: &NSString,
-        completion: &DynBlock<dyn Fn(*mut ContentRuleList, *mut NSError)>,
+        completion: &DynBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>,
     ) {
         // SAFETY: `self` is a checked WKContentRuleListStore, this is its
         // documented compile API (macOS 10.13+), and it is invoked on the
-        // main thread with a copied completion block.
-        let _: () = unsafe {
-            msg_send![
-                self,
-                compileContentRuleListForIdentifier: identifier,
-                encodedContentRuleList: encoded,
-                completionHandler: completion
-            ]
-        };
+        // main thread with a copied completion block. The raw list pointer
+        // boundary is the same as lookup's.
+        unsafe {
+            self.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(identifier),
+                Some(encoded),
+                Some(completion),
+            )
+        }
+    }
+}
+
+/// kumiko's construction and property surface for `WKWebViewConfiguration`.
+pub(crate) trait WKWebViewConfigurationExt {
+    /// A new configuration, `None` while the WebKit class is unavailable or
+    /// the caller is not on the main thread.
+    fn new_configuration() -> Option<Retained<Self>>;
+
+    /// The documented `preferences` property (nonnull per the header).
+    fn preferences(&self) -> Retained<WKPreferences>;
+
+    /// The documented `userContentController` property (nonnull per the
+    /// header).
+    fn user_content_controller(&self) -> Retained<WKUserContentController>;
+
+    /// The documented `websiteDataStore` property (nonnull per the header).
+    fn website_data_store(&self) -> Retained<WKWebsiteDataStore>;
+
+    /// The documented `setWebsiteDataStore:` property setter.
+    fn set_website_data_store(&self, store: &WKWebsiteDataStore);
+
+    /// The documented `defaultWebpagePreferences` property (nonnull per the
+    /// header).
+    fn default_webpage_preferences(&self) -> Retained<WKWebpagePreferences>;
+
+    /// The deprecated `processPool` property, deliberately kept as a nullable
+    /// untyped object. `objc2-web-kit` marks even the `WKProcessPool` type
+    /// itself deprecated, so naming that type cannot pass kumiko's
+    /// zero-warning lane without a new suppression; sharing the pool remains
+    /// deliberate and this hand-rolled boundary preserves it exactly.
+    fn process_pool_object(&self) -> Option<Retained<AnyObject>>;
+
+    /// The deprecated `setProcessPool:` property setter, hand-rolled for the
+    /// same deliberate no-suppression boundary as `process_pool_object`.
+    fn set_process_pool_object(&self, pool: &AnyObject);
+}
+
+impl WKWebViewConfigurationExt for WKWebViewConfiguration {
+    fn new_configuration() -> Option<Retained<Self>> {
+        class(c"WKWebViewConfiguration")?;
+        let mtm = MainThreadMarker::new()?;
+        // SAFETY: the dynamic lookup above established the class's
+        // availability, `+new` is NSObject's documented construction API for
+        // this MainThreadOnly type, and `mtm` proves the main thread.
+        Some(unsafe { WKWebViewConfiguration::new(mtm) })
+    }
+
+    fn preferences(&self) -> Retained<WKPreferences> {
+        // SAFETY: `self` is a checked WKWebViewConfiguration, `preferences`
+        // is its documented nonnull WKPreferences property, and kumiko uses
+        // it only on the main thread.
+        unsafe { WKWebViewConfiguration::preferences(self) }
+    }
+
+    fn user_content_controller(&self) -> Retained<WKUserContentController> {
+        // SAFETY: `self` is a checked WKWebViewConfiguration,
+        // `userContentController` is its documented nonnull property, and
+        // kumiko uses it only on the main thread.
+        unsafe { self.userContentController() }
+    }
+
+    fn website_data_store(&self) -> Retained<WKWebsiteDataStore> {
+        // SAFETY: `self` is a checked WKWebViewConfiguration,
+        // `websiteDataStore` is its documented nonnull property, and kumiko
+        // uses it only on the main thread.
+        unsafe { self.websiteDataStore() }
+    }
+
+    fn set_website_data_store(&self, store: &WKWebsiteDataStore) {
+        // SAFETY: `self` is a checked WKWebViewConfiguration, `store` is a
+        // checked WKWebsiteDataStore and `setWebsiteDataStore:` is the
+        // documented property setter, invoked only on the main thread.
+        unsafe { self.setWebsiteDataStore(store) }
+    }
+
+    fn default_webpage_preferences(&self) -> Retained<WKWebpagePreferences> {
+        // SAFETY: `self` is a checked WKWebViewConfiguration,
+        // `defaultWebpagePreferences` is its documented nonnull property, and
+        // kumiko uses it only on the main thread.
+        unsafe { self.defaultWebpagePreferences() }
+    }
+
+    fn process_pool_object(&self) -> Option<Retained<AnyObject>> {
+        // SAFETY: `self` is a checked WKWebViewConfiguration and this is its
+        // documented processPool property, invoked only on the main thread.
+        // The send stays hand-rolled because kumiko deliberately still shares
+        // the deprecated pool and cannot name objc2-web-kit's deprecated
+        // WKProcessPool type under the zero-warning/no-suppression rule.
+        unsafe { msg_send![self, processPool] }
+    }
+
+    fn set_process_pool_object(&self, pool: &AnyObject) {
+        // SAFETY: `self` is a checked WKWebViewConfiguration, `pool` is the
+        // process-pool object WebKit itself returned, and `setProcessPool:` is
+        // the documented setter, invoked only on the main thread. The send is
+        // hand-rolled for the same deprecation boundary as the getter.
+        unsafe {
+            let _: () = msg_send![self, setProcessPool: pool];
+        }
+    }
+}
+
+/// kumiko's exact-signature surface for `WKPreferences`.
+pub(crate) trait WKPreferencesExt {
+    /// The documented `setElementFullscreenEnabled:` property setter.
+    fn set_element_fullscreen_enabled(&self, enabled: bool);
+}
+
+impl WKPreferencesExt for WKPreferences {
+    fn set_element_fullscreen_enabled(&self, enabled: bool) {
+        // SAFETY: `self` is a checked WKPreferences and
+        // `setElementFullscreenEnabled:` is its documented BOOL property
+        // setter, invoked only on the main thread.
+        unsafe { self.setElementFullscreenEnabled(enabled) }
+    }
+}
+
+/// kumiko's defensive class factories for `WKWebsiteDataStore`.
+pub(crate) trait WKWebsiteDataStoreExt {
+    /// The documented `+defaultDataStore`, read defensively as nullable and
+    /// checked-downcast rather than reinterpreted.
+    fn default_store() -> Option<Retained<Self>>;
+
+    /// The documented `+nonPersistentDataStore`, read defensively as nullable
+    /// and checked-downcast. Incognito creation treats `None` as a failure,
+    /// never as permission to fall back to the persistent store.
+    fn non_persistent_store() -> Option<Retained<Self>>;
+}
+
+impl WKWebsiteDataStoreExt for WKWebsiteDataStore {
+    fn default_store() -> Option<Retained<Self>> {
+        let cls = class(c"WKWebsiteDataStore")?;
+        // SAFETY: `cls` is the live WKWebsiteDataStore class and
+        // `defaultDataStore` is its documented class property, used on the
+        // main thread. The result is read as a nullable AnyObject and
+        // checked-downcast rather than trusted to be the documented class.
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, defaultDataStore] };
+        store.and_then(|store| store.downcast::<Self>().ok())
+    }
+
+    fn non_persistent_store() -> Option<Retained<Self>> {
+        let cls = class(c"WKWebsiteDataStore")?;
+        // SAFETY: `cls` is the live WKWebsiteDataStore class and
+        // `nonPersistentDataStore` is its documented private-browsing store
+        // factory, used on the main thread. The generated binding models the
+        // result as nonnull, while kumiko's fail-closed incognito boundary
+        // deliberately preserves nil as `None`; the object is also
+        // checked-downcast rather than reinterpreted.
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, nonPersistentDataStore] };
+        store.and_then(|store| store.downcast::<Self>().ok())
     }
 }
 

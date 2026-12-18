@@ -5,7 +5,7 @@ use objc2::{
 };
 use objc2_foundation::{NSString, NSURL};
 
-use super::webkit_types::ContentRuleList;
+use super::webkit_types::WKContentRuleList;
 use super::{BRIDGE, WebState, class, content_blocking, loading::load_url};
 
 impl WebState {
@@ -30,7 +30,7 @@ impl WebState {
         };
         // Rule-list objects are immutable and identity-stable: pointer
         // equality decides whether a list is already attached.
-        let ptr = |list: &Retained<ContentRuleList>| &**list as *const ContentRuleList as usize;
+        let ptr = |list: &Retained<WKContentRuleList>| &**list as *const WKContentRuleList as usize;
         let desired = if self.props.content_blocking {
             content_blocking::lists()
         } else {
@@ -39,7 +39,7 @@ impl WebState {
         // SAFETY: WebKit's documented WKUserContentController rule-list API.
         unsafe {
             let content: Retained<AnyObject> = msg_send![&config, userContentController];
-            let stale: Vec<Retained<ContentRuleList>> = self
+            let stale: Vec<Retained<WKContentRuleList>> = self
                 .content_rule_lists_attached
                 .iter()
                 .filter(|attached| !desired.iter().any(|list| ptr(list) == ptr(attached)))

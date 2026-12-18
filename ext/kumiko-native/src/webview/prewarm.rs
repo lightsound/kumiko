@@ -13,15 +13,24 @@ use objc2::{
 };
 use objc2_foundation::{NSRect, NSString};
 
-use super::{class, content_blocking, set_draws_background_transparent, webkit};
+use super::{
+    class, content_blocking, set_draws_background_transparent, webkit,
+    webkit_types::{
+        WKPreferencesExt, WKWebViewConfiguration, WKWebViewConfigurationExt, WKWebsiteDataStore,
+        WKWebsiteDataStoreExt,
+    },
+};
 use crate::extensions;
 
 thread_local! {
     /// The process pool warm-up reached. Holding it keeps WebKit's shared
-    /// process-pool state alive for configurations made later.
+    /// process-pool state alive for configurations made later. The object
+    /// deliberately stays untyped: `objc2-web-kit` deprecates even the
+    /// `WKProcessPool` type itself, while kumiko deliberately still shares the
+    /// pool and its zero-warning lane permits no new suppression.
     static WEB_POOL: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
-    /// One unused web view and the configuration it was made with.
-    static WEB_SPARE: RefCell<Option<(Retained<AnyObject>, Retained<AnyObject>)>> = const { RefCell::new(None) };
+    /// One unused web view and the typed configuration it was made with.
+    static WEB_SPARE: RefCell<Option<(Retained<WKWebViewConfiguration>, Retained<AnyObject>)>> = const { RefCell::new(None) };
     /// A warm chain is on the main queue; at most one runs.
     static WEB_SPARE_SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
@@ -45,7 +54,7 @@ pub(crate) fn prewarm_later() {
 
 /// Takes the spare for a component, if warm-up finished one, and queues its
 /// replacement. The tuple is `(configuration, webview)`.
-pub(crate) fn take_spare() -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+pub(crate) fn take_spare() -> Option<(Retained<WKWebViewConfiguration>, Retained<AnyObject>)> {
     MainThreadMarker::new()?;
     let spare = WEB_SPARE.with(|spare| spare.borrow_mut().take());
     if spare.is_some() {
@@ -55,17 +64,9 @@ pub(crate) fn take_spare() -> Option<(Retained<AnyObject>, Retained<AnyObject>)>
 }
 
 /// Gives `config` the warmed process pool when one exists.
-///
-/// # Safety
-///
-/// `config` must be a live `WKWebViewConfiguration` on the main thread.
-pub(crate) unsafe fn share_process_pool(config: &AnyObject) {
+pub(crate) fn share_process_pool(config: &WKWebViewConfiguration) {
     if let Some(pool) = WEB_POOL.with(|pool| pool.borrow().clone()) {
-        // SAFETY: the caller's configuration and WKWebViewConfiguration's
-        // documented processPool setter.
-        unsafe {
-            let _: () = msg_send![config, setProcessPool: &*pool];
-        }
+        config.set_process_pool_object(&pool);
     }
 }
 
@@ -87,16 +88,13 @@ fn warm_step(step: u8) {
                 let _: Bool = msg_send![cls, handlesURLScheme: &*NSString::from_str("https")];
                 true
             }),
-            1 => class(c"WKWebsiteDataStore").is_some_and(|cls| {
-                let store: Option<Retained<AnyObject>> = msg_send![cls, defaultDataStore];
-                store.is_some()
-            }),
+            1 => WKWebsiteDataStore::default_store().is_some(),
             2 => {
                 let Some(config) = make_configuration() else {
                     WEB_SPARE_SCHEDULED.set(false);
                     return;
                 };
-                let pool: Option<Retained<AnyObject>> = msg_send![&config, processPool];
+                let pool = config.process_pool_object();
                 let warmed = pool.is_some();
                 WEB_POOL.with(|slot| *slot.borrow_mut() = pool);
                 warmed
@@ -115,22 +113,19 @@ fn warm_step(step: u8) {
     }
 }
 
-fn make_configuration() -> Option<Retained<AnyObject>> {
-    // SAFETY: WebKit's documented configuration objects. Touching these
-    // properties here moves their one-time initialization out of the first
-    // component's creation.
-    unsafe {
-        let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
-        share_process_pool(&config);
-        extensions::attach_to_configuration(&config);
-        let preferences: Retained<AnyObject> = msg_send![&config, preferences];
-        let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
-        let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
-        let _: Option<Retained<AnyObject>> = msg_send![&config, processPool];
-        let _: Option<Retained<AnyObject>> = msg_send![&config, userContentController];
-        let _: Option<Retained<AnyObject>> = msg_send![&config, defaultWebpagePreferences];
-        Some(config)
-    }
+fn make_configuration() -> Option<Retained<WKWebViewConfiguration>> {
+    // Touching these properties here moves their one-time initialization out
+    // of the first component's creation.
+    let config = WKWebViewConfiguration::new_configuration()?;
+    share_process_pool(&config);
+    extensions::attach_to_configuration(&config);
+    let preferences = WKWebViewConfigurationExt::preferences(&*config);
+    preferences.set_element_fullscreen_enabled(true);
+    let _ = config.website_data_store();
+    let _ = config.process_pool_object();
+    let _ = config.user_content_controller();
+    let _ = config.default_webpage_preferences();
+    Some(config)
 }
 
 fn make_spare_web() {

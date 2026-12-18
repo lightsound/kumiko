@@ -34,7 +34,7 @@ use objc2_foundation::{NSError, NSString};
 
 use sha2::{Digest, Sha256};
 
-use super::webkit_types::{ContentRuleList, ContentRuleListStore};
+use super::webkit_types::{WKContentRuleList, WKContentRuleListStore, WKContentRuleListStoreExt};
 use super::{filter_convert, webkit};
 
 const RULES_JSON: &str = include_str!("../../content-blocking-rules.json");
@@ -51,17 +51,17 @@ type ReadyJob = Box<dyn FnOnce()>;
 // is only retained here long enough to hand back to main-thread WebKit
 // callers.
 struct SendableContentRuleList {
-    list: Retained<ContentRuleList>,
+    list: Retained<WKContentRuleList>,
 }
 
 impl SendableContentRuleList {
-    fn new(list: Retained<ContentRuleList>) -> Self {
+    fn new(list: Retained<WKContentRuleList>) -> Self {
         Self { list }
     }
 
     /// Recovers the retained object. The marker is the proof that access
     /// happens on the main thread.
-    fn into_main_thread(self, _mtm: MainThreadMarker) -> Retained<ContentRuleList> {
+    fn into_main_thread(self, _mtm: MainThreadMarker) -> Retained<WKContentRuleList> {
         self.list
     }
 }
@@ -75,7 +75,7 @@ unsafe impl Send for SendableContentRuleList {}
 enum Prepared {
     Idle,
     Waiting(Vec<ReadyJob>),
-    Ready(Option<Retained<ContentRuleList>>),
+    Ready(Option<Retained<WKContentRuleList>>),
 }
 
 struct Layer {
@@ -84,7 +84,7 @@ struct Layer {
     identifier: Option<String>,
     /// The last working compiled downloaded list, kept across a re-activation
     /// so a compile failure restores rather than removes protection.
-    fallback: Option<(String, Retained<ContentRuleList>)>,
+    fallback: Option<(String, Retained<WKContentRuleList>)>,
     /// Incremented on every activation start; completions apply only while
     /// their generation is still current.
     generation: u64,
@@ -153,7 +153,7 @@ pub(crate) fn resolved() -> bool {
 /// The compiled lists that are ready right now: bundled first, then the
 /// downloaded ruleset. Exception ordering inside the downloaded list keeps
 /// its semantics self-contained; the bundled list has no exceptions.
-pub(crate) fn lists() -> Vec<Retained<ContentRuleList>> {
+pub(crate) fn lists() -> Vec<Retained<WKContentRuleList>> {
     let mut out = Vec::new();
     for key in [&BUNDLED, &DOWNLOADED] {
         key.with(|layer| {
@@ -262,7 +262,7 @@ fn start_layer(
 fn finish_layer(
     key: &'static LocalKey<RefCell<Layer>>,
     generation: u64,
-    result: Option<Retained<ContentRuleList>>,
+    result: Option<Retained<WKContentRuleList>>,
 ) {
     let previous = key.with(|layer| {
         let mut layer = layer.borrow_mut();
@@ -301,7 +301,7 @@ fn finish_layer(
 fn finish_layer_on_main(
     key: &'static LocalKey<RefCell<Layer>>,
     generation: u64,
-    result: Option<Retained<ContentRuleList>>,
+    result: Option<Retained<WKContentRuleList>>,
 ) {
     if MainThreadMarker::new().is_some() {
         finish_layer(key, generation, result);
@@ -328,13 +328,13 @@ fn lookup_or_compile(
         finish_layer(key, generation, None);
         return;
     }
-    let Some(store) = ContentRuleListStore::default_store() else {
+    let Some(store) = WKContentRuleListStore::default_store() else {
         log::warn!("kumiko/webview: content blocking degraded: no WKContentRuleListStore");
         finish_layer(key, generation, None);
         return;
     };
     let wanted = NSString::from_str(&identifier);
-    let found = block2::RcBlock::new(move |list: *mut ContentRuleList, _error: *mut NSError| {
+    let found = block2::RcBlock::new(move |list: *mut WKContentRuleList, _error: *mut NSError| {
         // SAFETY: WebKit passes a live WKContentRuleList or null for the
         // duration of its completion callback.
         if let Some(list) = unsafe { Retained::retain(list) } {
@@ -359,25 +359,26 @@ fn start_compile(
     json: String,
     generation: u64,
 ) {
-    let Some(store) = ContentRuleListStore::default_store() else {
+    let Some(store) = WKContentRuleListStore::default_store() else {
         finish_layer(key, generation, None);
         return;
     };
     let wanted = NSString::from_str(&identifier);
     let json = NSString::from_str(&json);
-    let compiled = block2::RcBlock::new(move |list: *mut ContentRuleList, error: *mut NSError| {
-        // SAFETY: WebKit passes a live WKContentRuleList or null for the
-        // duration of its completion callback; error is NSError.
-        if let Some(list) = unsafe { Retained::retain(list) } {
-            finish_layer_on_main(key, generation, Some(list));
-        } else {
-            let description = error_description(error);
-            DispatchQueue::main().exec_async(move || {
-                log::warn!("kumiko/webview: content-rule compilation failed: {description}");
-                finish_layer(key, generation, None);
-            });
-        }
-    });
+    let compiled =
+        block2::RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+            // SAFETY: WebKit passes a live WKContentRuleList or null for the
+            // duration of its completion callback; error is NSError.
+            if let Some(list) = unsafe { Retained::retain(list) } {
+                finish_layer_on_main(key, generation, Some(list));
+            } else {
+                let description = error_description(error);
+                DispatchQueue::main().exec_async(move || {
+                    log::warn!("kumiko/webview: content-rule compilation failed: {description}");
+                    finish_layer(key, generation, None);
+                });
+            }
+        });
     // The identifier carries the ruleset content hash, so an intact cached
     // compiled list is reused while changed rules compile separately.
     store.compile_list(&wanted, &json, &compiled);

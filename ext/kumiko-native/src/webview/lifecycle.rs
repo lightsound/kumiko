@@ -44,7 +44,9 @@ impl WebState {
                 )
             })
             .flatten();
-        self.config = Some(config);
+        // The stored configuration remains at the untyped webview seam in
+        // this migration slice; creation and prewarm are the typed surface.
+        self.config = Some(config.into());
         self.web = Some(web);
         self.apply_all();
         let pending = std::mem::take(&mut self.pending_commands);

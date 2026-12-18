@@ -107,7 +107,7 @@ struct WebState {
     init_started: bool,
     unavailable: bool,
     pending_commands: Vec<(String, JsonValue)>,
-    content_rule_lists_attached: Vec<Retained<webkit_types::ContentRuleList>>,
+    content_rule_lists_attached: Vec<Retained<webkit_types::WKContentRuleList>>,
 }
 
 impl Drop for WebState {

@@ -13,6 +13,10 @@ use super::{
     handler::KumikoWebHandler,
     observer::{KumikoWebObserver, set_web_observation},
     prewarm, set_draws_background_transparent,
+    webkit_types::{
+        WKPreferencesExt, WKWebViewConfiguration, WKWebViewConfigurationExt, WKWebsiteDataStore,
+        WKWebsiteDataStoreExt,
+    },
 };
 use crate::extensions;
 
@@ -26,7 +30,7 @@ pub(super) fn make_web(
     handler: &KumikoWebHandler,
     observer: &KumikoWebObserver,
     incognito: bool,
-) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+) -> Option<(Retained<WKWebViewConfiguration>, Retained<AnyObject>)> {
     // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
     unsafe {
         (|| {
@@ -43,27 +47,25 @@ pub(super) fn make_web(
             let (config, web) = if let Some(spare) = spare {
                 spare
             } else {
-                let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
+                let config = WKWebViewConfiguration::new_configuration()?;
                 prewarm::share_process_pool(&config);
-                let preferences: Retained<AnyObject> = msg_send![&config, preferences];
-                let _: () = msg_send![&preferences, setElementFullscreenEnabled: true];
+                let preferences = WKWebViewConfigurationExt::preferences(&*config);
+                preferences.set_element_fullscreen_enabled(true);
                 if incognito {
                     // WKWebsiteDataStore.h documents +nonPersistentDataStore:
                     // "no data will be written to the file system" and it is
                     // the documented store for implementing private browsing.
                     // If it is unavailable, creation must fail rather than
                     // silently become persistent.
-                    let store: Option<Retained<AnyObject>> =
-                        msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
-                    let store = store?;
-                    let _: () = msg_send![&config, setWebsiteDataStore: &*store];
+                    let store = WKWebsiteDataStore::non_persistent_store()?;
+                    config.set_website_data_store(&store);
                 } else {
                     extensions::attach_to_configuration(&config);
                     // Made on first use; the WKWebView would otherwise. This is
                     // the default persistent store, left implicit as before.
-                    let _: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
+                    let _ = config.website_data_store();
                 }
-                let _: Option<Retained<AnyObject>> = msg_send![&config, processPool];
+                let _ = config.process_pool_object();
                 let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
                 let web: Retained<AnyObject> = msg_send![
                     alloc,
@@ -73,7 +75,7 @@ pub(super) fn make_web(
                 (config, web)
             };
             handler.ivars().prewarm_adopted.set(prewarm_adopted);
-            let content: Retained<AnyObject> = msg_send![&config, userContentController];
+            let content = config.user_content_controller();
             let _: () = msg_send![
                 &content,
                 addScriptMessageHandler: &**handler,
