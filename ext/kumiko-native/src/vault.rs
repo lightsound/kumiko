@@ -86,11 +86,9 @@ impl VaultScheme {
     }
 
     fn keychain_protocol(self) -> CFString {
-        unsafe {
-            constant_string(match self {
-                Self::Http => kSecAttrProtocolHTTP,
-                Self::Https => kSecAttrProtocolHTTPS,
-            })
+        match self {
+            Self::Http => SecConstant::AttrProtocolHttp.cf_string(),
+            Self::Https => SecConstant::AttrProtocolHttps.cf_string(),
         }
     }
 }
@@ -301,10 +299,60 @@ fn check(status: OSStatus) -> KeychainResult<()> {
     }
 }
 
-unsafe fn constant_string(raw: CFStringRef) -> CFString {
-    // SAFETY: the caller passes a valid static CFString constant exported by
-    // Security.framework; get-rule wrapping only borrows that immortal object.
-    unsafe { CFString::wrap_under_get_rule(raw) }
+/// The Security.framework CFString constants this module uses as SecItem
+/// query keys and values. A closed type keeps every unsafe extern-static
+/// read behind this one conversion.
+#[derive(Clone, Copy)]
+enum SecConstant {
+    Class,
+    ClassInternetPassword,
+    AttrServer,
+    AttrSecurityDomain,
+    AttrAccount,
+    AttrPath,
+    AttrPort,
+    AttrProtocol,
+    AttrProtocolHttp,
+    AttrProtocolHttps,
+    AttrAuthenticationType,
+    AttrAuthenticationTypeHtmlForm,
+    AttrLabel,
+    ReturnAttributes,
+    ReturnData,
+    MatchLimit,
+    MatchLimitAll,
+    ValueData,
+}
+
+impl SecConstant {
+    fn cf_string(self) -> CFString {
+        // SAFETY: every variant names a valid immutable static CFString
+        // constant exported by Security.framework, including the three
+        // public statics missing from security-framework-sys, and get-rule
+        // wrapping only borrows that immortal object.
+        unsafe {
+            CFString::wrap_under_get_rule(match self {
+                Self::Class => kSecClass,
+                Self::ClassInternetPassword => kSecClassInternetPassword,
+                Self::AttrServer => kSecAttrServer,
+                Self::AttrSecurityDomain => kSecAttrSecurityDomain,
+                Self::AttrAccount => kSecAttrAccount,
+                Self::AttrPath => kSecAttrPath,
+                Self::AttrPort => kSecAttrPort,
+                Self::AttrProtocol => kSecAttrProtocol,
+                Self::AttrProtocolHttp => kSecAttrProtocolHTTP,
+                Self::AttrProtocolHttps => kSecAttrProtocolHTTPS,
+                Self::AttrAuthenticationType => kSecAttrAuthenticationType,
+                Self::AttrAuthenticationTypeHtmlForm => kSecAttrAuthenticationTypeHTMLForm,
+                Self::AttrLabel => kSecAttrLabel,
+                Self::ReturnAttributes => kSecReturnAttributes,
+                Self::ReturnData => kSecReturnData,
+                Self::MatchLimit => kSecMatchLimit,
+                Self::MatchLimitAll => kSecMatchLimitAll,
+                Self::ValueData => kSecValueData,
+            })
+        }
+    }
 }
 
 type QueryPair = (CFString, CFType);
@@ -328,36 +376,35 @@ fn data_value(value: &[u8]) -> CFType {
 fn base_query(origin: &VaultOrigin, username: &str) -> Vec<QueryPair> {
     vec![
         (
-            unsafe { constant_string(kSecClass) },
-            unsafe { constant_string(kSecClassInternetPassword) }.into_CFType(),
+            SecConstant::Class.cf_string(),
+            SecConstant::ClassInternetPassword.cf_string().into_CFType(),
         ),
         (
-            unsafe { constant_string(kSecAttrServer) },
+            SecConstant::AttrServer.cf_string(),
             string_value(origin.keychain_server()),
         ),
         (
-            unsafe { constant_string(kSecAttrSecurityDomain) },
+            SecConstant::AttrSecurityDomain.cf_string(),
             string_value(KEYCHAIN_SECURITY_DOMAIN),
         ),
+        (SecConstant::AttrAccount.cf_string(), string_value(username)),
         (
-            unsafe { constant_string(kSecAttrAccount) },
-            string_value(username),
-        ),
-        (
-            unsafe { constant_string(kSecAttrPath) },
+            SecConstant::AttrPath.cf_string(),
             string_value(KEYCHAIN_PATH),
         ),
         (
-            unsafe { constant_string(kSecAttrPort) },
+            SecConstant::AttrPort.cf_string(),
             number_value(i32::from(origin.port)),
         ),
         (
-            unsafe { constant_string(kSecAttrProtocol) },
+            SecConstant::AttrProtocol.cf_string(),
             origin.scheme().keychain_protocol().into_CFType(),
         ),
         (
-            unsafe { constant_string(kSecAttrAuthenticationType) },
-            unsafe { constant_string(kSecAttrAuthenticationTypeHTMLForm) }.into_CFType(),
+            SecConstant::AttrAuthenticationType.cf_string(),
+            SecConstant::AttrAuthenticationTypeHtmlForm
+                .cf_string()
+                .into_CFType(),
         ),
     ]
 }
@@ -370,10 +417,7 @@ fn dictionary(pairs: &[QueryPair]) -> CFDictionary<CFString, CFType> {
 /// No password bytes are requested here.
 pub fn keychain_item_exists(origin: &VaultOrigin, username: &str) -> KeychainResult<bool> {
     let mut pairs = base_query(origin, username);
-    pairs.push((
-        unsafe { constant_string(kSecReturnAttributes) },
-        bool_value(true),
-    ));
+    pairs.push((SecConstant::ReturnAttributes.cf_string(), bool_value(true)));
     let query = dictionary(&pairs);
     let mut result: CFTypeRef = std::ptr::null();
     let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
@@ -400,7 +444,7 @@ pub fn keychain_read_password(
         return Ok(None);
     }
     let mut pairs = base_query(origin, username);
-    pairs.push((unsafe { constant_string(kSecReturnData) }, bool_value(true)));
+    pairs.push((SecConstant::ReturnData.cf_string(), bool_value(true)));
     let query = dictionary(&pairs);
     let mut result: CFTypeRef = std::ptr::null();
     let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
@@ -431,23 +475,17 @@ pub fn keychain_write_password(
     let query_pairs = base_query(origin, username);
     let mut add_pairs = query_pairs.clone();
     add_pairs.push((
-        unsafe { constant_string(kSecAttrLabel) },
+        SecConstant::AttrLabel.cf_string(),
         string_value(KEYCHAIN_LABEL),
     ));
-    add_pairs.push((
-        unsafe { constant_string(kSecValueData) },
-        data_value(password),
-    ));
+    add_pairs.push((SecConstant::ValueData.cf_string(), data_value(password)));
     let add = dictionary(&add_pairs);
     let status = unsafe { SecItemAdd(add.as_concrete_TypeRef(), std::ptr::null_mut()) };
     if status != errSecDuplicateItem {
         return check(status);
     }
     let query = dictionary(&query_pairs);
-    let update_pairs = vec![(
-        unsafe { constant_string(kSecValueData) },
-        data_value(password),
-    )];
+    let update_pairs = vec![(SecConstant::ValueData.cf_string(), data_value(password))];
     let update = dictionary(&update_pairs);
     check(unsafe { SecItemUpdate(query.as_concrete_TypeRef(), update.as_concrete_TypeRef()) })
 }
@@ -482,8 +520,7 @@ impl VaultItemMetadata {
             && self.path == KEYCHAIN_PATH
             && self.port == origin.port
             && self.protocol == origin.scheme().keychain_protocol()
-            && self.authentication_type
-                == unsafe { constant_string(kSecAttrAuthenticationTypeHTMLForm) }
+            && self.authentication_type == SecConstant::AttrAuthenticationTypeHtmlForm.cf_string()
     }
 }
 
@@ -549,20 +586,17 @@ fn parse_attribute_dict(raw: CFTypeRef) -> Option<VaultItemMetadata> {
 pub fn keychain_scan_metadata() -> KeychainResult<Vec<VaultItemMetadata>> {
     let pairs = vec![
         (
-            unsafe { constant_string(kSecClass) },
-            unsafe { constant_string(kSecClassInternetPassword) }.into_CFType(),
+            SecConstant::Class.cf_string(),
+            SecConstant::ClassInternetPassword.cf_string().into_CFType(),
         ),
         (
-            unsafe { constant_string(kSecAttrSecurityDomain) },
+            SecConstant::AttrSecurityDomain.cf_string(),
             string_value(KEYCHAIN_SECURITY_DOMAIN),
         ),
+        (SecConstant::ReturnAttributes.cf_string(), bool_value(true)),
         (
-            unsafe { constant_string(kSecReturnAttributes) },
-            bool_value(true),
-        ),
-        (
-            unsafe { constant_string(kSecMatchLimit) },
-            unsafe { constant_string(kSecMatchLimitAll) }.into_CFType(),
+            SecConstant::MatchLimit.cf_string(),
+            SecConstant::MatchLimitAll.cf_string().into_CFType(),
         ),
     ];
     let query = dictionary(&pairs);
