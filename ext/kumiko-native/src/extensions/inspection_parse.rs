@@ -71,13 +71,13 @@ pub(super) fn parse_extension_for_inspection(
                         Ok(ParsedExtensionAccess {
                             required_permissions: requested
                                 .as_deref()
-                                .map_or_else(Vec::new, |set| permission_strings(set)),
+                                .map_or_else(Vec::new, permission_strings),
                             required_host_patterns: required_patterns
                                 .as_deref()
                                 .map_or_else(Vec::new, |set| match_pattern_strings(set)),
                             optional_permissions: optional
                                 .as_deref()
-                                .map_or_else(Vec::new, |set| permission_strings(set)),
+                                .map_or_else(Vec::new, permission_strings),
                             optional_host_patterns: optional_patterns
                                 .as_deref()
                                 .map_or_else(Vec::new, |set| match_pattern_strings(set)),
