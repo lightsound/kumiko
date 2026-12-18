@@ -1,15 +1,13 @@
 use std::{sync::mpsc, time::Duration};
 
 use block2::RcBlock;
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSArray, NSString};
+use objc2::rc::Retained;
+use objc2_foundation::NSArray;
 
 use super::{
-    EXTENSION_RUNTIME,
-    objc_collections::{array_objects, object_description, set_objects},
-    run_on_main,
+    EXTENSION_RUNTIME, run_on_main,
+    webkit_types::{WebExtensionController, WebExtensionDataRecord},
 };
-use crate::webview::class;
 
 /// Deletes every WebKit data record whose documented unique identifier is the
 /// install record id, using every data type WebKit exposes. The nested
@@ -25,83 +23,59 @@ pub(super) fn remove_extension_data(id: &str) -> Result<String, String> {
                 let _ = sender.send(Err("the extension controller is not initialized".to_owned()));
                 return Ok(());
             };
-            // SAFETY: documented WKWebExtensionController class and instance
-            // data-deletion APIs on the main thread.
-            unsafe {
-                let types: Option<Retained<AnyObject>> = msg_send![
-                    class(c"WKWebExtensionController").expect("checked during runtime setup"),
-                    allExtensionDataTypes
-                ];
-                let Some(types) = types else {
-                    let _ = sender.send(Err("WebKit exposed no extension data types".to_owned()));
-                    return Ok(());
+            let Some(types) = WebExtensionController::all_extension_data_types() else {
+                let _ = sender.send(Err("WebKit exposed no extension data types".to_owned()));
+                return Ok(());
+            };
+            let controller = runtime.controller.clone();
+            let wanted = id_owned.clone();
+            let removal_types = types.clone();
+            let fetched = RcBlock::new(move |records_ptr: *mut NSArray<WebExtensionDataRecord>| {
+                // SAFETY: WebKit's completion contract passes a live
+                // autoreleased NSArray (or null) on the main thread;
+                // retaining keeps it alive for the duration of the block.
+                let Some(records) = (unsafe { Retained::retain(records_ptr) }) else {
+                    let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
+                    return;
                 };
-                let controller = runtime.controller.clone();
-                let wanted = id_owned.clone();
-                let removal_types = types.clone();
-                let fetched = RcBlock::new(move |records_ptr: *mut AnyObject| {
-                    // SAFETY: WebKit's completion contract passes a live
-                    // autoreleased NSArray (or null) on the main thread;
-                    // retaining keeps it alive for the duration of the block.
-                    let Some(records) = Retained::retain(records_ptr) else {
-                        let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
-                        return;
-                    };
-                    // SAFETY: records is a live NSArray of data records on the
-                    // main thread, and every property read below is a
-                    // documented WKWebExtensionDataRecord property.
-                    let (matching, bytes, mut type_names) = {
-                        let objects = array_objects(&records);
-                        let mut matching = Vec::new();
-                        let mut bytes = 0usize;
-                        let mut type_names = Vec::new();
-                        for record in objects {
-                            let unique: Option<Retained<NSString>> = msg_send![&*record, uniqueIdentifier];
-                            if unique.is_none_or(|unique| unique.to_string() != wanted) {
-                                continue;
-                            }
-                            let size: usize = msg_send![&*record, totalSizeInBytes];
-                            bytes = bytes.saturating_add(size);
-                            let contained: Option<Retained<AnyObject>> = msg_send![&*record, containedDataTypes];
-                            if let Some(contained) = contained {
-                                for data_type in set_objects(&contained) {
-                                    type_names.push(object_description(&data_type));
-                                }
-                            }
-                            matching.push(record);
-                        }
-                        (matching, bytes, type_names)
-                    };
-                    if matching.is_empty() {
-                        let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
-                        return;
+                let mut matching: Vec<Retained<WebExtensionDataRecord>> = Vec::new();
+                let mut bytes = 0usize;
+                let mut type_names = Vec::new();
+                for record in records.iter() {
+                    if record
+                        .unique_identifier()
+                        .is_none_or(|unique| unique.to_string() != wanted)
+                    {
+                        continue;
                     }
-                    type_names.sort();
-                    type_names.dedup();
-                    let count = matching.len();
-                    let array = NSArray::from_retained_slice(&matching);
-                    let done_sender = sender.clone();
-                    let keep_alive = (controller.clone(), removal_types.clone());
-                    let done = RcBlock::new(move || {
-                        let _ = &keep_alive;
-                        let _ = done_sender.send(Ok(format!(
-                            "removed {count} WebKit extension data record(s), {bytes} bytes, types: {}",
-                            type_names.join(",")
-                        )));
-                    });
-                    let _: () = msg_send![
-                        &controller,
-                        removeDataOfTypes: &*removal_types,
-                        fromDataRecords: &*array,
-                        completionHandler: &*done
-                    ];
+                    bytes = bytes.saturating_add(record.total_size_in_bytes());
+                    if let Some(contained) = record.contained_data_types() {
+                        for data_type in contained.iter() {
+                            type_names.push(data_type.to_string());
+                        }
+                    }
+                    matching.push(record);
+                }
+                if matching.is_empty() {
+                    let _ = sender.send(Ok("no WebKit extension data record".to_owned()));
+                    return;
+                }
+                type_names.sort();
+                type_names.dedup();
+                let count = matching.len();
+                let array = NSArray::from_retained_slice(&matching);
+                let done_sender = sender.clone();
+                let keep_alive = (controller.clone(), removal_types.clone());
+                let done = RcBlock::new(move || {
+                    let _ = &keep_alive;
+                    let _ = done_sender.send(Ok(format!(
+                        "removed {count} WebKit extension data record(s), {bytes} bytes, types: {}",
+                        type_names.join(",")
+                    )));
                 });
-                let _: () = msg_send![
-                    &runtime.controller,
-                    fetchDataRecordsOfTypes: &*types,
-                    completionHandler: &*fetched
-                ];
-            }
+                controller.remove_data(&removal_types, &array, &done);
+            });
+            runtime.controller.fetch_data_records(&types, &fetched);
             Ok(())
         })
     })?;

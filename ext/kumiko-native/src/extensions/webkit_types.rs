@@ -5,12 +5,13 @@
 
 use std::ops::Deref;
 
+use block2::DynBlock;
 use objc2::{
     MainThreadOnly, extern_class, msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSDictionary, NSError, NSObject, NSSet, NSString, NSURL, NSUUID};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSObject, NSSet, NSString, NSURL, NSUUID};
 
 use crate::webview::class;
 
@@ -58,6 +59,15 @@ extern_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "WKWebExtensionController"]
     pub(super) struct WebExtensionController;
+);
+
+extern_class!(
+    /// The dynamically loaded WKWebExtensionDataRecord class, declared
+    /// locally so its runtime class lookup introduces no WebKit linkage.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WKWebExtensionDataRecord"]
+    pub(super) struct WebExtensionDataRecord;
 );
 
 impl MatchPattern {
@@ -363,5 +373,80 @@ impl WebExtensionController {
             ));
         }
         Ok(())
+    }
+
+    /// The documented `allExtensionDataTypes` class property, read
+    /// defensively as nullable.
+    pub(super) fn all_extension_data_types() -> Option<Retained<NSSet<NSString>>> {
+        let controller_class = class(c"WKWebExtensionController")?;
+        // SAFETY: `controller_class` is the live WKWebExtensionController
+        // class and `allExtensionDataTypes` is its documented class property.
+        unsafe { msg_send![controller_class, allExtensionDataTypes] }
+    }
+
+    /// The documented `fetchDataRecordsOfTypes:completionHandler:` call. The
+    /// completion's records pointer stays a raw pointer so the existing
+    /// null-defensive handling is preserved even though the header declares
+    /// it nonnull.
+    pub(super) fn fetch_data_records(
+        &self,
+        types: &NSSet<NSString>,
+        completion: &DynBlock<dyn Fn(*mut NSArray<WebExtensionDataRecord>)>,
+    ) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `types` is a
+        // live NSSet and `fetchDataRecordsOfTypes:completionHandler:` is the
+        // documented API; the copied completion block is kept alive by
+        // WebKit for the duration of the call.
+        let _: () = unsafe {
+            msg_send![self, fetchDataRecordsOfTypes: types, completionHandler: completion]
+        };
+    }
+
+    /// The documented `removeDataOfTypes:fromDataRecords:completionHandler:`
+    /// call.
+    pub(super) fn remove_data(
+        &self,
+        types: &NSSet<NSString>,
+        records: &NSArray<WebExtensionDataRecord>,
+        completion: &DynBlock<dyn Fn()>,
+    ) {
+        // SAFETY: `self` is a checked WKWebExtensionController, `types` is a
+        // live NSSet, `records` is a live NSArray and
+        // `removeDataOfTypes:fromDataRecords:completionHandler:` is the
+        // documented API; the copied completion block is kept alive by
+        // WebKit for the duration of the call.
+        let _: () = unsafe {
+            msg_send![
+                self,
+                removeDataOfTypes: types,
+                fromDataRecords: records,
+                completionHandler: completion
+            ]
+        };
+    }
+}
+
+impl WebExtensionDataRecord {
+    /// The documented `uniqueIdentifier` property, read defensively as
+    /// nullable.
+    pub(super) fn unique_identifier(&self) -> Option<Retained<NSString>> {
+        // SAFETY: `self` is a checked WKWebExtensionDataRecord and
+        // `uniqueIdentifier` is its documented NSString property.
+        unsafe { msg_send![self, uniqueIdentifier] }
+    }
+
+    /// The documented `totalSizeInBytes` property.
+    pub(super) fn total_size_in_bytes(&self) -> usize {
+        // SAFETY: `self` is a checked WKWebExtensionDataRecord and
+        // `totalSizeInBytes` is its documented NSUInteger property.
+        unsafe { msg_send![self, totalSizeInBytes] }
+    }
+
+    /// The documented `containedDataTypes` property, read defensively as
+    /// nullable.
+    pub(super) fn contained_data_types(&self) -> Option<Retained<NSSet<NSString>>> {
+        // SAFETY: `self` is a checked WKWebExtensionDataRecord and
+        // `containedDataTypes` is its documented NSSet property.
+        unsafe { msg_send![self, containedDataTypes] }
     }
 }
