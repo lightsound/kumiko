@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSModalResponseOK, NSTextField, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSModalResponseOK, NSOpenPanel,
+    NSTextField, NSWindow,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -186,31 +187,16 @@ pub fn open_panel(
     folders: bool,
     completion: &block2::Block<dyn Fn(*mut NSArray<NSURL>)>,
 ) {
-    // SAFETY: NSOpenPanel's documented AppKit API. It is messaged
-    // dynamically because this crate does not enable objc2-app-kit's panel
-    // feature for one class.
-    unsafe {
-        let Some(cls) = objc2::runtime::AnyClass::get(c"NSOpenPanel") else {
-            completion.call((std::ptr::null_mut(),));
-            return;
-        };
-        let panel: Retained<AnyObject> = msg_send![cls, openPanel];
-        let _: () = msg_send![
-            &panel,
-            setAllowsMultipleSelection: objc2::runtime::Bool::new(multiple)
-        ];
-        let _: () = msg_send![
-            &panel,
-            setCanChooseDirectories: objc2::runtime::Bool::new(folders)
-        ];
-        let _: () = msg_send![&panel, setCanChooseFiles: objc2::runtime::Bool::YES];
-        let response: NSModalResponse = msg_send![&panel, runModal];
-        if response == NSModalResponseOK {
-            let urls: Retained<NSArray<NSURL>> = msg_send![&panel, URLs];
-            completion.call((&*urls as *const NSArray<NSURL> as *mut NSArray<NSURL>,));
-        } else {
-            completion.call((std::ptr::null_mut(),));
-        }
+    // NSOpenPanel's documented AppKit API.
+    let panel = NSOpenPanel::openPanel(marker());
+    panel.setAllowsMultipleSelection(multiple);
+    panel.setCanChooseDirectories(folders);
+    panel.setCanChooseFiles(true);
+    if panel.runModal() == NSModalResponseOK {
+        let urls = panel.URLs();
+        completion.call((&*urls as *const NSArray<NSURL> as *mut NSArray<NSURL>,));
+    } else {
+        completion.call((std::ptr::null_mut(),));
     }
 }
 
