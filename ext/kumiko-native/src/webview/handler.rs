@@ -36,7 +36,9 @@ use super::permissions::{PermissionKind, SitePermissions};
 use super::vault::Vault;
 use super::webkit_runtime::{as_view, class, describe};
 use super::webkit_types::{
-    NavigationAction, NavigationResponse, OpenPanelParameters, ScriptMessage, SecurityOrigin,
+    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
+    WKNavigationResponseExt, WKOpenPanelParameters, WKOpenPanelParametersExt, WKScriptMessage,
+    WKScriptMessageExt, WKSecurityOrigin, WKSecurityOriginExt,
 };
 use super::{close_probe, dialogs, popup};
 use crate::extensions;
@@ -74,11 +76,11 @@ fn download_key(object: &AnyObject) -> usize {
 }
 
 /// `(scheme, url)` when this response belongs to the main frame.
-fn main_frame_response_target(response: &NavigationResponse) -> Option<(String, String)> {
+fn main_frame_response_target(response: &WKNavigationResponse) -> Option<(String, String)> {
     if !response.is_for_main_frame() {
         return None;
     }
-    let url = response.response().URL()?;
+    let url = WKNavigationResponseExt::response(response).URL()?;
     let scheme = url.scheme()?.to_string().to_lowercase();
     let absolute = url.absoluteString()?.to_string();
     Some((scheme, absolute))
@@ -145,7 +147,7 @@ define_class!(
 
     impl KumikoWebHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn did_receive_message(&self, _controller: &AnyObject, message: &ScriptMessage) {
+        fn did_receive_message(&self, _controller: &AnyObject, message: &WKScriptMessage) {
             // The weak owner comparison is object identity, not equality: a
             // popup inheriting this user-content controller through WebKit's
             // exact window.open configuration must not post into the tab's
@@ -164,7 +166,7 @@ define_class!(
                 log::warn!("kumiko/webview: ignored script message from an inherited popup bridge");
                 return;
             }
-            let body = message.body();
+            let body = WKScriptMessageExt::body(message);
             // Vault posts carry a password across the page boundary. Every
             // bridge body is therefore zeroized on drop even though only the
             // consumed vault path ever contains secret material; WebKit's own
@@ -210,7 +212,7 @@ define_class!(
         fn decide_policy(
             &self,
             _web: &AnyObject,
-            action: &NavigationAction,
+            action: &WKNavigationAction,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // While a close probe owns this document, no navigation may leave
@@ -227,7 +229,7 @@ define_class!(
             let main_frame = frame
                 .as_ref()
                 .is_some_and(|frame| frame.is_main_frame());
-            let request = action.request();
+            let request = WKNavigationActionExt::request(action);
             let url = request.URL();
             let scheme = url
                 .as_ref()
@@ -298,8 +300,8 @@ define_class!(
                 // The browser-chrome confirmation funnel in TypeScript is the
                 // security boundary. Direct assignments such as location.href
                 // are still filtered here; the macOS harness observes
-                // navigationType -1 for them even though current SDK headers
-                // name only WKNavigationTypeOther = 5.
+                // navigationType -1 for them, which is also the SDK's explicit
+                // WKNavigationTypeOther value.
                 if navigation_type == 0 {
                     self.ivars().cx.emit(
                         "externalNavigation",
@@ -424,7 +426,7 @@ define_class!(
         ) {
             // Full origins are the security boundary here: different schemes
             // or ports on one host must not inherit camera/microphone consent.
-            let origin = SecurityOrigin::cast(origin)
+            let origin = WKSecurityOrigin::cast(origin)
                 .map(geolocation::security_origin_string)
                 .unwrap_or_default();
             let permission_kind = PermissionKind::Media(kind);
@@ -461,7 +463,7 @@ define_class!(
             _frame: &AnyObject,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
-            let origin = SecurityOrigin::cast(origin)
+            let origin = WKSecurityOrigin::cast(origin)
                 .map(geolocation::security_origin_string)
                 .unwrap_or_default();
             let decide = decide.copy();
@@ -481,7 +483,7 @@ define_class!(
         fn run_open_panel(
             &self,
             _web: &AnyObject,
-            parameters: &OpenPanelParameters,
+            parameters: &WKOpenPanelParameters,
             _frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
         ) {
@@ -599,7 +601,7 @@ define_class!(
         fn decide_response(
             &self,
             _web: &AnyObject,
-            response: &NavigationResponse,
+            response: &WKNavigationResponse,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // A response arriving during a close probe belongs to a navigation

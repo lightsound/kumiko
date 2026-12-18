@@ -11,9 +11,11 @@ use objc2::{
 use objc2_app_kit::NSView;
 use objc2_foundation::NSString;
 
-/// A system framework loaded on first use (`dlopen`), so apps that never
-/// show a web view do not pay for it. WebKit is loaded on the main thread:
-/// loading it on a background queue was seen never to return.
+/// A system framework loaded on first use (`dlopen`). The generated WebKit
+/// bindings link WebKit eagerly, so that first-use load is now a harmless
+/// no-op retained while the migration is staged. The main-thread constraint
+/// is preserved: loading WebKit on a background queue was seen never to
+/// return.
 struct Framework {
     path: &'static CStr,
     loaded: OnceLock<bool>,

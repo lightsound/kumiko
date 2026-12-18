@@ -31,8 +31,6 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse, NSPopUpButton,
 };
 use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString};
-
-use super::webkit_types::ScriptMessage;
 use objc2_local_authentication::{LAContext, LAPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -44,6 +42,9 @@ use crate::vault::{
 };
 
 use super::dialogs;
+use super::webkit_types::{
+    WKFrameInfoExt, WKScriptMessage, WKScriptMessageExt, WKSecurityOriginExt,
+};
 
 const MESSAGE_TYPE: &str = "kumiko:vaultSubmit";
 const VAULT_MESSAGE_PREFIX: &str = "kumiko:vault";
@@ -147,7 +148,7 @@ impl Vault {
     pub fn handle_script_message(
         &self,
         web: &AnyObject,
-        message: &ScriptMessage,
+        message: &WKScriptMessage,
         data: &str,
     ) -> bool {
         // Incognito is inert at the boundary. Namespace recognition still has
@@ -1427,7 +1428,7 @@ fn parse_vault_message(data: &str) -> Option<Option<(String, String)>> {
     }
 }
 
-fn main_frame_message(message: &ScriptMessage) -> bool {
+fn main_frame_message(message: &WKScriptMessage) -> bool {
     let Some(frame) = message.frame_info() else {
         return false;
     };
@@ -1435,7 +1436,7 @@ fn main_frame_message(message: &ScriptMessage) -> bool {
 }
 
 fn message_security_origin(
-    message: &ScriptMessage,
+    message: &WKScriptMessage,
 ) -> Result<VaultOrigin, crate::vault::OriginError> {
     // These WebKit-owned fields are the only origin input; message JSON
     // fields are deliberately ignored.
@@ -1445,13 +1446,17 @@ fn message_security_origin(
     let Some(origin) = frame.security_origin() else {
         return Err(crate::vault::OriginError::Invalid);
     };
-    let Some(protocol) = origin.protocol() else {
+    let Some(protocol) = WKSecurityOriginExt::protocol(&*origin) else {
         return Err(crate::vault::OriginError::Invalid);
     };
-    let Some(host) = origin.host() else {
+    let Some(host) = WKSecurityOriginExt::host(&*origin) else {
         return Err(crate::vault::OriginError::Invalid);
     };
-    origin_from_security_origin(&protocol.to_string(), &host.to_string(), origin.port())
+    origin_from_security_origin(
+        &protocol.to_string(),
+        &host.to_string(),
+        WKSecurityOriginExt::port(&*origin),
+    )
 }
 
 fn command_origin(args: &JsonValue) -> Option<VaultOrigin> {

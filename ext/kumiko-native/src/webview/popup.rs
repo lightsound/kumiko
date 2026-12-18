@@ -31,7 +31,10 @@ use objc2_foundation::{
 use serde_json::json;
 
 use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
-use super::webkit_types::{NavigationAction, WindowFeatures};
+use super::webkit_types::{
+    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKWindowFeatures,
+    WKWindowFeaturesExt,
+};
 use super::{as_view, class, close_probe, web_url, webkit};
 
 thread_local! {
@@ -179,7 +182,7 @@ define_class!(
         fn decide_policy(
             &self,
             web: &AnyObject,
-            action: &NavigationAction,
+            action: &WKNavigationAction,
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             // The close guard freezes the document exactly as it does in the
@@ -196,7 +199,7 @@ define_class!(
             let main_frame = frame
                 .as_ref()
                 .is_some_and(|frame| frame.is_main_frame());
-            let request = action.request();
+            let request = WKNavigationActionExt::request(action);
             let url = request.URL();
             let scheme = url
                 .as_ref()
@@ -274,8 +277,8 @@ define_class!(
             &self,
             web: &AnyObject,
             config: &AnyObject,
-            action: &NavigationAction,
-            features: &WindowFeatures,
+            action: &WKNavigationAction,
+            features: &WKWindowFeatures,
         ) -> *mut AnyObject {
             if self.ivars().close_token.get().is_some() {
                 return std::ptr::null_mut();
@@ -454,11 +457,10 @@ impl KumikoPopupHandler {
 
 /// Extracts the request URL WebKit intended for the popup.
 pub(super) fn action_url(action: &AnyObject) -> String {
-    let Some(action) = NavigationAction::cast(action) else {
+    let Some(action) = WKNavigationAction::cast(action) else {
         return String::new();
     };
-    action
-        .request()
+    WKNavigationActionExt::request(action)
         .URL()
         .and_then(|u| u.absoluteString())
         .map(|s| s.to_string())
@@ -537,12 +539,12 @@ fn primary_screen_height() -> Option<f64> {
 /// The popup content rectangle and whether windowFeatures supplied a screen
 /// position. Width and height default to a conventional OAuth popup size.
 fn popup_frame(features: &AnyObject) -> (NSRect, NSSize, bool) {
-    let features = WindowFeatures::cast(features);
+    let features = WKWindowFeatures::cast(features);
     let (feature_width, feature_height, feature_x, feature_y) = (
-        finite_feature_number(features.and_then(|f| f.width())),
-        finite_feature_number(features.and_then(|f| f.height())),
-        finite_feature_number(features.and_then(|f| f.x())),
-        finite_feature_number(features.and_then(|f| f.y())),
+        finite_feature_number(features.and_then(WKWindowFeaturesExt::width)),
+        finite_feature_number(features.and_then(WKWindowFeaturesExt::height)),
+        finite_feature_number(features.and_then(WKWindowFeaturesExt::x)),
+        finite_feature_number(features.and_then(WKWindowFeaturesExt::y)),
     );
     let width = feature_width.unwrap_or(600.0).clamp(1.0, 10_000.0);
     let height = feature_height.unwrap_or(700.0).clamp(1.0, 10_000.0);

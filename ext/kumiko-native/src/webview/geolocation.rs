@@ -25,7 +25,10 @@ use objc2_foundation::{NSArray, NSBundle, NSDate, NSError, NSObject, NSObjectPro
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
-use super::webkit_types::{Location, LocationManager, ScriptMessage, SecurityOrigin};
+use super::webkit_types::{
+    Location, LocationManager, WKFrameInfoExt, WKScriptMessage, WKScriptMessageExt,
+    WKSecurityOrigin, WKSecurityOriginExt,
+};
 use super::{class, dialogs, evaluate_javascript};
 
 /// The caps applied to untrusted page options. They are deliberately generous:
@@ -407,7 +410,7 @@ impl Geolocation {
     pub fn handle_script_message(
         &self,
         web: &AnyObject,
-        message: &ScriptMessage,
+        message: &WKScriptMessage,
         data: &str,
     ) -> bool {
         let Ok(value) = serde_json::from_str::<JsonValue>(data) else {
@@ -1107,16 +1110,14 @@ fn timeout_request(inner: &Rc<GeoInner>, id: u32, generation: u64) {
 /// Canonical `scheme://host[:port]` text of WebKit's documented
 /// WKSecurityOrigin object. The JSON body of a page message is page controlled
 /// and is never consulted for this key.
-pub(super) fn security_origin_string(origin: &SecurityOrigin) -> String {
-    let protocol = origin
-        .protocol()
+pub(super) fn security_origin_string(origin: &WKSecurityOrigin) -> String {
+    let protocol = WKSecurityOriginExt::protocol(origin)
         .map(|value| value.to_string().to_lowercase())
         .unwrap_or_default();
-    let host = origin
-        .host()
+    let host = WKSecurityOriginExt::host(origin)
         .map(|value| value.to_string().to_lowercase())
         .unwrap_or_default();
-    let port = origin.port();
+    let port = WKSecurityOriginExt::port(origin);
     if protocol.is_empty() {
         return String::new();
     }
@@ -1137,7 +1138,7 @@ pub(super) fn security_origin_string(origin: &SecurityOrigin) -> String {
 }
 
 /// The origin WebKit attributes to the script message through its frameInfo.
-pub(super) fn script_message_origin(message: &ScriptMessage) -> String {
+pub(super) fn script_message_origin(message: &WKScriptMessage) -> String {
     let Some(frame) = message.frame_info() else {
         return String::new();
     };

@@ -20,6 +20,45 @@ nsh-platform-apple = "0.10.1"
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
+    "block2",
+    "objc2-app-kit",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationResponse",
+    "WKNavigationDelegate",
+    "WKUIDelegate",
+    "WKFrameInfo",
+    "WKSecurityOrigin",
+    "WKWindowFeatures",
+    "WKOpenPanelParameters",
+    "WKDownload",
+    "WKDownloadDelegate",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKProcessPool",
+    "WKWebsiteDataStore",
+    "WKPreferences",
+    "WKContentWorld",
+    "WKWebpagePreferences",
+    "WKBackForwardList",
+    "WKBackForwardListItem",
+    "WKError",
+    "WKWebExtension",
+    "WKWebExtensionContext",
+    "WKWebExtensionController",
+    "WKWebExtensionControllerConfiguration",
+    "WKWebExtensionDataRecord",
+    "WKWebExtensionMatchPattern",
+    "WKWebExtensionPermission",
+    "WKWebExtensionDataType",
+] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 serde = { version = "1.0.230", features = ["derive"] }

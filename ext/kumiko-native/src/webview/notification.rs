@@ -23,7 +23,7 @@ use objc2::runtime::AnyObject;
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
-use super::webkit_types::ScriptMessage;
+use super::webkit_types::WKScriptMessage;
 use super::{dialogs, evaluate_javascript, geolocation};
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -84,7 +84,7 @@ impl WebNotifications {
     pub fn handle_script_message(
         &self,
         web: &AnyObject,
-        message: &ScriptMessage,
+        message: &WKScriptMessage,
         data: &str,
         cx: &ComponentContext,
     ) -> bool {
