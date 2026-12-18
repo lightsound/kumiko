@@ -28,7 +28,7 @@ use super::downloads::Downloads;
 use super::geolocation::{self, Geolocation};
 use super::navigation_policy::{
     admit_window_creation, blocks_top_level_scheme, bridge_message_opens_tab, file_credit_key,
-    insecure_exception_key,
+    insecure_exception_key, main_frame_response_target,
 };
 use super::navigation_state::{extension_property_bits, navigation_state, web_url};
 use super::notification::WebNotifications;
@@ -73,17 +73,6 @@ fn error_failing_url(error: &AnyObject) -> Option<String> {
 /// The identity of a native object (a navigation) in a map.
 fn download_key(object: &AnyObject) -> usize {
     object as *const AnyObject as usize
-}
-
-/// `(scheme, url)` when this response belongs to the main frame.
-fn main_frame_response_target(response: &WKNavigationResponse) -> Option<(String, String)> {
-    if !response.is_for_main_frame() {
-        return None;
-    }
-    let url = WKNavigationResponseExt::response(response).URL()?;
-    let scheme = url.scheme()?.to_string().to_lowercase();
-    let absolute = url.absoluteString()?.to_string();
-    Some((scheme, absolute))
 }
 
 pub(super) struct KumikoWebIvars {
@@ -506,7 +495,7 @@ define_class!(
             &self,
             web: &AnyObject,
             message: &NSString,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn()>,
         ) {
             // JavaScript dialogs must never appear while a close probe owns
@@ -517,7 +506,7 @@ define_class!(
                 complete.call(());
                 return;
             }
-            dialogs::java_script_alert(web, &message.to_string(), complete);
+            dialogs::java_script_alert(web, frame, &message.to_string(), complete);
         }
 
         /// `confirm()`: a sheet whose answer is true only for OK.
@@ -526,14 +515,14 @@ define_class!(
             &self,
             web: &AnyObject,
             message: &NSString,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn(Bool)>,
         ) {
             if self.ivars().close_guard.get().is_some() {
                 complete.call((Bool::NO,));
                 return;
             }
-            dialogs::java_script_confirm(web, &message.to_string(), complete);
+            dialogs::java_script_confirm(web, frame, &message.to_string(), complete);
         }
 
         /// `prompt()`: a sheet with a text field; cancel answers `nil`.
@@ -543,7 +532,7 @@ define_class!(
             web: &AnyObject,
             prompt: &NSString,
             default_text: Option<&NSString>,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut NSString)>,
         ) {
             if self.ivars().close_guard.get().is_some() {
@@ -552,6 +541,7 @@ define_class!(
             }
             dialogs::java_script_prompt(
                 web,
+                frame,
                 &prompt.to_string(),
                 &default_text.map(|text| text.to_string()).unwrap_or_default(),
                 complete,
@@ -640,7 +630,11 @@ define_class!(
                 self.ivars().downloading.borrow_mut().insert(navigation);
             }
             // WKNavigationResponsePolicyCancel = 0, Allow = 1, Download = 2.
-            decide.call((if download { 2 } else { response.can_show_mime_type() as isize },));
+            decide.call((if download {
+                2
+            } else {
+                WKNavigationResponseExt::can_show_mime_type(response) as isize
+            },));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]

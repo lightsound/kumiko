@@ -15,6 +15,8 @@ use std::{
 use nsh_core::JsonValue;
 use objc2_foundation::{NSString, NSURL};
 
+use super::webkit_types::{WKNavigationResponse, WKNavigationResponseExt};
+
 /// Normalizes and keys one insecure TLS exception. HTTPS's default port is
 /// implicit in the key; non-default ports are included. IPv6 brackets written
 /// by URL APIs are removed because protection-space hosts are unbracketed.
@@ -83,6 +85,64 @@ pub(super) fn blocks_top_level_scheme(scheme: &str, url: &str) -> bool {
                 .next()
                 .unwrap_or(url)
                 .eq_ignore_ascii_case("about:blank"))
+}
+
+/// `(scheme, url)` when this response belongs to the main frame. Every
+/// response-object accessor is an explicit trait invocation: `response` is a
+/// single-word generated inherent accessor as well, and method syntax would
+/// silently bypass kumiko's nullable defense.
+pub(super) fn main_frame_response_target(
+    response: &WKNavigationResponse,
+) -> Option<(String, String)> {
+    if !WKNavigationResponseExt::is_for_main_frame(response) {
+        return None;
+    }
+    let inner = WKNavigationResponseExt::response(response)?;
+    let url = inner.URL()?;
+    let scheme = url.scheme()?.to_string().to_lowercase();
+    let absolute = url.absoluteString()?.to_string();
+    Some((scheme, absolute))
+}
+
+/// The response-policy outcome of a popup. Downloads intentionally have no
+/// allow outcome here: popup download adoption is a separate product decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PopupResponseDecision {
+    CancelCloseProbe,
+    CancelDangerousScheme,
+    CancelDownload,
+    CancelUnshowable,
+    Allow,
+}
+
+/// Pure popup response policy. The close probe wins first, then the final
+/// response URL revalidates the same dangerous top-level scheme boundary as
+/// the navigation action. A showable blob response follows the ordinary
+/// allow path: unlike a tab, a popup's initial document is itself commonly a
+/// blob, and the popup action policy is the narrow admission boundary for
+/// blob navigations. Every unshowable response and every response WebKit
+/// classifies as a download/attachment is cancelled instead.
+pub(super) fn popup_response_decision(
+    close_guarded: bool,
+    response_target: Option<(&str, &str)>,
+    can_show_mime_type: bool,
+    would_download: bool,
+) -> PopupResponseDecision {
+    if close_guarded {
+        return PopupResponseDecision::CancelCloseProbe;
+    }
+    if let Some((scheme, url)) = response_target
+        && blocks_top_level_scheme(scheme, url)
+    {
+        return PopupResponseDecision::CancelDangerousScheme;
+    }
+    if would_download {
+        return PopupResponseDecision::CancelDownload;
+    }
+    if !can_show_mime_type {
+        return PopupResponseDecision::CancelUnshowable;
+    }
+    PopupResponseDecision::Allow
 }
 
 /// The canonical comparison key of a local file URL. Query and fragment
@@ -189,8 +249,9 @@ pub(super) fn js_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        WINDOW_CREATION_BURST_WINDOW, admit_window_creation_at, blocks_top_level_scheme,
-        bridge_message_opens_tab, file_credit_key, insecure_exception_key,
+        PopupResponseDecision, WINDOW_CREATION_BURST_WINDOW, admit_window_creation_at,
+        blocks_top_level_scheme, bridge_message_opens_tab, file_credit_key, insecure_exception_key,
+        popup_response_decision,
     };
     use std::{collections::VecDeque, time::Duration, time::Instant};
 
@@ -241,6 +302,91 @@ mod tests {
         ] {
             assert!(!blocks_top_level_scheme(scheme, url), "{scheme} {url}");
         }
+    }
+
+    #[test]
+    fn popup_response_close_probe_cancellation_wins() {
+        // Even a dangerous-scheme download-like response is a close-guard
+        // cancellation first: no later policy may render or adopt it.
+        assert_eq!(
+            popup_response_decision(
+                true,
+                Some(("data", "data:application/octet-stream;base64,AA==")),
+                false,
+                true,
+            ),
+            PopupResponseDecision::CancelCloseProbe
+        );
+    }
+
+    #[test]
+    fn popup_response_revalidates_dangerous_top_level_schemes() {
+        for (scheme, url) in [
+            ("data", "data:text/html,<h1>x</h1>"),
+            ("javascript", "javascript:alert(1)"),
+            ("about", "about:srcdoc"),
+        ] {
+            assert_eq!(
+                popup_response_decision(false, Some((scheme, url)), true, false),
+                PopupResponseDecision::CancelDangerousScheme,
+                "{scheme} {url}"
+            );
+        }
+        assert_eq!(
+            popup_response_decision(false, Some(("about", "about:blank#fragment")), true, false,),
+            PopupResponseDecision::Allow
+        );
+    }
+
+    #[test]
+    fn popup_response_allows_showable_blob_but_never_downloads() {
+        // This is the deliberate popup difference from tab policy: blob
+        // documents are the normal representation of a window.open popup, so
+        // a showable non-download blob response is ordinary content there.
+        assert_eq!(
+            popup_response_decision(
+                false,
+                Some(("blob", "blob:https://example.com/id")),
+                true,
+                false,
+            ),
+            PopupResponseDecision::Allow
+        );
+        assert_eq!(
+            popup_response_decision(
+                false,
+                Some(("blob", "blob:https://example.com/id")),
+                true,
+                true,
+            ),
+            PopupResponseDecision::CancelDownload
+        );
+        assert_eq!(
+            popup_response_decision(
+                false,
+                Some(("https", "https://example.com/attachment")),
+                true,
+                true,
+            ),
+            PopupResponseDecision::CancelDownload
+        );
+    }
+
+    #[test]
+    fn popup_response_cancels_unshowable_content_instead_of_downloading_it() {
+        assert_eq!(
+            popup_response_decision(
+                false,
+                Some(("https", "https://example.com/binary")),
+                false,
+                false,
+            ),
+            PopupResponseDecision::CancelUnshowable
+        );
+        assert_eq!(
+            popup_response_decision(false, Some(("https", "https://example.com/")), true, false,),
+            PopupResponseDecision::Allow
+        );
     }
 
     #[test]

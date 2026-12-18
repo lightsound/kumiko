@@ -22,7 +22,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
+    NSBackingStoreType, NSScreen, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSKeyValueObservingOptions, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -30,10 +30,13 @@ use objc2_foundation::{
 };
 use serde_json::json;
 
-use super::navigation_policy::{admit_window_creation, blocks_top_level_scheme};
+use super::navigation_policy::{
+    PopupResponseDecision, admit_window_creation, blocks_top_level_scheme,
+    main_frame_response_target, popup_response_decision,
+};
 use super::webkit_types::{
-    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKWindowFeatures,
-    WKWindowFeaturesExt,
+    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
+    WKNavigationResponseExt, WKWindowFeatures, WKWindowFeaturesExt,
 };
 use super::{as_view, class, close_probe, web_url, webkit};
 
@@ -253,6 +256,15 @@ define_class!(
                     return;
                 }
             }
+            // A download attribute is a would-be download too. Cancelling it
+            // here is part of the same deliberate fail-closed boundary as the
+            // response policy below; in particular, the same-popup
+            // target=_blank rewrite must never launder it into an ordinary load.
+            if nsh_platform_apple::web_download::should_download(action) {
+                log::warn!("kumiko/webview popup cancelled download navigation action");
+                decide.call((0isize,));
+                return;
+            }
             // v1 choice: a link with target=_blank inside a popup is loaded in
             // that same popup. Loading it explicitly is needed because its
             // target frame is nil; merely allowing the action would ask
@@ -269,6 +281,50 @@ define_class!(
             }
             // WKNavigationActionPolicyAllow = 1.
             decide.call((1isize,));
+        }
+
+        /// Navigation responses revalidate the final response target after
+        /// redirects. Popups deliberately fail closed for every would-be
+        /// download: they have no owner-scoped download transport, and whether
+        /// one should adopt popup downloads is a product decision pending
+        /// outside this hardening slice. `Download` is therefore never an
+        /// answer here, even for attachments or MIME types WebKit cannot show.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _web: &AnyObject,
+            response: &WKNavigationResponse,
+            decide: &block2::Block<dyn Fn(isize)>,
+        ) {
+            let close_guarded = self.ivars().close_token.get().is_some();
+            let response_target = main_frame_response_target(response);
+            let target = response_target
+                .as_ref()
+                .map(|(scheme, url)| (scheme.as_str(), url.as_str()));
+            let can_show = WKNavigationResponseExt::can_show_mime_type(response);
+            let would_download = nsh_platform_apple::web_download::is_download(response);
+            let decision = popup_response_decision(close_guarded, target, can_show, would_download);
+            match decision {
+                PopupResponseDecision::CancelCloseProbe | PopupResponseDecision::Allow => {}
+                PopupResponseDecision::CancelDangerousScheme => {
+                    if let Some((scheme, _)) = target {
+                        log::warn!("kumiko/webview popup blocked top-level {scheme} response");
+                    }
+                }
+                PopupResponseDecision::CancelDownload => {
+                    log::warn!("kumiko/webview popup cancelled download or attachment response");
+                }
+                PopupResponseDecision::CancelUnshowable => {
+                    log::warn!("kumiko/webview popup cancelled unshowable response");
+                }
+            }
+            // WKNavigationResponsePolicyCancel = 0, Allow = 1. Policy value 2
+            // (Download) is intentionally never produced in a popup.
+            decide.call((if decision == PopupResponseDecision::Allow {
+                1isize
+            } else {
+                0isize
+            },));
         }
 
         /// Nested `window.open` receives the same real-popup treatment.
@@ -318,14 +374,14 @@ define_class!(
             &self,
             web: &AnyObject,
             message: &NSString,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn()>,
         ) {
             if self.ivars().close_token.get().is_some() {
                 complete.call(());
                 return;
             }
-            super::dialogs::java_script_alert(web, &message.to_string(), complete);
+            super::dialogs::java_script_alert(web, frame, &message.to_string(), complete);
         }
 
         /// `confirm()`: a sheet whose answer is true only for OK.
@@ -334,14 +390,14 @@ define_class!(
             &self,
             web: &AnyObject,
             message: &NSString,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn(Bool)>,
         ) {
             if self.ivars().close_token.get().is_some() {
                 complete.call((Bool::NO,));
                 return;
             }
-            super::dialogs::java_script_confirm(web, &message.to_string(), complete);
+            super::dialogs::java_script_confirm(web, frame, &message.to_string(), complete);
         }
 
         /// `prompt()`: a sheet with a text field; cancel answers `nil`.
@@ -351,7 +407,7 @@ define_class!(
             web: &AnyObject,
             prompt: &NSString,
             default_text: Option<&NSString>,
-            _frame: &AnyObject,
+            frame: &AnyObject,
             complete: &block2::Block<dyn Fn(*mut NSString)>,
         ) {
             if self.ivars().close_token.get().is_some() {
@@ -360,6 +416,7 @@ define_class!(
             }
             super::dialogs::java_script_prompt(
                 web,
+                frame,
                 &prompt.to_string(),
                 &default_text.map(|text| text.to_string()).unwrap_or_default(),
                 complete,
@@ -523,41 +580,199 @@ fn finite_feature_number(object: Option<Retained<AnyObject>>) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn primary_screen_height() -> Option<f64> {
-    // SAFETY: NSScreen's documented screens array, firstObject and frame
-    // properties. The first screen is the primary display whose top-left web
-    // coordinates window.open uses; mainScreen would follow the key window
-    // instead and would convert positions wrongly on a secondary display.
-    unsafe {
-        let screens: Option<Retained<AnyObject>> = msg_send![class(c"NSScreen")?, screens];
-        let screen: Option<Retained<AnyObject>> = msg_send![&*screens?, firstObject];
-        let frame: NSRect = msg_send![&*screen?, frame];
-        Some(frame.origin.y + frame.size.height)
+const DEFAULT_POPUP_WIDTH: f64 = 600.0;
+const DEFAULT_POPUP_HEIGHT: f64 = 700.0;
+const MIN_POPUP_WIDTH: f64 = 240.0;
+const MIN_POPUP_HEIGHT: f64 = 120.0;
+const MAX_POPUP_DIMENSION: f64 = 10_000.0;
+const MIN_VISIBLE_INTERSECTION_WIDTH: f64 = 100.0;
+const MIN_VISIBLE_INTERSECTION_HEIGHT: f64 = 60.0;
+/// A popup may overflow one screen substantially (for example because the
+/// user keeps windows across a multi-display boundary), but dimensions more
+/// than twice every visible screen frame are not a meaningful fit. This is a
+/// deliberately coarse abuse margin, not an attempt to enforce exact screen
+/// geometry: grossly oversized requests lose only their page-chosen position
+/// and fall back to AppKit cascading.
+const POPUP_SCREEN_FIT_FACTOR: f64 = 2.0;
+const NOMINAL_POPUP_LEFT: f64 = 100.0;
+const NOMINAL_POPUP_TOP: f64 = 100.0;
+const FALLBACK_PRIMARY_TOP: f64 = 1_000.0;
+
+/// A rectangle in AppKit screen coordinates, expressed without AppKit types
+/// so the popup placement decision is unit-testable pure logic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LogicalRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PopupFeatureValues {
+    width: Option<f64>,
+    height: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
+}
+
+/// The initial content rectangle and whether the page supplied a position
+/// that survived validation. `positioned == false` means the position was
+/// dropped entirely and the window must cascade rather than use either
+/// coordinate from the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PopupGeometry {
+    frame: LogicalRect,
+    positioned: bool,
+}
+
+fn finite_feature(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite())
+}
+
+fn edges_are_finite(rect: LogicalRect) -> bool {
+    rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && (rect.x + rect.width).is_finite()
+        && (rect.y + rect.height).is_finite()
+}
+
+fn usable_visible_frame(rect: LogicalRect) -> bool {
+    edges_are_finite(rect) && rect.width > 0.0 && rect.height > 0.0
+}
+
+fn meaningful_intersection(frame: LogicalRect, screen: LogicalRect) -> bool {
+    if !edges_are_finite(frame) || !usable_visible_frame(screen) {
+        return false;
+    }
+    let width = (frame.x + frame.width).min(screen.x + screen.width) - frame.x.max(screen.x);
+    let height = (frame.y + frame.height).min(screen.y + screen.height) - frame.y.max(screen.y);
+    width >= MIN_VISIBLE_INTERSECTION_WIDTH && height >= MIN_VISIBLE_INTERSECTION_HEIGHT
+}
+
+fn fits_any_screen(width: f64, height: f64, screens: &[LogicalRect]) -> bool {
+    screens.iter().copied().any(|screen| {
+        usable_visible_frame(screen)
+            && width <= screen.width * POPUP_SCREEN_FIT_FACTOR
+            && height <= screen.height * POPUP_SCREEN_FIT_FACTOR
+    })
+}
+
+fn position_is_meaningfully_visible(frame: LogicalRect, screens: &[LogicalRect]) -> bool {
+    edges_are_finite(frame)
+        && fits_any_screen(frame.width, frame.height, screens)
+        && screens
+            .iter()
+            .copied()
+            .any(|screen| meaningful_intersection(frame, screen))
+}
+
+/// Pure popup placement policy. Widths below 240 px and heights below 120 px
+/// clamp upward rather than failing: the page receives a more visible window,
+/// never a smaller or rejected one. A position exists only when both web
+/// coordinates are finite; a single coordinate is not a position. The
+/// resulting AppKit frame must overlap at least one visible screen frame by
+/// at least 100 x 60 px and must not grossly exceed every screen. Otherwise
+/// the page-chosen position is dropped entirely in favor of cascading.
+fn decide_popup_geometry(
+    features: PopupFeatureValues,
+    primary_screen_top: f64,
+    visible_screens: &[LogicalRect],
+) -> PopupGeometry {
+    let feature_width = finite_feature(features.width);
+    let feature_height = finite_feature(features.height);
+    let feature_x = finite_feature(features.x);
+    let feature_y = finite_feature(features.y);
+    let width = feature_width
+        .unwrap_or(DEFAULT_POPUP_WIDTH)
+        .clamp(MIN_POPUP_WIDTH, MAX_POPUP_DIMENSION);
+    let height = feature_height
+        .unwrap_or(DEFAULT_POPUP_HEIGHT)
+        .clamp(MIN_POPUP_HEIGHT, MAX_POPUP_DIMENSION);
+    let primary_screen_top = if primary_screen_top.is_finite() {
+        primary_screen_top
+    } else {
+        FALLBACK_PRIMARY_TOP
+    };
+    let requested_position = feature_x.zip(feature_y);
+    // Web window coordinates are top-left based, while an NSRect origin is
+    // bottom-left based. Missing or rejected coordinates use a stable nominal
+    // position; fully unpositioned windows are cascaded after creation.
+    let (x, top) = requested_position.unwrap_or((NOMINAL_POPUP_LEFT, NOMINAL_POPUP_TOP));
+    let y = primary_screen_top - top - height;
+    let requested_frame = LogicalRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let positioned = requested_position.is_some()
+        && position_is_meaningfully_visible(requested_frame, visible_screens);
+    // A rejected position is dropped as a whole before the window exists:
+    // even the initial hidden rectangle must not carry one coordinate into
+    // AppKit's cascade calculation.
+    let frame = if positioned {
+        requested_frame
+    } else {
+        LogicalRect {
+            x: NOMINAL_POPUP_LEFT,
+            y: primary_screen_top - NOMINAL_POPUP_TOP - height,
+            width,
+            height,
+        }
+    };
+    PopupGeometry { frame, positioned }
+}
+
+/// Reads the primary-screen inversion anchor and every visible frame exactly
+/// once at popup creation. `screens` ordering is AppKit's documented primary
+/// screen first; `mainScreen` would follow the key window and invert web
+/// coordinates against the wrong display on secondary-screen setups.
+fn screen_geometry(mtm: MainThreadMarker) -> (f64, Vec<LogicalRect>) {
+    let screens = NSScreen::screens(mtm);
+    let mut primary_top = None;
+    let mut visible = Vec::with_capacity(screens.len());
+    for (index, screen) in screens.iter().enumerate() {
+        if index == 0 {
+            let frame = screen.frame();
+            let top = frame.origin.y + frame.size.height;
+            primary_top = top.is_finite().then_some(top);
+        }
+        let frame = screen.visibleFrame();
+        visible.push(LogicalRect {
+            x: frame.origin.x,
+            y: frame.origin.y,
+            width: frame.size.width,
+            height: frame.size.height,
+        });
+    }
+    (primary_top.unwrap_or(FALLBACK_PRIMARY_TOP), visible)
+}
+
+fn feature_values(features: &AnyObject) -> PopupFeatureValues {
+    let features = WKWindowFeatures::cast(features);
+    PopupFeatureValues {
+        width: finite_feature_number(features.and_then(WKWindowFeaturesExt::width)),
+        height: finite_feature_number(features.and_then(WKWindowFeaturesExt::height)),
+        x: finite_feature_number(features.and_then(WKWindowFeaturesExt::x)),
+        y: finite_feature_number(features.and_then(WKWindowFeaturesExt::y)),
     }
 }
 
 /// The popup content rectangle and whether windowFeatures supplied a screen
-/// position. Width and height default to a conventional OAuth popup size.
-fn popup_frame(features: &AnyObject) -> (NSRect, NSSize, bool) {
-    let features = WKWindowFeatures::cast(features);
-    let (feature_width, feature_height, feature_x, feature_y) = (
-        finite_feature_number(features.and_then(WKWindowFeaturesExt::width)),
-        finite_feature_number(features.and_then(WKWindowFeaturesExt::height)),
-        finite_feature_number(features.and_then(WKWindowFeaturesExt::x)),
-        finite_feature_number(features.and_then(WKWindowFeaturesExt::y)),
-    );
-    let width = feature_width.unwrap_or(600.0).clamp(1.0, 10_000.0);
-    let height = feature_height.unwrap_or(700.0).clamp(1.0, 10_000.0);
-    let positioned = feature_x.is_some() || feature_y.is_some();
-    let screen_height = primary_screen_height().unwrap_or(1_000.0);
-    // Web window coordinates are top-left based, while an NSRect origin is
-    // bottom-left based. Missing coordinates use a stable nominal position;
-    // fully unspecified windows are cascaded after creation instead.
-    let x = feature_x.unwrap_or(100.0);
-    let top = feature_y.unwrap_or(100.0);
-    let y = screen_height - top - height;
-    let size = NSSize::new(width, height);
-    (NSRect::new(NSPoint::new(x, y), size), size, positioned)
+/// position that passed the visibility policy.
+fn popup_frame(features: &AnyObject, mtm: MainThreadMarker) -> (NSRect, NSSize, bool) {
+    let (primary_top, visible_screens) = screen_geometry(mtm);
+    let geometry = decide_popup_geometry(feature_values(features), primary_top, &visible_screens);
+    let frame = geometry.frame;
+    let size = NSSize::new(frame.width, frame.height);
+    (
+        NSRect::new(NSPoint::new(frame.x, frame.y), size),
+        size,
+        geometry.positioned,
+    )
 }
 
 /// Creates, displays and registers one real popup. The configuration object
@@ -581,7 +796,7 @@ pub(super) fn create(
         next.set(id.saturating_add(1));
         id
     });
-    let (content_rect, content_size, positioned) = popup_frame(features);
+    let (content_rect, content_size, positioned) = popup_frame(features, mtm);
     let web_frame = NSRect::new(NSPoint::new(0.0, 0.0), content_size);
     let handler = KumikoPopupHandler::new(mtm, id, events.clone(), &url, window_creations);
     let observer = KumikoPopupObserver::new(mtm, &handler);
@@ -984,4 +1199,152 @@ fn teardown(id: usize, close_window: bool) {
         let mtm = MainThreadMarker::new().expect("main queue");
         drop(pending.into_inner(mtm));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DEFAULT_POPUP_HEIGHT, DEFAULT_POPUP_WIDTH, LogicalRect, PopupFeatureValues,
+        decide_popup_geometry,
+    };
+
+    const SCREEN: LogicalRect = LogicalRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1_440.0,
+        height: 900.0,
+    };
+
+    fn features(
+        width: Option<f64>,
+        height: Option<f64>,
+        x: Option<f64>,
+        y: Option<f64>,
+    ) -> PopupFeatureValues {
+        PopupFeatureValues {
+            width,
+            height,
+            x,
+            y,
+        }
+    }
+
+    fn geometry(features: PopupFeatureValues) -> super::PopupGeometry {
+        decide_popup_geometry(features, 900.0, &[SCREEN])
+    }
+
+    #[test]
+    fn popup_sizes_clamp_up_to_security_floors_and_stay_finite() {
+        let tiny = geometry(features(Some(1.0), Some(1.0), None, None));
+        assert_eq!(tiny.frame.width, 240.0);
+        assert_eq!(tiny.frame.height, 120.0);
+        assert!(tiny.frame.x.is_finite() && tiny.frame.y.is_finite());
+
+        // Negative dimensions are below the floor, so the same upward clamp
+        // applies; the page never gets a smaller key-bearing window.
+        let negative = geometry(features(Some(-500.0), Some(-1.0), None, None));
+        assert_eq!(negative.frame.width, 240.0);
+        assert_eq!(negative.frame.height, 120.0);
+
+        // Huge finite dimensions retain the pre-existing finite upper cap.
+        let huge = geometry(features(Some(1.0e9), Some(1.0e9), None, None));
+        assert_eq!(huge.frame.width, 10_000.0);
+        assert_eq!(huge.frame.height, 10_000.0);
+
+        // Non-finite feature input is missing input and therefore receives
+        // the ordinary OAuth defaults rather than a clamp artifact.
+        let nonfinite = geometry(features(Some(f64::NAN), Some(f64::INFINITY), None, None));
+        assert_eq!(nonfinite.frame.width, DEFAULT_POPUP_WIDTH);
+        assert_eq!(nonfinite.frame.height, DEFAULT_POPUP_HEIGHT);
+    }
+
+    #[test]
+    fn real_harness_popup_geometry_is_unaffected() {
+        // The real harness opens 420 x 360 popups at left=80, top=90. Those
+        // values are comfortably inside every constraint and must remain exact.
+        let geometry = geometry(features(Some(420.0), Some(360.0), Some(80.0), Some(90.0)));
+        assert!(geometry.positioned);
+        assert_eq!(
+            geometry.frame,
+            LogicalRect {
+                x: 80.0,
+                y: 450.0,
+                width: 420.0,
+                height: 360.0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_single_coordinate_is_not_a_position_and_is_dropped_entirely() {
+        for (x, y) in [(Some(80.0), None), (None, Some(90.0))] {
+            let geometry = geometry(features(Some(420.0), Some(360.0), x, y));
+            assert!(!geometry.positioned);
+            assert_eq!(geometry.frame.x, 100.0);
+            assert_eq!(geometry.frame.y, 440.0);
+        }
+    }
+
+    #[test]
+    fn offscreen_and_zero_overlap_positions_fall_back_to_cascading() {
+        for x in [5_000.0, -420.0] {
+            let geometry = geometry(features(Some(420.0), Some(360.0), Some(x), Some(0.0)));
+            assert!(!geometry.positioned, "x={x}");
+            assert_eq!(geometry.frame.x, 100.0);
+        }
+    }
+
+    #[test]
+    fn partial_visibility_survives_exactly_at_the_100_by_60_edge() {
+        // x=-320 leaves exactly the required 100 px of a 420 px-wide window on
+        // the screen. One pixel farther out is only 99 px and is rejected.
+        let horizontal = geometry(features(Some(420.0), Some(360.0), Some(-320.0), Some(0.0)));
+        assert!(horizontal.positioned);
+        let too_far = geometry(features(Some(420.0), Some(360.0), Some(-321.0), Some(0.0)));
+        assert!(!too_far.positioned);
+
+        // top=-300 places the window's bottom 60 px on the 900 px-high screen
+        // after top-left to bottom-left conversion. One more pixel is 59 px.
+        let vertical = geometry(features(Some(420.0), Some(360.0), Some(0.0), Some(-300.0)));
+        assert!(vertical.positioned);
+        let too_high = geometry(features(Some(420.0), Some(360.0), Some(0.0), Some(-301.0)));
+        assert!(!too_high.positioned);
+    }
+
+    #[test]
+    fn positions_larger_than_twice_every_screen_fall_back_to_cascading() {
+        // The documented fit margin is twice the visible frame in both
+        // dimensions. Equality still fits; one pixel beyond it does not.
+        let at_margin = geometry(features(Some(2_880.0), Some(900.0), Some(0.0), Some(0.0)));
+        assert!(at_margin.positioned);
+        let beyond_margin = geometry(features(Some(2_881.0), Some(900.0), Some(0.0), Some(0.0)));
+        assert!(!beyond_margin.positioned);
+    }
+
+    #[test]
+    fn visibility_on_any_screen_not_only_the_primary_screen_counts() {
+        let secondary = LogicalRect {
+            x: 1_440.0,
+            y: 0.0,
+            width: 1_920.0,
+            height: 1_080.0,
+        };
+        let geometry = decide_popup_geometry(
+            features(Some(420.0), Some(360.0), Some(1_500.0), Some(0.0)),
+            900.0,
+            &[SCREEN, secondary],
+        );
+        assert!(geometry.positioned);
+    }
+
+    #[test]
+    fn positions_cascade_when_no_visible_screen_is_available() {
+        let geometry = decide_popup_geometry(
+            features(Some(420.0), Some(360.0), Some(80.0), Some(90.0)),
+            900.0,
+            &[],
+        );
+        assert!(!geometry.positioned);
+        assert_eq!(geometry.frame.x, 100.0);
+    }
 }

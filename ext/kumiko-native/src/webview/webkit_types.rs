@@ -335,10 +335,19 @@ impl WKSecurityOriginExt for WKSecurityOrigin {
     }
 }
 
-/// kumiko's accessors for `WKFrameInfo`.
+/// kumiko's checked-cast and defensive accessors for `WKFrameInfo`.
 pub(crate) trait WKFrameInfoExt {
+    /// The object as a checked frame. Same checked-class rationale as
+    /// `WKDownloadExt::cast`.
+    fn cast(object: &AnyObject) -> Option<&Self>;
+
     /// The documented `isMainFrame` property.
     fn is_main_frame(&self) -> bool;
+
+    /// The documented `request` property, read defensively as nullable even
+    /// though the header says nonnull. Invoke this trait explicitly: plain
+    /// method syntax resolves to the generated nonnull accessor.
+    fn request(&self) -> Option<Retained<NSURLRequest>>;
 
     /// The documented `securityOrigin` property, read defensively as
     /// nullable even though the header says nonnull.
@@ -346,11 +355,24 @@ pub(crate) trait WKFrameInfoExt {
 }
 
 impl WKFrameInfoExt for WKFrameInfo {
+    fn cast(object: &AnyObject) -> Option<&Self> {
+        class(c"WKFrameInfo")?;
+        object.downcast_ref::<Self>()
+    }
+
     fn is_main_frame(&self) -> bool {
         // SAFETY: `self` is a checked WKFrameInfo, `isMainFrame` is its
         // documented BOOL property, and kumiko uses it only on the main
         // thread.
         unsafe { self.isMainFrame() }
+    }
+
+    fn request(&self) -> Option<Retained<NSURLRequest>> {
+        // SAFETY: `self` is a checked WKFrameInfo and `request` is its
+        // documented NSURLRequest property. The generated binding models it
+        // as nonnull, while the nullable hand-rolled read is deliberate
+        // defense against edge-case opaque or nil frame requests.
+        unsafe { msg_send![self, request] }
     }
 
     fn security_origin(&self) -> Option<Retained<WKSecurityOrigin>> {
@@ -469,8 +491,10 @@ pub(crate) trait WKNavigationResponseExt {
     /// The documented `isForMainFrame` property.
     fn is_for_main_frame(&self) -> bool;
 
-    /// The documented `response` property (nonnull per the header).
-    fn response(&self) -> Retained<NSURLResponse>;
+    /// The documented `response` property, read defensively as nullable even
+    /// though the header says nonnull. Invoke this trait explicitly: plain
+    /// method syntax resolves to the generated nonnull accessor.
+    fn response(&self) -> Option<Retained<NSURLResponse>>;
 
     /// The documented `canShowMIMEType` property.
     fn can_show_mime_type(&self) -> bool;
@@ -484,11 +508,13 @@ impl WKNavigationResponseExt for WKNavigationResponse {
         unsafe { self.isForMainFrame() }
     }
 
-    fn response(&self) -> Retained<NSURLResponse> {
-        // SAFETY: `self` is a checked WKNavigationResponse, `response` is its
-        // documented nonnull NSURLResponse property, and kumiko uses it only
-        // on the main thread.
-        unsafe { WKNavigationResponse::response(self) }
+    fn response(&self) -> Option<Retained<NSURLResponse>> {
+        // SAFETY: `self` is a checked WKNavigationResponse and `response` is
+        // its documented NSURLResponse property. The generated binding models
+        // it as nonnull, while the nullable hand-rolled read is deliberate
+        // defense against the closed-source implementation violating that
+        // contract.
+        unsafe { msg_send![self, response] }
     }
 
     fn can_show_mime_type(&self) -> bool {
