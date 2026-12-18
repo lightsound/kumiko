@@ -13,3 +13,9 @@
 ## Optional live-login-keychain roundtrip
 
 - `cd ext/kumiko-native && cargo test vault::tests::keychain_fixture_roundtrip -- --ignored` — optional live-login-keychain roundtrip for the password vault. It creates and deletes only the obviously fake `kumiko-fixture.invalid` fixture item; never print or inspect its value.
+
+## Vault trust-boundary security review and hardening (2026-12-18/19, review read-only at 7eca1f1, fixes in 693ca43)
+
+- Review verdict: no critical/high findings. Confirmed-safe: consumption-first ordering, commit-boundary origin tracking, per-fill owner-auth, fail-closed wiring, and the migration's zero-delta on this surface.
+- FIXED (693ca43): the rate-limiter rejection path dropped one owned password copy un-zeroized — the Zeroizing wrap now happens immediately after destructuring and before admission. FIXED (693ca43): the page-world fill shim was subvertible in depth — `canonicalPageOrigin` used monkeypatchable String prototype methods and `writeInput` re-read the input value descriptor lazily at fill time. The installer now captures pristine string functions, `Object.getOwnPropertyDescriptor`, and the input value descriptor at install time and uses only captured references on the fill path. Verification of the fix is byte-exact serialization round-trip plus mock-window recompile smoke, not real-WebKit subversion evidence; the native exact-origin gate was always the effective boundary and this is defense-in-depth repair.
+- OPEN user decisions (deliberately not fixed autonomously): capture-lookup performs owner-auth-free keychain reads triggerable by forged page posts (rate-limited 12/10s, no practical oracle, but widens the secret-in-memory window — compare-on-save vs always-prompt is a UX tradeoff); CF-layer copies (CFData/NSString) cannot be zeroized — documented residual; the no-SecAccessControl boundary stands as documented above pending provisioning decisions; save-prompt fatigue loop possible (optional UX cap).
