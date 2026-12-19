@@ -13,12 +13,23 @@ test("custom webview native and browser-integration behaviors", async () => {
   let line: string | undefined;
   let chosePdfMenuItem = false;
   let pastedPdf = false;
+  const blankShots = new Set<string>();
 
   // Poll instead of a single final-status wait so the test can drive the real
   // context menu, then paste the PDF's file URL back into the harness while it
   // is still mid-run. That paste is NSH's documented exact-path file grant for
-  // the byte verification.
-  for (let step = 0; step < 2100 && !line; step += 1) {
+  // the byte verification. The same loop services the blank-after-background-
+  // load probe: when the harness parks at a stable probe stage, the driver
+  // takes the window-server-composited screenshot (compositor truth, what the
+  // screen shows, web content included) and pastes the ack that lets the
+  // harness advance. The PNGs go to fixed /tmp paths the wrapper's analyzer
+  // classifies after the run; the harness lock serializes real harnesses, so
+  // the fixed paths cannot race.
+  // The blank probe's measurement legs (seven composited screenshots,
+  // each behind the driver's up-to-2s quiet wait, plus the dribbled-load
+  // cycles) extend the run well past the pre-probe duration; the cap is a
+  // deadlock guard only, since every harness wait has its own loud timeout.
+  for (let step = 0; step < 2500 && !line; step += 1) {
     const texts = app.texts();
     if (!chosePdfMenuItem && texts.some((text) => text === "PDFSTAGE menu-ready")) {
       await app.rightClick("id:phase2-web");
@@ -39,6 +50,29 @@ test("custom webview native and browser-integration behaviors", async () => {
         pastedPdf = true;
       }
     }
+    const blankLine = texts.find((text) => text.startsWith("BLANKSTAGE "));
+    if (blankLine) {
+      const token = blankLine.slice("BLANKSTAGE ".length).trim();
+      if (token && !blankShots.has(token)) {
+        blankShots.add(token);
+        const [cycle, stage] = token.split(":");
+        const phase = stage.startsWith("hidden") ? "hidden" : "shown";
+        try {
+          await app.screenshot(`/tmp/kumiko-blankprobe-${cycle}-${phase}.png`);
+          await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
+        } catch (error) {
+          // A dead screenshot pipeline must not deadlock the harness in its
+          // ack wait; the missing PNG is an infrastructure failure the
+          // wrapper's analyzer reports on its own.
+          console.log(`BLANKSTAGE driver error at ${token}:`, error instanceof Error ? error.message : String(error));
+          try {
+            await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
+          } catch {
+            // the harness's own ack timeout is the loud failure then
+          }
+        }
+      }
+    }
     line = texts.find((text) => text.startsWith("PHASE2 PASS") || text.startsWith("PHASE2 FAIL"));
     if (!line) await app.wait(100);
   }
@@ -52,4 +86,4 @@ test("custom webview native and browser-integration behaviors", async () => {
   }
   expect(line).toBe("PHASE2 PASS");
   console.log("PHASE2 DETAILS:", JSON.stringify(app.texts()));
-}, 270_000);
+}, 330_000);

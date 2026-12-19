@@ -183,6 +183,29 @@ let errorPageLoadPending = false;
 let simulateHostNotificationPosting = false;
 let rateLiveHostIds: string[] = [];
 
+// ---- Blank-after-background-load probe (compositor-truth measurement) ----
+// The user report behind this probe: a tab whose load finishes while its
+// panel is display:none-hidden can show a blank viewport after being
+// foregrounded, until a relayout. The harness reproduces the exact native
+// shape — the probe webview sits in a wrapper whose tailwind `hidden` class
+// toggles display:none, so hiding zero-frames and setHidden:YESs the same
+// host view production panels do — and measures the outcome with the window
+// server's own composite (screenshot), never a takeSnapshot proxy. Nothing
+// here asserts the product outcome: the screenshots are classified offline
+// by the wrapper's analyzer, and both rendered and blank are measurement
+// evidence. What the harness does assert is the probe's own plumbing (acks,
+// load completion), because a broken probe must be loud.
+const BLANK_PROBE_URL = (cycle: string) => `http://127.0.0.1:18080/blankprobe?ms=1600&cycle=${cycle}`;
+const blankProbeMounted = signal(false);
+const blankHidden = signal(false);
+const blankStage = signal("");
+const blankAcks: string[] = [];
+const blankEvidence: string[] = [];
+const blankNavEvents: Array<{ cycle: string; kind: string; at: number; url: string }> = [];
+let blankWeb: KumikoWebViewRef | null = null;
+let blankLoads = 0;
+let blankCycleName = "";
+
 function confirmExternalForHarness(prompt: ExternalOpenPrompt): Promise<boolean> {
   externalConfirmed.push(`${prompt.scheme}:${prompt.url}:${prompt.origin}`);
   const decision = externalDecisionQueue.shift();
@@ -2447,6 +2470,123 @@ async function notificationProbes() {
   await incognitoPermissionMemoryProbe();
 }
 
+// In-page state of the blank probe fixture, as evidence. Every field is
+// recorded, never asserted: what the page observed while hidden (visibility
+// state, rAF starvation, paint entries, viewport size at zero frame) is part
+// of the measurement, whatever it is.
+const BLANK_INSPECT_SCRIPT = `(() => {
+  const bp = window.__bp || {};
+  return JSON.stringify({
+    vis: document.visibilityState,
+    ready: document.readyState,
+    raf: typeof bp.raf === 'number' ? bp.raf : -1,
+    visEvents: bp.visEvents || [],
+    headAt: typeof bp.headAt === 'number' ? bp.headAt : -1,
+    tailAt: typeof bp.tailAt === 'number' ? bp.tailAt : -1,
+    now: Math.round(performance.now()),
+    iw: window.innerWidth,
+    ih: window.innerHeight,
+    paint: (performance.getEntriesByType ? performance.getEntriesByType('paint') : []).map((e) => e.name + '@' + Math.round(e.startTime)),
+    bg: getComputedStyle(document.body).backgroundColor,
+    hasFill: !!document.getElementById('bpfill'),
+  });
+})()`;
+
+async function blankWaitAck(token: string): Promise<void> {
+  await until(() => blankAcks.includes(token), `blank probe ack ${token}`, 15000);
+}
+
+async function blankCaptureEvidence(cycle: string, phase: string): Promise<void> {
+  assert(blankWeb, "blank probe webview ref missing");
+  try {
+    const raw = await evaluateIn<string>(blankWeb, BLANK_INSPECT_SCRIPT, 2000);
+    blankEvidence.push(`${cycle}:${phase} ${raw}`);
+  } catch (error) {
+    blankEvidence.push(`${cycle}:${phase} evaluate-error:${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+// One measurement cycle of the blank probe. `control` keeps the webview
+// visible throughout — it validates the measurement pipeline itself (the
+// fixture must composite green in a window-server screenshot). `hidden-start`
+// hides the wrapper before navigation begins, so the whole load runs hidden;
+// `hidden-mid` hides it after the response head committed, mid-dribble — the
+// reported reproduction shape, where the completion of the load happens
+// hidden. Hidden cycles screenshot twice: once hidden (must show the orange
+// container, proving compositor invisibility) and once after being shown
+// again (the measurement itself).
+async function blankCycle(cycle: string, mode: "control" | "hidden-start" | "hidden-mid"): Promise<void> {
+  blankCycleName = cycle;
+  const loadsBefore = blankLoads;
+
+  if (mode === "hidden-start") {
+    blankHidden.set(true);
+    // The hide must reach the window server before navigation begins, or the
+    // cycle measures the wrong thing.
+    await sleep(300);
+  }
+
+  assert(blankWeb, "blank probe webview ref missing");
+  blankWeb.load({ src: BLANK_PROBE_URL(cycle) });
+
+  if (mode === "hidden-mid") {
+    // The fixture's head chunk is written immediately and the tail after
+    // 1600ms; 450ms in, the document has committed and the load is in flight.
+    await sleep(450);
+    blankHidden.set(true);
+    await sleep(150);
+  }
+
+  await until(() => blankLoads > loadsBefore, `blank probe ${cycle} load completion`, 12000);
+  // Post-load settle while still hidden: if the platform finishes rendering
+  // in the background, this is when it happens.
+  await sleep(500);
+
+  if (mode !== "control") {
+    await blankCaptureEvidence(cycle, "hidden");
+    blankStage.set(`BLANKSTAGE ${cycle}:hidden-settled`);
+    await blankWaitAck(`${cycle}:hidden-shot`);
+    blankStage.set("");
+  }
+
+  if (blankHidden()) blankHidden.set(false);
+  // Shown settle: the reframe/relayout recovery window. 800ms is generous
+  // against rAF starvation; the reported blankness persists far longer.
+  await sleep(800);
+  await blankCaptureEvidence(cycle, "shown");
+  blankStage.set(`BLANKSTAGE ${cycle}:shown-settled`);
+  await blankWaitAck(`${cycle}:shown-shot`);
+  blankStage.set("");
+
+  // Leave the webview on a blank page so no fixture state bleeds into the
+  // next cycle.
+  blankWeb.load({ src: "about:blank" });
+  await until(() => blankLoads > loadsBefore + 1, `blank probe ${cycle} cleanup load`, 6000);
+  await sleep(150);
+}
+
+async function blankLoadProbes(): Promise<void> {
+  note("blank probe: measuring compositor truth of loads that finish hidden");
+  blankProbeMounted.set(true);
+  await until(() => blankWeb != null, "blank probe webview mount", 6000);
+  // First-mount settle: the strip must reach its final frame before any
+  // screenshot, or the marker geometry the analyzer relies on is unstable.
+  await sleep(500);
+
+  await blankCycle("c0", "control");
+  await blankCycle("c1", "hidden-start");
+  await blankCycle("c2", "hidden-mid");
+  // A second hidden-start cycle gates on flakiness rather than on one lucky
+  // or unlucky run.
+  await blankCycle("c3", "hidden-start");
+
+  for (const line of blankEvidence) note(`blankprobe-evidence ${line}`);
+  const navSummary = blankNavEvents.map((event) => `${event.cycle}:${event.kind}@${event.at}`).join(",");
+  note(`blankprobe-nav ${navSummary}`);
+  note("blank probe cycles complete");
+  blankProbeMounted.set(false);
+}
+
 async function run() {
   try {
     seedIntegrationStore();
@@ -2878,6 +3018,10 @@ async function run() {
     await closeProtectionProbes();
     await closeFlowIntegrationProbes();
     await thumbnailProbes();
+    // The blank probe runs last: it is measurement-only, its strip resizes
+    // the window layout while mounted, and it must not perturb any earlier
+    // probe's geometry or timing.
+    await blankLoadProbes();
     for (const origin of [ZOOM_ORIGIN, "http://127.0.0.1:18080", "http://deny.localhost:18080", PRIVATE_NOTIFICATION_ORIGIN]) {
       forgetSiteSettings(origin);
     }
@@ -2929,6 +3073,16 @@ function Harness() {
               else pdfVerification.set("error:no file uri in paste");
             }}
           />
+          <Input
+            testID="blank-probe-ack"
+            defaultValue=""
+            pasteBehavior="report"
+            style={{ width: 30, height: 10, fontSize: 1 }}
+            onPaste={(event) => {
+              if (event.text) blankAcks.push(event.text);
+            }}
+          />
+          <Text testID="blank-stage" style={{ fontSize: 1 }}>{blankStage()}</Text>
           <Text testID="pdf-stage" style={{ fontSize: 1 }}>{pdfStage() ? `PDFSTAGE ${pdfStage()}` : ""}</Text>
           <Text testID="pdf-path" style={{ fontSize: 1 }}>{pdfProbePath() ? `PDFPATH ${pdfProbePath()}` : ""}</Text>
           <ThumbImageProbe />
@@ -3119,6 +3273,43 @@ function Harness() {
             zoomSecondProbeLoads += 1;
           }}
         />
+      )}
+      {blankProbeMounted() && (
+        // The strip's geometry is the analyzer's coordinate system: the
+        // magenta and cyan swatches are unique in the window, so offline PNG
+        // analysis can locate the probe region between them regardless of
+        // backing scale or layout shifts. The orange container is what a
+        // correctly hidden webview leaves visible — a hidden-stage
+        // screenshot that is not orange proves nothing about the webview.
+        <View testID="blank-probe-strip" style={{ height: 110, flexDirection: "row", alignItems: "center", backgroundColor: "#ffffff" }}>
+          <View testID="blank-marker-a" style={{ width: 10, height: 100, backgroundColor: "#ff00ff" }} />
+          <View testID="blank-probe-container" style={{ width: 320, height: 100, backgroundColor: "#ff8000" }}>
+            <View class={blankHidden() ? "hidden" : ""} style={{ flex: 1 }}>
+              <KumikoWebView
+                testID="blank-probe-web"
+                src="about:blank"
+                style={{ flex: 1 }}
+                ref={(node) => {
+                  blankWeb = node;
+                }}
+                onLoad={() => {
+                  blankLoads += 1;
+                  blankNavEvents.push({ cycle: blankCycleName, kind: "load", at: Date.now(), url: "" });
+                }}
+                onLoadStart={(event) => {
+                  blankNavEvents.push({ cycle: blankCycleName, kind: "start", at: Date.now(), url: event.url ?? "" });
+                }}
+                onError={(event) => {
+                  blankNavEvents.push({ cycle: blankCycleName, kind: `error:${event.message ?? "?"}`, at: Date.now(), url: event.url ?? "" });
+                }}
+                onNavigationStateChange={(event) => {
+                  blankNavEvents.push({ cycle: blankCycleName, kind: event.loading ? "nav-loading" : "nav-idle", at: Date.now(), url: event.url ?? "" });
+                }}
+              />
+            </View>
+          </View>
+          <View testID="blank-marker-b" style={{ width: 10, height: 100, backgroundColor: "#00ffff" }} />
+        </View>
       )}
     </View>
   );
