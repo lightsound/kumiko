@@ -8,7 +8,7 @@
 // within 700 ms of the dialog first appearing cannot install).
 import { signal } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { Extensions, type ExtensionRecord, type InspectedExtension } from "kumiko-native";
+import { Extensions, type ExtensionRecord, type InspectedExtension } from "mybro-native";
 
 export const extensionRecords = signal<ExtensionRecord[]>([]);
 export const extensionsError = signal("");
@@ -52,7 +52,7 @@ export function displayName(value: string): string {
 }
 
 // One compact, extension-controlled-string-safe list of declared surfaces
-// kumiko does not present. Empty entries cannot survive validation, but the
+// mybro does not present. Empty entries cannot survive validation, but the
 // filter keeps legacy/foreign record shapes from rendering stray separators.
 export function unsupportedFeaturesCopy(features: string[]): string {
   return features
@@ -166,7 +166,7 @@ export function consentCopy(plan: ConsentPlan): { title: string; description: st
   lines.push("• " + hostAccessCopy(plan.requiredHostPatterns));
   if (plan.optionalPermissions.length > 0 || plan.optionalHostPatterns.length > 0) {
     lines.push("");
-    lines.push("Also requested, never granted in this version of kumiko:");
+    lines.push("Also requested, never granted in this version of MyBro:");
     for (const permission of plan.optionalPermissions) lines.push("• " + apiPermissionCopy(permission) + " (optional)");
     if (plan.optionalHostPatterns.length > 0) lines.push("• " + hostAccessCopy(plan.optionalHostPatterns) + " (optional)");
   }
@@ -227,7 +227,7 @@ export type UninstallConfirmer = (name: string) => Promise<boolean>;
 async function alertDialogUninstallConfirmer(name: string): Promise<boolean> {
   const result = await AlertDialog.show({
     title: "Uninstall “" + name + "”?",
-    description: "This removes the extension and all of its stored data from kumiko. This cannot be undone.",
+    description: "This removes the extension and all of its stored data from MyBro. This cannot be undone.",
     actions: [
       { label: "Cancel", id: "cancel", role: "cancel" },
       { label: "Uninstall", id: "confirm", role: "destructive" },

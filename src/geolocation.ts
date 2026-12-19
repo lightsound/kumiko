@@ -1,13 +1,13 @@
 // navigator.geolocation for WKWebView pages: a document-start shim whose
 // requests cross the same window.nsh.postMessage bridge as the navigation
-// messages. Native CoreLocation answers through window.__kumikoGeoDispatch.
+// messages. Native CoreLocation answers through window.__mybroGeoDispatch.
 // The installer body must stay self-contained because the injected source is
 // its compiled .toString().
 import { serializedInstallerSource } from "./injectedscript";
 
 export function installGeolocationBridge(win: any): void {
-  if (win.__kumikoGeo) return;
-  win.__kumikoGeo = true;
+  if (win.__mybroGeo) return;
+  win.__mybroGeo = true;
   var install = function() {
     if (!win.navigator || win.navigator.geolocation) return;
     var callbacks: any = Object.create(null);
@@ -145,7 +145,7 @@ export function installGeolocationBridge(win: any): void {
           value: value,
           writable: false,
           enumerable: enumerable,
-          configurable: name !== "__kumikoGeoDispatch",
+          configurable: name !== "__mybroGeoDispatch",
         });
       } catch (e) {
         object[name] = value;
@@ -154,25 +154,25 @@ export function installGeolocationBridge(win: any): void {
     var request = function(type: string, success: any, error: any, options: any) {
       if (typeof success !== "function") throw new TypeError("success callback is required");
       var id = nextId++;
-      callbacks[id] = { success: success, error: error, watch: type === "kumiko:geolocation:watch" };
+      callbacks[id] = { success: success, error: error, watch: type === "mybro:geolocation:watch" };
       post({ type: type, id: id, options: cleanOptions(options) });
       return id;
     };
     var api = {
       getCurrentPosition: function(success: any, error: any, options: any) {
-        request("kumiko:geolocation:get", success, error, options);
+        request("mybro:geolocation:get", success, error, options);
       },
       watchPosition: function(success: any, error: any, options: any) {
-        return request("kumiko:geolocation:watch", success, error, options);
+        return request("mybro:geolocation:watch", success, error, options);
       },
       clearWatch: function(id: any) {
         var entry = callbacks[id];
         if (!entry || !entry.watch) return;
         delete callbacks[id];
-        post({ type: "kumiko:geolocation:clear", id: id });
+        post({ type: "mybro:geolocation:clear", id: id });
       },
     };
-    defineValue(win, "__kumikoGeoDispatch", dispatch, false);
+    defineValue(win, "__mybroGeoDispatch", dispatch, false);
     defineValue(win.navigator, "geolocation", api, true);
   };
   var tries = 0;

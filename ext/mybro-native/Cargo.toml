@@ -1,0 +1,78 @@
+[package]
+name = "mybro-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.1"
+nsh-engine = "0.10.1"
+nsh-base = { version = "0.10.1", default-features = false }
+sha2 = "0.11.3"
+zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+unicode-normalization = "=0.1.25"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.10.1", default-features = false }
+nsh-platform-apple = "0.10.1"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
+    "block2",
+    "objc2-app-kit",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKSnapshotConfiguration",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKScriptMessage",
+    "WKScriptMessageHandler",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationResponse",
+    "WKNavigationDelegate",
+    "WKUIDelegate",
+    "WKFrameInfo",
+    "WKSecurityOrigin",
+    "WKWindowFeatures",
+    "WKOpenPanelParameters",
+    "WKDownload",
+    "WKDownloadDelegate",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKProcessPool",
+    "WKWebsiteDataStore",
+    "WKPreferences",
+    "WKContentWorld",
+    "WKWebpagePreferences",
+    "WKBackForwardList",
+    "WKBackForwardListItem",
+    "WKError",
+    "WKWebExtension",
+    "WKWebExtensionContext",
+    "WKWebExtensionController",
+    "WKWebExtensionControllerConfiguration",
+    "WKWebExtensionDataRecord",
+    "WKWebExtensionMatchPattern",
+    "WKWebExtensionPermission",
+    "WKWebExtensionDataType",
+] }
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+libc = "0.2"
+core-foundation = "=0.10.1"
+core-foundation-sys = "=0.8.7"
+security-framework-sys = "=2.17.0"
+url = "=2.5.9"
+zeroize = "=1.9.1"
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "block2"] }
+
+[dev-dependencies]
+regex = "1.13.2"
+tempfile = "3.27.0"

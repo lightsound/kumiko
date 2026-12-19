@@ -1,6 +1,6 @@
-# kumiko
+# MyBro
 
-kumiko is a local-only macOS browser built as an NSH mixed app: a TypeScript browser shell plus the Rust native module in `ext/kumiko-native`.
+MyBro is a local-only macOS browser built as an NSH mixed app: a TypeScript browser shell plus the Rust native module in `ext/mybro-native`.
 
 ## Find the right entry point
 

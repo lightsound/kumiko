@@ -273,7 +273,7 @@ function ToolGripStrip(props: { windowId: WindowId; panel: string }) {
 export function BrowserWindow(props: { windowId: WindowId }) {
   const nshWindow = currentWindow();
   const model = modelOf(props.windowId);
-  if (!model) throw new Error(`kumiko: browser window '${props.windowId}' is not registered`);
+  if (!model) throw new Error(`mybro: browser window '${props.windowId}' is not registered`);
   const ctx: BrowserWindowContext = { id: props.windowId, nshWindow, model };
   const ownTabDrag = () => tabDragForWindow(ctx.id);
   const ownSpaceDrag = () => spaceDragForWindow(ctx.id);
@@ -402,7 +402,7 @@ function DragIcon(props: { tabId: string }) {
   const titleStrip = (testID: string) => (
     <TitleBar testID={testID}>
       <View class="flex-1 flex-row items-start pl-1 h-8" style={{ paddingTop: WINDOW_PADDING }}>
-        <Text class="text-xs font-semibold text-muted-foreground">kumiko</Text>
+        <Text class="text-xs font-semibold text-muted-foreground">MyBro</Text>
       </View>
     </TitleBar>
   );
@@ -498,7 +498,7 @@ function DragIcon(props: { tabId: string }) {
       when={booted() && !!ctx.model.layout()}
       else={
         <View class="flex-1 items-center justify-center bg-background">
-          <Text class="text-muted-foreground">kumiko starting…</Text>
+          <Text class="text-muted-foreground">MyBro starting…</Text>
         </View>
       }
     >

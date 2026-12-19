@@ -6,7 +6,7 @@
 // Pure copy logic is tested directly in the test VM, where the same module
 // source is imported fresh.
 import { test, open, expect } from "nsh/test";
-import type { ExtensionRecord, InspectedExtension } from "kumiko-native";
+import type { ExtensionRecord, InspectedExtension } from "mybro-native";
 import {
   apiPermissionCopy,
   consentCopy,
@@ -89,7 +89,7 @@ test("consent copy is browser-owned, honest about host access and optionals", ()
   expect(copy.description).toContain("Store data in the browser");
   expect(copy.description).toContain("See your open tabs and their addresses");
   expect(copy.description).toContain("Read and change what’s on 127.0.0.1");
-  expect(copy.description).toContain("never granted in this version of kumiko");
+  expect(copy.description).toContain("never granted in this version of MyBro");
   expect(copy.description).toContain("(optional)");
   expect(copy.confirmLabel).toBe("Install Extension");
 });
@@ -250,7 +250,7 @@ test("cancel before consent installs nothing and discards the staged copy", asyn
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   const dialogs: string[] = [];
   app.onDialog((dialog) => {
@@ -281,7 +281,7 @@ test("a confirm answer inside the guard window cannot install", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   let answers = 0;
   app.onDialog(() => {
@@ -307,7 +307,7 @@ test("confirm after the guard installs and the row appears; enable/disable/unins
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   // real clock: instant answers keep re-presenting inside the guard window
   // until it lapses, which is exactly the click-guard semantic; the install
@@ -345,7 +345,7 @@ test("validation and flow errors appear inline in the panel", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   app.onDialog(() => "Cancel");
   await app.wait(1000);
@@ -361,7 +361,7 @@ test("the picker being cancelled starts nothing", async () => {
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   let dialogCount = 0;
   app.onDialog(() => {
@@ -408,7 +408,7 @@ test("panel rows render unsupported declarations only when present and keep load
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: baseStorage(),
-    modules: { "kumiko-native": mock.functions },
+    modules: { "mybro-native": mock.functions },
   });
   app.onDialog(() => "Cancel");
   await app.wait(1000);

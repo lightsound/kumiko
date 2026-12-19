@@ -53,7 +53,7 @@ function createFreshBrowserWindowModel(windowId: WindowId): BrowserWindowModel {
 function browserWindowOptions(windowId: WindowId): WindowOptions {
   return {
     id: windowId,
-    title: "kumiko",
+    title: "mybro",
     kind: "normal",
     defaultSize: { width: 1280, height: 900 },
     titleBar: { style: "hidden" },

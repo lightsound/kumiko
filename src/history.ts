@@ -18,7 +18,7 @@ export interface HistoryEntry {
 
 export const history = signal<HistoryEntry[]>([]);
 
-const HISTORY_KEY = "kumiko-history-v1";
+const HISTORY_KEY = "mybro-history-v1";
 const HISTORY_CAP = 2000;
 
 const scheduleHistorySave = debouncedStorageWriter(HISTORY_KEY, () => JSON.stringify(history()));

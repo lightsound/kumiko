@@ -96,7 +96,7 @@ test("the palette update action downloads, converts and activates rules honestly
     },
     modules: {
       process: { dataDir: "/cache" },
-      "kumiko-native": mem.functions,
+      "mybro-native": mem.functions,
     },
   });
   await app.wait(1200);
@@ -141,7 +141,7 @@ test("a failed update surfaces as a retry label and persists nothing", async () 
     },
     modules: {
       process: { dataDir: "/cache" },
-      "kumiko-native": mem.functions,
+      "mybro-native": mem.functions,
     },
   });
   await app.wait(1200);
@@ -192,7 +192,7 @@ test("startup activates a pre-populated cache without any network", async () => 
     network: {},
     modules: {
       process: { dataDir: "/cache" },
-      "kumiko-native": mem.functions,
+      "mybro-native": mem.functions,
     },
   });
   await app.wait(1200);

@@ -17,18 +17,18 @@
 // collected after the next successful update. A failed or partial update
 // never touches the previously working ruleset.
 import { signal } from "nsh";
-import { ContentBlocking } from "kumiko-native";
+import { ContentBlocking } from "mybro-native";
 import process from "process";
 
 // EasyPrivacy is the tracker-blocking half of the EasyList project, licensed
-// GPL-3.0/CC-BY-SA-3.0 dual (the project states either may be used). Kumiko
+// GPL-3.0/CC-BY-SA-3.0 dual (the project states either may be used). MyBro
 // does not bundle or distribute it: the list is fetched over the network
 // only when the user explicitly asks, onto their own machine, which the
 // licenses permit unambiguously. The download carries no attribution
-// requirement for private use; kumiko still records and surfaces the source
+// requirement for private use; mybro still records and surfaces the source
 // because honesty about what blocks what is the point of the feature.
 // The converter version the cache accepts. Must stay in sync with
-// CONVERTER_VERSION in ext/kumiko-native/src/webview/filter_convert.rs — the
+// CONVERTER_VERSION in ext/mybro-native/src/webview/filter_convert.rs — the
 // two languages validate each other's fingerprints, and a conversion
 // semantics change must invalidate previously converted rulesets, which this
 // versioned fingerprint is the only guarantee of.

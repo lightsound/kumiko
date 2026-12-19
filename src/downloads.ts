@@ -50,7 +50,7 @@ const running = new Map<string, string>();
 export const downloadingTabs = signal<ReadonlySet<string>>(new Set());
 export const downloadRecords = signal<DownloadRecord[]>([]);
 
-const DOWNLOADS_KEY = "kumiko-downloads-v1";
+const DOWNLOADS_KEY = "mybro-downloads-v1";
 const DOWNLOAD_RECORD_CAP = 500;
 
 const scheduleDownloadSave = debouncedStorageWriter(DOWNLOADS_KEY, () =>
@@ -274,7 +274,7 @@ export function handleTabDownload(tabId: string, e: WebViewDownload) {
 }
 
 // Record management never touches files on disk: these operations remove only
-// kumiko's metadata rows.
+// mybro's metadata rows.
 export function removeDownloadRecord(id: string) {
   const cur = downloadRecords();
   const record = cur.find((r) => r.id === id);

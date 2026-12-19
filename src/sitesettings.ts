@@ -4,7 +4,7 @@
 import { Storage, batch, signal } from "nsh";
 import { clampPageZoom } from "./zoom";
 
-export const SITE_SETTINGS_KEY = "kumiko-site-settings-v1";
+export const SITE_SETTINGS_KEY = "mybro-site-settings-v1";
 const SITE_CAP = 200;
 
 export type SitePermissionDecision = "allow" | "deny";

@@ -6,8 +6,8 @@
 import { serializedInstallerSource } from "./injectedscript";
 
 export function installVaultCaptureBridge(win: any): void {
-  if (win.__kumikoVaultCapture) return;
-  win.__kumikoVaultCapture = true;
+  if (win.__mybroVaultCapture) return;
+  win.__mybroVaultCapture = true;
   var install = function() {
     var stringToLowerCase = String.prototype.toLowerCase;
     var stringReplace: (searchValue: string | RegExp, replaceValue: string) => string = String.prototype.replace;
@@ -167,7 +167,7 @@ export function installVaultCaptureBridge(win: any): void {
       if (key === lastKey && now - lastAt < 700) return;
       lastKey = key;
       lastAt = now;
-      post({ type: "kumiko:vaultSubmit", username: pair.username, password: pair.password });
+      post({ type: "mybro:vaultSubmit", username: pair.username, password: pair.password });
     };
     var onSubmit = function(event: any) {
       try { submitCapture(elementOf(event.target)); } catch (e) {}
@@ -265,13 +265,13 @@ export function installVaultCaptureBridge(win: any): void {
       }
     };
     try {
-      Object.defineProperty(win, "__kumikoVaultFill", {
+      Object.defineProperty(win, "__mybroVaultFill", {
         value: fillPayload,
         configurable: false,
         writable: false,
       });
     } catch (e) {
-      try { win.__kumikoVaultFill = fillPayload; } catch (e2) {}
+      try { win.__mybroVaultFill = fillPayload; } catch (e2) {}
     }
     win.addEventListener("submit", onSubmit, true);
     win.addEventListener("click", onClick, true);

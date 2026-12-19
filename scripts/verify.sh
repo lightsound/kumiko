@@ -2,7 +2,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-ARTIFACT_DIR=${KUMIKO_VERIFY_ARTIFACTS:-$ROOT/.nsh/verification}
+ARTIFACT_DIR=${MYBRO_VERIFY_ARTIFACTS:-$ROOT/.nsh/verification}
 mkdir -p "$ARTIFACT_DIR"
 
 usage() {
@@ -28,7 +28,7 @@ commands:
   real-webextension   real macOS WKWebExtension two-process harness
   real-preflight      all three real macOS harnesses serially, fail-fast
 
-artifacts are written to .nsh/verification (override with KUMIKO_VERIFY_ARTIFACTS)
+artifacts are written to .nsh/verification (override with MYBRO_VERIFY_ARTIFACTS)
 EOF
 }
 
@@ -62,13 +62,13 @@ run_step() {
 
 guard() {
   run_step static-guardrails python3 scripts/check-static-guardrails.py
-  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh kumiko-webview.tls-test.sh kumiko-multiwindow-real.test.sh kumiko-webextension.test.sh; do sh -n "$file"; done'
+  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh mybro-webview.tls-test.sh mybro-multiwindow-real.test.sh mybro-webextension.test.sh; do sh -n "$file"; done'
   run_step harness-lock sh scripts/test-real-harness-lock.sh
 }
 
 print_map() {
   cat <<'EOF'
-kumiko feature/entry-point map
+MyBro feature/entry-point map
 
 browser shell
   App.tsx                    application menu, quit/reopen, declarative main window
@@ -85,32 +85,32 @@ windows and close protection
   src/closeflow.ts           beforeunload batch state machine
   closeflow-properties.test.ts
                               seeded closeflow model/property invariants
-  ext/kumiko-native/src/webview/close_probe.rs
+  ext/mybro-native/src/webview/close_probe.rs
                               native beforeunload probe
 
 web platform surface
-  src/panels/kumiko-webview.tsx
+  src/panels/mybro-webview.tsx
                               TypeScript wrapper/event boundary for the native webview
-  ext/kumiko-native/src/webview.rs and webview/
+  ext/mybro-native/src/webview.rs and webview/
                               WKWebView component, dialogs, downloads, popups, permissions
   src/webnav.ts              navigation/context-menu bridge
   src/injectedscript.ts      coverage-safe serialization for document-start installers
 
 password vault
   src/vaultcapture.ts        document-start capture/fill shim (plaintext only on page-native bridge)
-  ext/kumiko-native/src/vault.rs
+  ext/mybro-native/src/vault.rs
                               origin canonicalization, keychain, owner-auth policy
-  ext/kumiko-native/src/webview/vault.rs
+  ext/mybro-native/src/webview/vault.rs
                               webview integration and metadata-only events
 
 extensions
   src/extensions.ts + src/panels/extensions.tsx
                               consent UI and management panel
-  ext/kumiko-native/src/extensions.rs
+  ext/mybro-native/src/extensions.rs
                               WKWebExtension controller/adapters
-  ext/kumiko-native/src/ext_package.rs
+  ext/mybro-native/src/ext_package.rs
                               MV3 package validation
-  ext/kumiko-native/src/extension_store.rs
+  ext/mybro-native/src/extension_store.rs
                               atomic install records, staging, package slots
 
 other verticals
@@ -131,15 +131,15 @@ EOF
 }
 
 rust_fmt() {
-  run_step rust-fmt cargo fmt --manifest-path ext/kumiko-native/Cargo.toml --check
+  run_step rust-fmt cargo fmt --manifest-path ext/mybro-native/Cargo.toml --check
 }
 
 rust_clippy() {
-  run_step rust-clippy cargo clippy --manifest-path ext/kumiko-native/Cargo.toml --locked --all-targets -- -D warnings
+  run_step rust-clippy cargo clippy --manifest-path ext/mybro-native/Cargo.toml --locked --all-targets -- -D warnings
 }
 
 rust_test() {
-  run_step rust-test cargo test --manifest-path ext/kumiko-native/Cargo.toml --locked
+  run_step rust-test cargo test --manifest-path ext/mybro-native/Cargo.toml --locked
 }
 
 check() {
@@ -151,11 +151,11 @@ build() {
 }
 
 headless_test() {
-  run_step headless-test nsh test --junit "$ARTIFACT_DIR/headless-junit.xml" -j "${KUMIKO_TEST_JOBS:-4}"
+  run_step headless-test nsh test --junit "$ARTIFACT_DIR/headless-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
 }
 
 coverage_test() {
-  run_step coverage-test nsh test --coverage --junit "$ARTIFACT_DIR/coverage-junit.xml" -j "${KUMIKO_TEST_JOBS:-4}"
+  run_step coverage-test nsh test --coverage --junit "$ARTIFACT_DIR/coverage-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
   if [ -f "$ROOT/.nsh/coverage/lcov.info" ]; then
     cp "$ROOT/.nsh/coverage/lcov.info" "$ARTIFACT_DIR/lcov.info"
     echo "coverage artifact: $ARTIFACT_DIR/lcov.info"
@@ -189,9 +189,9 @@ real_preflight() {
   # Deliberately sequential and fail-fast: each wrapper acquires and releases
   # the shared real-harness lock around its own fixture, and run_step exits
   # before the next harness when a leg fails.
-  run_step real-webview ./kumiko-webview.tls-test.sh
-  run_step real-multiwindow ./kumiko-multiwindow-real.test.sh
-  run_step real-webextension ./kumiko-webextension.test.sh
+  run_step real-webview ./mybro-webview.tls-test.sh
+  run_step real-multiwindow ./mybro-multiwindow-real.test.sh
+  run_step real-webextension ./mybro-webextension.test.sh
 }
 
 command=${1:-}
@@ -209,9 +209,9 @@ case "$command" in
   quick) quick ;;
   ci) ci ;;
   all) ci ;;
-  real-webview) run_step real-webview ./kumiko-webview.tls-test.sh ;;
-  real-multiwindow) run_step real-multiwindow ./kumiko-multiwindow-real.test.sh ;;
-  real-webextension) run_step real-webextension ./kumiko-webextension.test.sh ;;
+  real-webview) run_step real-webview ./mybro-webview.tls-test.sh ;;
+  real-multiwindow) run_step real-multiwindow ./mybro-multiwindow-real.test.sh ;;
+  real-webextension) run_step real-webextension ./mybro-webextension.test.sh ;;
   real-preflight) real_preflight ;;
   -h|--help|help) usage ;;
   *)

@@ -1,4 +1,4 @@
-// kumiko panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
+// mybro panels: viewport (webview+address bar), vertical tabs, favorites, extensions.
 import { View, Text } from "nsh";
 import { Command } from "nsh/base";
 import { tabs, createTab, activateTab, history, cycleSearchEngine, focusedActiveTabId, toggleContentBlocking, showToolPanel } from "./store";

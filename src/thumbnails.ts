@@ -8,7 +8,7 @@
 // conversion removes the webview. sleep never waits for the async snapshot;
 // an immediate wake may show the previous capture, which is the documented
 // trade-off of never blocking teardown.
-import { Thumbnails } from "kumiko-native";
+import { Thumbnails } from "mybro-native";
 import process from "process";
 import { TabEntity, isIncognitoTab, tabs } from "./state";
 import { webRefs } from "./webrefs";

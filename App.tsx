@@ -1,4 +1,4 @@
-// kumiko — a malleable browser. Root composition: bootstrap, application menu, window registry.
+// mybro — a malleable browser. Root composition: bootstrap, application menu, window registry.
 import { mount, effect } from "nsh";
 import { Window, Menu, Application } from "nsh/desktop";
 import {
@@ -163,7 +163,7 @@ function App() {
   return (
     <Window
       id="main"
-      title="kumiko"
+      title="MyBro"
       open={mainBrowserWindowOpen()}
       defaultSize={{ width: 1680, height: 1050 }}
       titleBar={{ style: "hidden" }}

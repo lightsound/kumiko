@@ -17,7 +17,7 @@ test("left dock title strip keeps panels below the window controls", async () =>
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos" });
   await app.wait(1200);
   const bar = requiredLayout(app, "id:traffic-light-titlebar");
-  const wordmark = requiredLayout(app, "text:kumiko");
+  const wordmark = requiredLayout(app, "text:MyBro");
   const panel = requiredLayout(app, "id:favorites-panel");
   if (app.layout("id:window-titlebar")) {
     throw new Error("window fallback strip is visible while the left dock covers the controls");
@@ -37,7 +37,7 @@ test("compact width keeps a window title strip over the center panel", async () 
   await app.setViewport(500, 800);
   await app.wait(500);
   const bar = requiredLayout(app, "id:window-titlebar");
-  const wordmark = requiredLayout(app, "text:kumiko");
+  const wordmark = requiredLayout(app, "text:MyBro");
   const address = requiredLayout(app, "id:addr");
   if (bar.width < 480) {
     throw new Error(`compact title strip does not span the window: ${JSON.stringify(bar)}`);
@@ -69,7 +69,7 @@ test("closed left dock uses a window title strip", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "macos", storage: v5StorageOf(persisted) });
   await app.wait(1200);
   const bar = requiredLayout(app, "id:window-titlebar");
-  const wordmark = requiredLayout(app, "text:kumiko");
+  const wordmark = requiredLayout(app, "text:MyBro");
   const address = requiredLayout(app, "id:addr");
   if (app.layout("id:traffic-light-titlebar")) {
     throw new Error("left dock strip is visible while the left dock is closed");

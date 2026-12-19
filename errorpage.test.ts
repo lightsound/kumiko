@@ -63,7 +63,7 @@ test("errorPageHtml is self-contained, escaped, dark-aware and posts retry", () 
   expect(html.includes("The server could not be found.")).toBe(true);
   expect(html.includes("bad &lt;server&gt; &amp; &quot;quotes&quot;")).toBe(true);
   expect(html.includes("prefers-color-scheme:dark")).toBe(true);
-  expect(html.includes(`window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page",nonce:"${TEST_NONCE}"}))`)).toBe(true);
+  expect(html.includes(`window.nsh.postMessage(JSON.stringify({type:"mybro:retry-error-page",nonce:"${TEST_NONCE}"}))`)).toBe(true);
   expect(html.includes("<link")).toBe(false);
   expect(html.includes("<img")).toBe(false);
 });
@@ -79,7 +79,7 @@ test("TLS certificate failures render a secondary proceed-anyway action", () => 
   });
   expect(html.includes("Proceed anyway (unsafe)")).toBe(true);
   expect(html.includes("attackers could intercept or alter your connection")).toBe(true);
-  expect(html.includes(`window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure",nonce:"${TEST_NONCE}"}))`)).toBe(true);
+  expect(html.includes(`window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"${TEST_NONCE}"}))`)).toBe(true);
   expect(html.includes("button.secondary")).toBe(true);
 
   const plainFailure = errorPageHtml({
@@ -90,7 +90,7 @@ test("TLS certificate failures render a secondary proceed-anyway action", () => 
     nonce: TEST_NONCE,
   });
   expect(plainFailure.includes("Proceed anyway (unsafe)")).toBe(false);
-  expect(plainFailure.includes("kumiko:proceed-insecure")).toBe(false);
+  expect(plainFailure.includes("mybro:proceed-insecure")).toBe(false);
 });
 
 test("errorPageHtml embeds only generated-format nonces in both actions", () => {
@@ -101,8 +101,8 @@ test("errorPageHtml embeds only generated-format nonces in both actions", () => 
     nsError: -1202,
   };
   const html = errorPageHtml({ ...details, nonce: TEST_NONCE });
-  expect(html.includes(`type:"kumiko:retry-error-page",nonce:"${TEST_NONCE}"`)).toBe(true);
-  expect(html.includes(`type:"kumiko:proceed-insecure",nonce:"${TEST_NONCE}"`)).toBe(true);
+  expect(html.includes(`type:"mybro:retry-error-page",nonce:"${TEST_NONCE}"`)).toBe(true);
+  expect(html.includes(`type:"mybro:proceed-insecure",nonce:"${TEST_NONCE}"`)).toBe(true);
 
   const consumed = errorPageHtml({ ...details, nonce: null });
   expect(consumed.includes('nonce:""')).toBe(true);
@@ -179,27 +179,27 @@ test("routed error-page messages require the live nonce before acting", () => {
   const nonce = stored?.nonce;
   expect(typeof nonce).toBe("string");
 
-  handleWebNavMessage("e1", { type: "kumiko:proceed-insecure" }, hooks);
-  handleWebNavMessage("e1", { type: "kumiko:proceed-insecure", nonce: WRONG_NONCE }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:proceed-insecure" }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:proceed-insecure", nonce: WRONG_NONCE }, hooks);
   expect(events).toEqual([]);
 
-  handleWebNavMessage("e1", { type: "kumiko:proceed-insecure", nonce }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:proceed-insecure", nonce }, hooks);
   expect(events).toEqual([
     ["allow", "example.com", 8443],
     ["load", "https://example.com:8443/bad"],
   ]);
-  handleWebNavMessage("e1", { type: "kumiko:proceed-insecure", nonce }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:proceed-insecure", nonce }, hooks);
   expect(events.length).toBe(2);
 
   events.length = 0;
   const retryStored = setTabLoadError("e1", { ...tlsFailure, nsError: -1004 });
   const retryNonce = retryStored?.nonce;
-  handleWebNavMessage("e1", { type: "kumiko:retry-error-page" }, hooks);
-  handleWebNavMessage("e1", { type: "kumiko:retry-error-page", nonce: WRONG_NONCE }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:retry-error-page" }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:retry-error-page", nonce: WRONG_NONCE }, hooks);
   expect(events).toEqual([]);
-  handleWebNavMessage("e1", { type: "kumiko:retry-error-page", nonce: retryNonce }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:retry-error-page", nonce: retryNonce }, hooks);
   expect(events).toEqual([["load", "https://example.com:8443/bad"]]);
-  handleWebNavMessage("e1", { type: "kumiko:retry-error-page", nonce: retryNonce }, hooks);
+  handleWebNavMessage("e1", { type: "mybro:retry-error-page", nonce: retryNonce }, hooks);
   expect(events.length).toBe(1);
 });
 

@@ -7,11 +7,11 @@ import { Window, focusedWindow } from "nsh/desktop";
 import { activateTab, booted, closedStack, tabs } from "./src/store";
 import { tabOwners } from "./src/state";
 import { closeBrowserWindow } from "./src/window-lifecycle";
-import type { KumikoWebViewRef } from "./src/panels/kumiko-webview";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
 import { setPopupWindowDiagnosticListener, webRefs } from "./src/webrefs";
 
-const POPUP_MATRIX_STATUS_KEY = "kumiko-multiwindow-popup-matrix";
-const POPUP_MATRIX_MODE_KEY = "kumiko-popup-matrix-mode";
+const POPUP_MATRIX_STATUS_KEY = "mybro-multiwindow-popup-matrix";
+const POPUP_MATRIX_MODE_KEY = "mybro-popup-matrix-mode";
 
 type MatrixEvent = Record<string, any>;
 type MatrixCheck = { name: string; ok: boolean; detail?: string };
@@ -65,7 +65,7 @@ async function waitFor(condition: () => boolean, label: string, timeout = 6000) 
   }
 }
 
-async function evaluateIn<T>(view: KumikoWebViewRef, script: string, timeout = 2500): Promise<T> {
+async function evaluateIn<T>(view: MyBroWebViewRef, script: string, timeout = 2500): Promise<T> {
   const reply = await view.evaluate(script, { timeout });
   return reply.value as T;
 }
@@ -139,7 +139,7 @@ async function openPopup(tabId: string, label: string, protect: boolean) {
   return { id: open.id, view: view! };
 }
 
-async function closeUnprotectedPopup(id: number, view: KumikoWebViewRef, label: string) {
+async function closeUnprotectedPopup(id: number, view: MyBroWebViewRef, label: string) {
   view.closePopup(id);
   await waitFor(() => popupEvents(id, "close").length === 1, `${label} popup close`);
 }

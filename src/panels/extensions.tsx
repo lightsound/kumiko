@@ -4,7 +4,7 @@
 // store, network install, popup, action-button or options-page surface.
 import { effect, View, Text, List } from "nsh";
 import { Button, Switch } from "nsh/base";
-import type { ExtensionRecord } from "kumiko-native";
+import type { ExtensionRecord } from "mybro-native";
 import {
   displayName,
   extensionRecords,

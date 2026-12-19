@@ -1,7 +1,7 @@
 // web content navigation bridge: the before-content script captures middle
 // clicks and page context menus inside pages and reports them over the
 // same window.nsh.postMessage channel as the scroll,
-// title and favicon reports. its message types are "kumiko:*" namespaced so
+// title and favicon reports. its message types are "mybro:*" namespaced so
 // they never collide with the bare names those reports use.
 import { Clipboard, openUrl, signal } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
@@ -16,8 +16,8 @@ import { cleanLinkUrl } from "./linkclean";
 // install retries briefly before giving up. the body stays self-contained
 // because the injected source below is its compiled .toString()
 export function installNavBridge(win: any): void {
-  if (win.__kumikoNav) return;
-  win.__kumikoNav = true;
+  if (win.__mybroNav) return;
+  win.__mybroNav = true;
   var install = function() {
     var post = function(m: any) {
       try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
@@ -49,8 +49,8 @@ export function installNavBridge(win: any): void {
       } catch (e) { return false; }
     };
     var postOpen = function(url: string, background: boolean) {
-      if (isWeb(url)) post({ type: "kumiko:open-tab", url: url, background: !!background });
-      else if (isExternal(url)) post({ type: "kumiko:open-external", url: url });
+      if (isWeb(url)) post({ type: "mybro:open-tab", url: url, background: !!background });
+      else if (isExternal(url)) post({ type: "mybro:open-external", url: url });
     };
     // the status overlay's page-side state: only transitions across the
     // link/no-link boundary (or between different urls) are worth a post
@@ -64,8 +64,8 @@ export function installNavBridge(win: any): void {
     var postHover = function(url: string) {
       if (url === hoverUrl) return;
       hoverUrl = url;
-      if (url) post({ type: "kumiko:hover", url: url });
-      else post({ type: "kumiko:hover" });
+      if (url) post({ type: "mybro:hover", url: url });
+      else post({ type: "mybro:hover" });
     };
     var onHoverOver = function(e: any) {
       postHover(usableHoverUrl(e.target));
@@ -100,10 +100,10 @@ export function installNavBridge(win: any): void {
         if (isWeb(u) || isExternal(u)) imgUrl = u;
       }
       // text editing and selected text keep the platform's own menu; other
-      // page surfaces get kumiko's menu so page-level actions are available
+      // page surfaces get mybro's menu so page-level actions are available
       if (editableOf(t) || selectionHasText()) return;
       e.preventDefault();
-      var m: any = { type: "kumiko:context-menu" };
+      var m: any = { type: "mybro:context-menu" };
       if (linkOk) {
         m.link = { url: linkUrl, text: ((a.textContent || "").replace(/\s+/g, " ")).trim().slice(0, 200) };
       }
@@ -126,10 +126,10 @@ export function installNavBridge(win: any): void {
 export const NAV_BRIDGE_SCRIPT = `(${serializedInstallerSource(installNavBridge)})(window);`;
 
 const NAV_SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
-// schemes that must never become a kumiko tab or an external open
+// schemes that must never become a mybro tab or an external open
 const NAV_BLOCKED = new Set(["javascript", "data", "file", "blob", "vbscript", "filesystem", "about", "chrome", "chrome-extension"]);
 
-// what kumiko does with an absolute url: web pages become tabs, other
+// what mybro does with an absolute url: web pages become tabs, other
 // registered-app schemes go to the OS, anything else is dropped
 export function classifyNavUrl(url: string): "tab" | "external" | "ignore" {
   const m = NAV_SCHEME.exec(url);
@@ -266,7 +266,7 @@ function externalSourceForTab(tabId: string): ExternalOpenSource {
 
 // the single funnel for every external-application launch. webkit's
 // navigationType cannot distinguish a human click from a script-synthesized
-// element.click(), and kumiko:open-external is page-forgeable by design, so
+// element.click(), and mybro:open-external is page-forgeable by design, so
 // this browser-chrome confirmation is the actual trust boundary. sanitize the
 // URL again here even when a producer already did.
 export function requestExternalOpen(
@@ -281,12 +281,12 @@ export function requestExternalOpen(
   recentExternalOpenRequests = admission.recent;
   const scheme = NAV_SCHEME.exec(url)?.[1]?.toLowerCase() ?? "";
   if (!admission.admitted) {
-    console.warn(`kumiko: dropped external-open burst request (scheme ${scheme})`);
+    console.warn(`mybro: dropped external-open burst request (scheme ${scheme})`);
     return "burst";
   }
   const tabId = source.tabId ?? "";
   if (pendingExternalOpens.has(tabId)) {
-    console.warn(`kumiko: dropped concurrent external-open request (scheme ${scheme})`);
+    console.warn(`mybro: dropped concurrent external-open request (scheme ${scheme})`);
     return "busy";
   }
   const prompt: ExternalOpenPrompt = {
@@ -455,11 +455,11 @@ export type WebNavHooks = {
 // that hook they are deliberately inert, so web content cannot use them as a
 // general navigation or certificate-bypass primitive.
 function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
-  if (m?.type === "kumiko:retry-error-page") {
+  if (m?.type === "mybro:retry-error-page") {
     hooks.retryErrorPage?.(m.nonce);
     return true;
   }
-  if (m?.type === "kumiko:proceed-insecure") {
+  if (m?.type === "mybro:proceed-insecure") {
     hooks.proceedInsecure?.(m.nonce);
     return true;
   }
@@ -469,7 +469,7 @@ function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
 // the hover report is display-only, but it is still page-controlled input:
 // the same absolute-url sanitizer as navigation messages decides what may be shown
 function routeHoverMessage(m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "kumiko:hover") return false;
+  if (m?.type !== "mybro:hover") return false;
   const raw = typeof m.url === "string" ? m.url : "";
   const url = raw ? sanitizeNavUrl(raw) : null;
   if (!raw || url) hooks.hover?.(url);
@@ -477,7 +477,7 @@ function routeHoverMessage(m: any, hooks: WebNavHooks): boolean {
 }
 
 function routeOpenMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "kumiko:open-tab" && m?.type !== "kumiko:open-external") return false;
+  if (m?.type !== "mybro:open-tab" && m?.type !== "mybro:open-external") return false;
   openNavUrl(m.url, sourceTabId, { background: m.background === true }, hooks.externalOpen);
   return true;
 }
@@ -493,7 +493,7 @@ function contextMenuActions(hooks: WebNavHooks): WebMenuActions {
 }
 
 function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "kumiko:context-menu") return false;
+  if (m?.type !== "mybro:context-menu") return false;
   const items = webMenuItems(
     sourceTabId,
     typeof m?.link?.url === "string" ? m.link.url : null,
@@ -506,7 +506,7 @@ function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks
   return true;
 }
 
-// one "kumiko:*" message from a viewport's webview. returns nothing; bad or
+// one "mybro:*" message from a viewport's webview. returns nothing; bad or
 // unknown payloads are dropped silently
 export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
   if (routeErrorPageMessage(m, hooks)) return;

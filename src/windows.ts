@@ -70,7 +70,7 @@ export function mainBrowserWindowSuppressed(): boolean {
 export function registerBrowserWindow(model: BrowserWindowModel): BrowserWindowModel {
   const existing = windowModels()[model.id];
   if (existing) {
-    if (existing !== model) console.warn(`kumiko: browser window '${model.id}' is already registered`);
+    if (existing !== model) console.warn(`mybro: browser window '${model.id}' is already registered`);
     return existing;
   }
   batch(() => {
@@ -402,10 +402,10 @@ function liveOwnershipInput(): OwnershipNormalizationInput {
 
 function logOwnershipNormalization(normalized: OwnershipNormalization) {
   if (normalized.duplicatePanelKeys.length) {
-    console.warn("kumiko: normalized duplicate browser panels", normalized.duplicatePanelKeys.join(", "));
+    console.warn("mybro: normalized duplicate browser panels", normalized.duplicatePanelKeys.join(", "));
   }
   if (normalized.conflictPanelKeys.length) {
-    console.warn("kumiko: normalized browser panel ownership conflicts", normalized.conflictPanelKeys.join(", "));
+    console.warn("mybro: normalized browser panel ownership conflicts", normalized.conflictPanelKeys.join(", "));
   }
 }
 

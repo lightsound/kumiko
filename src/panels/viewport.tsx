@@ -19,7 +19,7 @@ import { VAULT_CAPTURE_SCRIPT } from "../vaultcapture";
 import { handleWebNotification } from "../webnotifications";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
-import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewMediaCapture, type KumikoWebViewRef, type KumikoWebViewVaultState } from "./kumiko-webview";
+import { MyBroWebView, type MyBroWebViewError, type MyBroWebViewMediaCapture, type MyBroWebViewRef, type MyBroWebViewVaultState } from "./mybro-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
 import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaCapture, clearTabMediaPlayback, handleMediaCaptureEvent, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
@@ -83,14 +83,14 @@ function displayUrl(url: string): string {
 // count and position over the bridge after every operation.
 const FIND_BOOTSTRAP = `
 (function(){
-  if (!window.__kumikoFind) {
+  if (!window.__mybroFind) {
     var ranges = [], idx = 0, rectCache = [], cacheSx = 0, cacheSy = 0, scanGen = 0, badgeNodes = [], prevIdx = -1;
     function ensureStyle() {
-      if (document.getElementById('kumiko-find-style')) return;
+      if (document.getElementById('mybro-find-style')) return;
       var st = document.createElement('style');
-      st.id = 'kumiko-find-style';
-      st.textContent = '::highlight(kumiko-find){background-color:rgba(255,213,0,0.45);color:inherit;}' +
-        '::highlight(kumiko-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
+      st.id = 'mybro-find-style';
+      st.textContent = '::highlight(mybro-find){background-color:rgba(255,213,0,0.45);color:inherit;}' +
+        '::highlight(mybro-find-current){background-color:rgba(255,130,0,0.9);color:#111;}';
       (document.head || document.documentElement).appendChild(st);
     }
     function showMask() {
@@ -104,13 +104,13 @@ const FIND_BOOTSTRAP = `
       var sx = cacheSx, sy = cacheSy;
       var NS = 'http://www.w3.org/2000/svg';
       var svg = document.createElementNS(NS, 'svg');
-      svg.id = 'kumiko-find-mask';
+      svg.id = 'mybro-find-mask';
       svg.setAttribute('width', String(dw));
       svg.setAttribute('height', String(dh));
       svg.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;z-index:2147483646;';
       var defs = document.createElementNS(NS, 'defs');
       var mask = document.createElementNS(NS, 'mask');
-      mask.setAttribute('id', 'kumiko-find-holes');
+      mask.setAttribute('id', 'mybro-find-holes');
       var full = document.createElementNS(NS, 'rect');
       full.setAttribute('x', '0'); full.setAttribute('y', '0');
       full.setAttribute('width', String(dw)); full.setAttribute('height', String(dh));
@@ -139,7 +139,7 @@ const FIND_BOOTSTRAP = `
       dim.setAttribute('x', '0'); dim.setAttribute('y', '0');
       dim.setAttribute('width', String(dw)); dim.setAttribute('height', String(dh));
       dim.setAttribute('fill', 'rgba(0,0,0,0.45)');
-      dim.setAttribute('mask', 'url(#kumiko-find-holes)');
+      dim.setAttribute('mask', 'url(#mybro-find-holes)');
       svg.appendChild(dim);
       // ordinal badges over the holes, painted after the dim so they sit on
       // top: the current match is orange, the rest a quiet dark grey. the
@@ -174,15 +174,15 @@ const FIND_BOOTSTRAP = `
       (document.documentElement || document.body).appendChild(svg);
     }
     function clearMask() {
-      var old = document.getElementById('kumiko-find-mask');
+      var old = document.getElementById('mybro-find-mask');
       if (old) old.remove();
     }
     function paint() {
       // mask-only mode: the holes reveal the matches, no text highlight
       try {
         if (window.CSS && CSS.highlights) {
-          CSS.highlights.delete('kumiko-find');
-          CSS.highlights.delete('kumiko-find-current');
+          CSS.highlights.delete('mybro-find');
+          CSS.highlights.delete('mybro-find-current');
         }
       } catch (e) {}
     }
@@ -204,7 +204,7 @@ const FIND_BOOTSTRAP = `
         if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', behavior: 'instant' in window ? 'instant' : 'auto' });
       }
     }
-    window.__kumikoFind = {
+    window.__mybroFind = {
       run: function(query) {
         this.clear();
         var gen = ++scanGen;
@@ -293,8 +293,8 @@ const FIND_BOOTSTRAP = `
         scanGen++;
         try {
           if (window.CSS && CSS.highlights) {
-            CSS.highlights.delete('kumiko-find');
-            CSS.highlights.delete('kumiko-find-current');
+            CSS.highlights.delete('mybro-find');
+            CSS.highlights.delete('mybro-find-current');
           }
         } catch (e) {}
         ranges = []; idx = 0; rectCache = []; prevIdx = -1; badgeNodes = [];
@@ -307,7 +307,7 @@ const FIND_BOOTSTRAP = `
 
 const SCROLL_REPORTER = `
 (function(){
-  if (window.__kumikoScroll) return; window.__kumikoScroll = true;
+  if (window.__mybroScroll) return; window.__mybroScroll = true;
   var t = null;
   window.addEventListener('scroll', function(){
     if (t) return;
@@ -374,7 +374,7 @@ function entityPatchFor(m: any, tt: any): Record<string, unknown> | null {
 
 // one postMessage payload from a viewport's page: bare types are the scroll,
 // favicon, title and find reports, media state goes to the media module, and
-// "kumiko:*" is the navigation bridge's own namespace
+// "mybro:*" is the navigation bridge's own namespace
 function handlePageMessage(
   tabId: string,
   data: string,
@@ -386,7 +386,7 @@ function handlePageMessage(
 ) {
   const m = parsePageMessage(data);
   if (!m || typeof m.type !== "string") return;
-  if (m.type.startsWith("kumiko:")) {
+  if (m.type.startsWith("mybro:")) {
     handleWebNavMessage(tabId, m, navHooks);
     return;
   }
@@ -408,8 +408,8 @@ function handlePageMessage(
 // Crash recovery is separate from navigation-error pages: a terminated web
 // content process leaves no meaningful failing document to render.
 function recoverTerminatedWebView(
-  e: KumikoWebViewError,
-  web: KumikoWebViewRef | null,
+  e: MyBroWebViewError,
+  web: MyBroWebViewRef | null,
   tabId: string,
   currentUrl: () => string | undefined,
 ): boolean {
@@ -424,7 +424,7 @@ function recoverTerminatedWebView(
   return true;
 }
 
-function navigationLoadError(e: KumikoWebViewError, fallbackUrl: string | undefined): Omit<TabLoadError, "nonce"> | null {
+function navigationLoadError(e: MyBroWebViewError, fallbackUrl: string | undefined): Omit<TabLoadError, "nonce"> | null {
   if (!errorPageDecision(e)) return null;
   return {
     url: e.url || fallbackUrl || "",
@@ -623,7 +623,7 @@ function setupWakeThumbnails(args: {
 // failing URL represented by that live error state. Browser-chrome reload
 // remains trusted internal input and uses commandRetry below instead.
 function errorPageMessageAction(
-  view: KumikoWebViewRef | null,
+  view: MyBroWebViewRef | null,
   tabId: string,
   nonce: unknown,
   fallbackUrl: string,
@@ -638,9 +638,9 @@ function errorPageMessageAction(
 
 function makePageNavHooks(
   tabId: string,
-  web: () => KumikoWebViewRef | null,
-  retryErrorPage: (view: KumikoWebViewRef | null, nonce: unknown) => void,
-  proceedInsecure: (view: KumikoWebViewRef | null, nonce: unknown) => void,
+  web: () => MyBroWebViewRef | null,
+  retryErrorPage: (view: MyBroWebViewRef | null, nonce: unknown) => void,
+  proceedInsecure: (view: MyBroWebViewRef | null, nonce: unknown) => void,
   hover: (url: string | null) => void,
 ): WebNavHooks {
   return {
@@ -655,7 +655,7 @@ function makePageNavHooks(
   };
 }
 
-function vaultFillNotice(event: KumikoWebViewVaultState): string | null {
+function vaultFillNotice(event: MyBroWebViewVaultState): string | null {
   if (event.action === "fillNoMatch") {
     return event.reason === "unsupported-origin"
       ? "Password fill is unavailable for this page"
@@ -717,7 +717,7 @@ function clearViewportRuntimeState(tabId: string, vaultNoticeTimer: any) {
   resetRecovery(tabId);
 }
 
-function handleLiveMediaCapture(tabId: string, event: KumikoWebViewMediaCapture, live: boolean) {
+function handleLiveMediaCapture(tabId: string, event: MyBroWebViewMediaCapture, live: boolean) {
   if (!live) return;
   handleMediaCaptureEvent(tabId, event);
 }
@@ -725,7 +725,7 @@ function handleLiveMediaCapture(tabId: string, event: KumikoWebViewMediaCapture,
 export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel }) {
   const tabId = props.tabId;
   const win = props.window;
-  let web!: KumikoWebViewRef;
+  let web!: MyBroWebViewRef;
   let addrInput!: any;
   const nav = signal<WebViewNavigation | null>(null);
   const editing = signal<string | null>(null);
@@ -743,7 +743,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   // remount the webview while its session-only error state survives.
   let errorPageLoadPending = !!loadError();
 
-  const commandRetry = (view: KumikoWebViewRef | null, error: TabLoadError | null) => {
+  const commandRetry = (view: MyBroWebViewRef | null, error: TabLoadError | null) => {
     // Once the explicit replacement load is commanded, the next start is that
     // navigation's; clearing the html-backed error state still waits for loadStart.
     if (retryErrorPageLoad(view, error, tab()?.url ?? "")) {
@@ -751,22 +751,22 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     }
   };
 
-  const retryErrorPage = (view: KumikoWebViewRef | null, nonce: unknown) => {
+  const retryErrorPage = (view: MyBroWebViewRef | null, nonce: unknown) => {
     if (errorPageMessageAction(view, tabId, nonce, tab()?.url ?? "", "retry")) errorPageLoadPending = false;
   };
 
-  const proceedInsecure = (view: KumikoWebViewRef | null, nonce: unknown) => {
+  const proceedInsecure = (view: MyBroWebViewRef | null, nonce: unknown) => {
     if (errorPageMessageAction(view, tabId, nonce, tab()?.url ?? "", "proceed")) errorPageLoadPending = false;
   };
 
-  const assignWebRef = (r: KumikoWebViewRef | null) => {
+  const assignWebRef = (r: MyBroWebViewRef | null) => {
     // While an error page is shown, reload means retry the original URL: a
     // native reload would otherwise reload the generated HTML document itself.
     const view = r ? {
       ...r,
       reload: () => (loadError() ? commandRetry(r, loadError() ?? null) : r.reload()),
-    } as KumikoWebViewRef : null;
-    web = view as KumikoWebViewRef;
+    } as MyBroWebViewRef : null;
+    web = view as MyBroWebViewRef;
     if (view) {
       webRefs.set(tabId, view);
     } else {
@@ -781,7 +781,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     return error ? errorPageHtml(error) : undefined;
   };
 
-  const onWebError = (e: KumikoWebViewError) => {
+  const onWebError = (e: MyBroWebViewError) => {
     invalidateCloseProbe(tabId, "error");
     // a load error ends the wake reload just as completion does
     wakeThumbs.dismissOverlay();
@@ -798,7 +798,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     handlePageMessage(tabId, e.data, tab, () => web, findCount, findPos, pageNavHooks);
   };
 
-  const onVaultState = (event: KumikoWebViewVaultState) => {
+  const onVaultState = (event: MyBroWebViewVaultState) => {
     const text = vaultFillNotice(event);
     if (!text) return;
     if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
@@ -853,7 +853,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   // the in-page engine bootstraps itself once per page and reports count+pos
   const findExec = (op: string) => {
     findExecHook?.(op);
-    try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__kumikoFind." + op); } catch {}
+    try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__mybroFind." + op); } catch {}
   };
   const doFind = () => {
     const q = findQuery();
@@ -1034,7 +1034,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
       )}
       {/* web content */}
       <View class="flex-1 relative">
-        <KumikoWebView
+        <MyBroWebView
           ref={assignWebRef}
           testID={`webview-${tabId}`}
           src={t0?.url || "about:blank"}

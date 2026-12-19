@@ -1,4 +1,4 @@
-// kumiko operations: every mutation of tabs, spaces and the dock layout.
+// mybro operations: every mutation of tabs, spaces and the dock layout.
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { batch } from "nsh";

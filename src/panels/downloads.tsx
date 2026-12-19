@@ -37,7 +37,7 @@ function recordMeta(record: DownloadRecord): string {
 async function confirmClearFinished() {
   await confirmDestructiveAction({
     title: "Clear Finished Records?",
-    description: "This removes finished, failed and cancelled download records from kumiko. Files on disk are not deleted.",
+    description: "This removes finished, failed and cancelled download records from mybro. Files on disk are not deleted.",
     confirmLabel: "Clear Records",
   }, clearFinishedDownloadRecords);
 }

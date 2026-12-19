@@ -1,4 +1,4 @@
-// kumiko core state: the entity types, the root signals everything reads,
+// mybro core state: the entity types, the root signals everything reads,
 // and the id allocators. this module is a leaf — it imports nothing from the
 // app — so operations and persistence can both depend on it without cycles.
 import { signal } from "nsh";

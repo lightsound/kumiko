@@ -1,4 +1,4 @@
-# kumiko agent routing
+# MyBro agent routing
 
 This file routes agents to the canonical operational memory. The annexes in `docs/agent/` are authoritative measured knowledge, not background prose: do not summarize them away, weaken their non-claims, or replace them with inference. If new measurements change behavior, update the relevant annex with the evidence and preserve honest caveats.
 

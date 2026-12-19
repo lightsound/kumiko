@@ -12,7 +12,7 @@ import type { BrowserWindowModel } from "../windows";
 async function confirmClearHistory() {
   await confirmDestructiveAction({
     title: "Clear History?",
-    description: "This removes every saved visit from kumiko on this device. Open tabs are not closed.",
+    description: "This removes every saved visit from MyBro on this device. Open tabs are not closed.",
     confirmLabel: "Clear History",
   }, clearHistory);
 }

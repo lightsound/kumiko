@@ -1,8 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import { mwShellLayout, mwStorageOf, mwTab, mwTwoLiveSeed } from "./multiwindow-test-fixtures";
 
-const POPUP_MATRIX_STATUS_KEY = "kumiko-multiwindow-popup-matrix";
-const POPUP_MATRIX_MODE_KEY = "kumiko-popup-matrix-mode";
+const POPUP_MATRIX_STATUS_KEY = "mybro-multiwindow-popup-matrix";
+const POPUP_MATRIX_MODE_KEY = "mybro-popup-matrix-mode";
 const PORT = 18081;
 
 function status(app: any): any {

@@ -162,8 +162,8 @@ export function toggleTabMuted(tabId: string, web: { injectJavaScript(script: st
 // and src changes that events miss
 export const MEDIA_WATCHER_SCRIPT = `
 (function(){
-  if (window.__kumikoMedia) return;
-  window.__kumikoMedia = true;
+  if (window.__mybroMedia) return;
+  window.__mybroMedia = true;
   var ids = new WeakMap();
   var nextId = 1;
   var last = '';

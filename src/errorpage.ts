@@ -190,7 +190,7 @@ export function errorPageHtml({ url, message, domain, nsError, nonce }: ErrorPag
     : "";
   const proceedScript = insecure
     ? `document.getElementById('proceed-insecure').addEventListener('click',function(){
-  window.nsh.postMessage(JSON.stringify({type:"kumiko:proceed-insecure",nonce:"${actionNonce}"}));
+  window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"${actionNonce}"}));
 });
 `
     : "";
@@ -211,7 +211,7 @@ button:active{opacity:.82}
 @media (prefers-color-scheme:dark){:root{background:#17181a;color:#f2f2f5}.url,.details{color:#a0a0a6}button{background:#2f7dff}button.secondary{background:transparent;color:#ff8a80}.risk{color:#ff8a80}}
 </style></head><body><main><h1>${name} failed to load</h1><p>${reason}</p>${url ? `<p class="url">${shownUrl}</p>` : ""}<button id="retry" type="button">Try Again</button>${proceedAction}<p class="details">${detail}</p></main><script>
 document.getElementById('retry').addEventListener('click',function(){
-  window.nsh.postMessage(JSON.stringify({type:"kumiko:retry-error-page",nonce:"${actionNonce}"}));
+  window.nsh.postMessage(JSON.stringify({type:"mybro:retry-error-page",nonce:"${actionNonce}"}));
 });
 ${proceedScript}</script></body></html>`;
 }

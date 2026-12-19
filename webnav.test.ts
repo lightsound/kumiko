@@ -209,7 +209,7 @@ test("openUrlInNewTab returns null for an unknown source tab", () => {
 test("handleWebNavMessage opens reported urls as tabs and routes external urls to the funnel", async () => {
   seed();
   resetExternalOpenStateForTests();
-  handleWebNavMessage("s1", { type: "kumiko:open-tab", url: "https://msg.example", background: true });
+  handleWebNavMessage("s1", { type: "mybro:open-tab", url: "https://msg.example", background: true });
   const ids = Object.keys(tabs()).filter((k) => tabs()[k].url === "https://msg.example");
   expect(ids.length).toBe(1);
   const g = group(10)!;
@@ -218,8 +218,8 @@ test("handleWebNavMessage opens reported urls as tabs and routes external urls t
   // blocked urls never become tabs; a forgeable external message reaches the
   // same confirmation funnel rather than opening a tab or the OS directly
   const opened: string[] = [];
-  handleWebNavMessage("s1", { type: "kumiko:open-tab", url: "javascript:alert(1)" });
-  handleWebNavMessage("s1", { type: "kumiko:open-external", url: "mailto:a@b.c" }, {
+  handleWebNavMessage("s1", { type: "mybro:open-tab", url: "javascript:alert(1)" });
+  handleWebNavMessage("s1", { type: "mybro:open-external", url: "mailto:a@b.c" }, {
     externalOpen: {
       opener: async (url) => { opened.push(url); },
       confirm: async () => true,
@@ -241,15 +241,15 @@ test("handleWebNavMessage dispatches error-page actions to their viewport hooks"
     retryErrorPage: (nonce: unknown) => { retries += 1; retryNonce = nonce; },
     proceedInsecure: (nonce: unknown) => { proceeds += 1; proceedNonce = nonce; },
   };
-  handleWebNavMessage("s1", { type: "kumiko:retry-error-page", nonce: "retry-nonce" }, hooks);
-  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure", nonce: "proceed-nonce" }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:retry-error-page", nonce: "retry-nonce" }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:proceed-insecure", nonce: "proceed-nonce" }, hooks);
   expect(retries).toBe(1);
   expect(proceeds).toBe(1);
   expect(retryNonce).toBe("retry-nonce");
   expect(proceedNonce).toBe("proceed-nonce");
   expect(Object.keys(tabs()).length).toBe(3);
-  handleWebNavMessage("s1", { type: "kumiko:retry-error-page" });
-  handleWebNavMessage("s1", { type: "kumiko:proceed-insecure" });
+  handleWebNavMessage("s1", { type: "mybro:retry-error-page" });
+  handleWebNavMessage("s1", { type: "mybro:proceed-insecure" });
   expect(retries).toBe(1);
   expect(proceeds).toBe(1);
 });
@@ -456,10 +456,10 @@ const fakeAnchor = (href: string, target = "") => ({
 test("NAV_BRIDGE_SCRIPT embeds the self-contained installer", () => {
   expect(typeof NAV_BRIDGE_SCRIPT).toBe("string");
   expect(NAV_BRIDGE_SCRIPT.length > 1000).toBe(true);
-  expect(NAV_BRIDGE_SCRIPT.includes("__kumikoNav")).toBe(true);
-  expect(NAV_BRIDGE_SCRIPT.includes("kumiko:open-tab")).toBe(true);
-  expect(NAV_BRIDGE_SCRIPT.includes("kumiko:context-menu")).toBe(true);
-  expect(NAV_BRIDGE_SCRIPT.includes("kumiko:hover")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("__mybroNav")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("mybro:open-tab")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("mybro:context-menu")).toBe(true);
+  expect(NAV_BRIDGE_SCRIPT.includes("mybro:hover")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("auxclick")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("mouseover")).toBe(true);
   expect(NAV_BRIDGE_SCRIPT.includes("mouseout")).toBe(true);
@@ -491,7 +491,7 @@ test("nav bridge script keeps middle-click capture", () => {
   const mid = fakeEvent(fakeTarget(fakeAnchor("https://c.example/z"), null), { button: 1 });
   b.fire("auxclick", mid);
   expect(mid.defaultPrevented).toBe(true);
-  expect(b.posted).toContainEqual({ type: "kumiko:open-tab", url: "https://c.example/z", background: true });
+  expect(b.posted).toContainEqual({ type: "mybro:open-tab", url: "https://c.example/z", background: true });
 
   // middle button other than 1 is not ours
   b.posted.length = 0;
@@ -504,7 +504,7 @@ test("nav bridge middle clicks route external schemes and refuse dangerous ones"
   const mail = fakeEvent(fakeTarget(fakeAnchor("mailto:a@b.c"), null), { button: 1 });
   b.fire("auxclick", mail);
   expect(mail.defaultPrevented).toBe(true);
-  expect(b.posted).toContainEqual({ type: "kumiko:open-external", url: "mailto:a@b.c" });
+  expect(b.posted).toContainEqual({ type: "mybro:open-external", url: "mailto:a@b.c" });
 
   b.posted.length = 0;
   const js = fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null), { button: 1 });
@@ -522,17 +522,17 @@ test("nav bridge script reports page context menus but preserves editing menus",
   b.fire("contextmenu", both);
   expect(both.defaultPrevented).toBe(true);
   expect(b.posted).toEqual([{
-    type: "kumiko:context-menu",
+    type: "mybro:context-menu",
     link: { url: "https://a.example/x", text: "Example link" },
     image: { url: "https://img.example/i.png" },
   }]);
 
-  // an ordinary page surface gets kumiko's menu for page-level actions
+  // an ordinary page surface gets mybro's menu for page-level actions
   b.posted.length = 0;
   const plain = fakeEvent(fakeTarget(null, null));
   b.fire("contextmenu", plain);
   expect(plain.defaultPrevented).toBe(true);
-  expect(b.posted).toEqual([{ type: "kumiko:context-menu" }]);
+  expect(b.posted).toEqual([{ type: "mybro:context-menu" }]);
 
   // editable text keeps the platform menu
   b.posted.length = 0;
@@ -568,10 +568,10 @@ test("handleWebNavMessage routes sanitized hover state to the viewport hook", ()
   seed();
   const seen: (string | null)[] = [];
   const hooks = { hover: (url: string | null) => seen.push(url) };
-  handleWebNavMessage("s1", { type: "kumiko:hover", url: " https://a.example/x " }, hooks);
-  handleWebNavMessage("s1", { type: "kumiko:hover" }, hooks);
-  handleWebNavMessage("s1", { type: "kumiko:hover", url: "javascript:alert(1)" }, hooks);
-  handleWebNavMessage("s1", { type: "kumiko:hover", url: "/relative" }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:hover", url: " https://a.example/x " }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:hover" }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:hover", url: "javascript:alert(1)" }, hooks);
+  handleWebNavMessage("s1", { type: "mybro:hover", url: "/relative" }, hooks);
   expect(seen).toEqual(["https://a.example/x", null]);
   expect(Object.keys(tabs()).length).toBe(3);
 });
@@ -581,7 +581,7 @@ test("nav bridge reports link hover once and clears once outside links", () => {
   const anchor = fakeAnchor("https://a.example/x");
   const inside = fakeTarget(anchor, null);
   b.fire("mouseover", fakeEvent(inside));
-  expect(b.posted).toEqual([{ type: "kumiko:hover", url: "https://a.example/x" }]);
+  expect(b.posted).toEqual([{ type: "mybro:hover", url: "https://a.example/x" }]);
 
   // moving across descendants of the same anchor is not a display-state change
   b.fire("mouseover", fakeEvent(fakeTarget(anchor, null)));
@@ -591,8 +591,8 @@ test("nav bridge reports link hover once and clears once outside links", () => {
   // the first non-link mouseover clears; moving across more non-links posts nothing
   b.fire("mouseover", fakeEvent(fakeTarget(null, null)));
   expect(b.posted).toEqual([
-    { type: "kumiko:hover", url: "https://a.example/x" },
-    { type: "kumiko:hover" },
+    { type: "mybro:hover", url: "https://a.example/x" },
+    { type: "mybro:hover" },
   ]);
   b.fire("mouseover", fakeEvent(fakeTarget(null, null)));
   expect(b.posted.length).toBe(2);
@@ -607,16 +607,16 @@ test("nav bridge coalesces direct anchor-to-anchor movement", () => {
   b.fire("mouseout", fakeEvent(targetA, { relatedTarget: targetB }));
   b.fire("mouseover", fakeEvent(targetB));
   expect(b.posted).toEqual([
-    { type: "kumiko:hover", url: "https://a.example/x" },
-    { type: "kumiko:hover", url: "https://b.example/y" },
+    { type: "mybro:hover", url: "https://a.example/x" },
+    { type: "mybro:hover", url: "https://b.example/y" },
   ]);
 
   // leaving the window has no related target, so the status still clears
   b.fire("mouseout", fakeEvent(targetB, { relatedTarget: null }));
   expect(b.posted).toEqual([
-    { type: "kumiko:hover", url: "https://a.example/x" },
-    { type: "kumiko:hover", url: "https://b.example/y" },
-    { type: "kumiko:hover" },
+    { type: "mybro:hover", url: "https://a.example/x" },
+    { type: "mybro:hover", url: "https://b.example/y" },
+    { type: "mybro:hover" },
   ]);
 });
 
@@ -624,12 +624,12 @@ test("nav bridge hover supports svg hrefs and skips blocked schemes", () => {
   const b = installBridge();
   const svgAnchor = { href: { baseVal: "https://svg.example/x" }, textContent: "svg", hasAttribute: () => false };
   b.fire("mouseover", fakeEvent(fakeTarget(svgAnchor, null)));
-  expect(b.posted).toEqual([{ type: "kumiko:hover", url: "https://svg.example/x" }]);
+  expect(b.posted).toEqual([{ type: "mybro:hover", url: "https://svg.example/x" }]);
 
   b.fire("mouseover", fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null)));
   expect(b.posted).toEqual([
-    { type: "kumiko:hover", url: "https://svg.example/x" },
-    { type: "kumiko:hover" },
+    { type: "mybro:hover", url: "https://svg.example/x" },
+    { type: "mybro:hover" },
   ]);
   b.posted.length = 0;
   b.fire("mouseover", fakeEvent(fakeTarget(fakeAnchor("javascript:alert(1)"), null)));

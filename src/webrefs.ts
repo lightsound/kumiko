@@ -1,9 +1,9 @@
 // live webview refs by tab id, in a leaf module so the close-flow state
 // machine can reach them without a viewport/closeflow module cycle. the
 // viewport keeps re-exporting this map for its existing callers.
-import type { KumikoWebViewPopupWindow, KumikoWebViewRef } from "./panels/kumiko-webview";
+import type { MyBroWebViewPopupWindow, MyBroWebViewRef } from "./panels/mybro-webview";
 
-export const webRefs = new Map<string, KumikoWebViewRef>();
+export const webRefs = new Map<string, MyBroWebViewRef>();
 
 // synchronous commit signal for the extension-facing tab model. reactive
 // unmount is too late: JS/native ownership can keep the removed component
@@ -17,7 +17,7 @@ export function signalBrowserClose(id: string) {
   }
 }
 
-export type PopupWindowDiagnosticListener = (tabId: string, event: KumikoWebViewPopupWindow) => void;
+export type PopupWindowDiagnosticListener = (tabId: string, event: MyBroWebViewPopupWindow) => void;
 
 let popupWindowDiagnosticListener: PopupWindowDiagnosticListener | null = null;
 
@@ -28,7 +28,7 @@ export function setPopupWindowDiagnosticListener(listener: PopupWindowDiagnostic
   popupWindowDiagnosticListener = listener;
 }
 
-export function reportPopupWindowDiagnostic(tabId: string, event: KumikoWebViewPopupWindow) {
+export function reportPopupWindowDiagnostic(tabId: string, event: MyBroWebViewPopupWindow) {
   try {
     popupWindowDiagnosticListener?.(tabId, event);
   } catch {

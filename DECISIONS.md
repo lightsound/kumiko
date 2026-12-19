@@ -1,4 +1,4 @@
-# DECISIONS.md — kumiko 設計判断記録
+# DECISIONS.md — MyBro 設計判断記録
 
 各判断は「複数案を比較し、長期的に最良と考えたもの」を記録。夜間自律作業中に下した判断を含む。
 
@@ -143,7 +143,7 @@ Positions are consistently valid.
 
 ## 2025-12-10: fallow at strictest settings (dead code gated clean)
 
-- package.json exists now, but only for dev tooling (fallow). kumiko has no runtime
+- package.json exists now, but only for dev tooling (fallow). MyBro has no runtime
   npm dependencies: NSH is the whole toolchain — bundler, typechecker (TypeScript 7
   native), test runner, module manager (nshm). Do not add runtime deps via npm.
 - `.fallowrc.jsonc`: strictest viable config — strict duplication, complexity ceilings
@@ -176,16 +176,16 @@ Positions are consistently valid.
 
 Throwaway real-macOS probe (`pan-probe.tsx` / `pan-probe.test.tsx`, removed after the run) compared a responder-only control with a `pan={{x,y}}` target under the same `panActivation` active offsets. Evidence:
 
-- With kumiko's current responder shape (`onResponderGrant` returns true), pan values and responder events did **not** coexist: the multi-move 80pt drag delivered the expected grant and every move, but zero `panStart`/`panEnd`. The native side queues `SetJsResponder { block: true }` for that grant shape, which prevents or ends the native pan.
+- With MyBro's current responder shape (`onResponderGrant` returns true), pan values and responder events did **not** coexist: the multi-move 80pt drag delivered the expected grant and every move, but zero `panStart`/`panEnd`. The native side queues `SetJsResponder { block: true }` for that grant shape, which prevents or ends the native pan.
 - With only that blocking return removed in the probe, coexistence did work. The 80pt drag's responder stream was identical to the control: 8 moves at dx 10,20,…,80; dy all 0; coalesced counts all 0; one grant and one release. The same run produced one `panStart` after the first move and one `panEnd` with translation `(80,0)` and bound value `(80,0)`.
 - Activation/slop boundaries are not identical to a pure overlay binding: a 3pt drag activated nothing; a 5pt drag produced responder grant/move but no native pan; an 8pt one-move drag still produced no native pan because the platform deliberately reserves the first move for the JS responder veto (`js_pending`), so a pan can start only from a later move.
 - Pixel evidence from the nonblocking probe: the magenta chip center was `(440,80)` initially and after the one-move 8pt drag, then `(520,80)` after the 80pt drag (2× screenshot pixels converted back to points), exactly the pointer displacement. Thus animated-value transform binding can follow correctly once the pan is running.
 
-**Verdict: do not migrate the drag overlay.** In kumiko this is not an overlay-only change: making the pan run requires removing the responder's native-scroll blocking return, whose scroll-negotiation equivalence was not proven inside the probe timebox, and exact visual fidelity would still need a hybrid fallback for the first-move/pre-measurement interval. Both are input/interaction semantics changes outside the permitted overlay-follow layer. Hit-testing and overlay positioning therefore remain responder-driven. Revisit only if NSH provides an own-pan exception compatible with blocking responders, or another way to bind the overlay natively without changing responder negotiation or losing first-move fidelity.
+**Verdict: do not migrate the drag overlay.** In MyBro this is not an overlay-only change: making the pan run requires removing the responder's native-scroll blocking return, whose scroll-negotiation equivalence was not proven inside the probe timebox, and exact visual fidelity would still need a hybrid fallback for the first-move/pre-measurement interval. Both are input/interaction semantics changes outside the permitted overlay-follow layer. Hit-testing and overlay positioning therefore remain responder-driven. Revisit only if NSH provides an own-pan exception compatible with blocking responders, or another way to bind the overlay natively without changing responder negotiation or losing first-move fidelity.
 
 ## 2026-12-15: R8 security-adjacent non-actions
 
-**Speculative beforeunload delegate: documented non-action.** The V3 delegate/enum code is already absent: `git log -S` shows it added in `d4352a9` and removed in `d344c28`, and the current `ext/kumiko-native/src` tree has no `runBeforeUnloadConfirmPanelWithMessage` or `WKBeforeUnloadConfirmResult` remnants. Xcode 27.2's shipping `WKUIDelegate.h` still does not expose the API; the only local SDK header match is the different synchronous legacy WebKit1 `WebUIDelegate` selector. WebKit PR #84568 has since merged into upstream `main` with availability still marked TBA, but upstream merge is not a shipping Apple SDK. Do not re-add anything unless a shipping SDK header exposes the exact API; any such re-examination must also redesign the close path, because the old delegate alone never covered kumiko's unmount-based tab close. The existing synthetic close probe remains unchanged.
+**Speculative beforeunload delegate: documented non-action.** The V3 delegate/enum code is already absent: `git log -S` shows it added in `d4352a9` and removed in `d344c28`, and the current `ext/mybro-native/src` tree has no `runBeforeUnloadConfirmPanelWithMessage` or `WKBeforeUnloadConfirmResult` remnants. Xcode 27.2's shipping `WKUIDelegate.h` still does not expose the API; the only local SDK header match is the different synchronous legacy WebKit1 `WebUIDelegate` selector. WebKit PR #84568 has since merged into upstream `main` with availability still marked TBA, but upstream merge is not a shipping Apple SDK. Do not re-add anything unless a shipping SDK header exposes the exact API; any such re-examination must also redesign the close path, because the old delegate alone never covered MyBro's unmount-based tab close. The existing synthetic close probe remains unchanged.
 
 **Shim boilerplate sharing: skipped deliberately.** The repeated bridge `post` helper and bridge-ready boot loop live inside installer functions that are serialized with `.toString()` and injected into pages. The unmodified tests require each serialized installer to have no obvious free identifiers, so these bodies cannot reference module-scope shared helpers. The alternatives — parameter-passed helpers whose test and production paths diverge, generated/`eval`ed installer source, or weaker self-containment — cost more security-reviewability than the small duplication is worth. `vaultcapture.ts` remains untouched by design.
 
@@ -201,15 +201,15 @@ Throwaway real-macOS probe (`pan-probe.tsx` / `pan-probe.test.tsx`, removed afte
 
 melon(Apache-2.0)の`LinkCleaner.swift`に触発されたクリーンリンクコピーを採用した。トラッカーパラメータのリストとホストスコープ照合の設計を`src/linkclean.ts`に適応し、帰属は`NOTICE`+`licenses/Apache-2.0.txt`で行う(実装はSwiftの翻訳ではなく独自TypeScript)。
 
-**melonとの意図的な差異**: melonはペーストボードへのコピー全域(単一・複数・markdown)を無条件でクリーン化する。kumikoはexactコピーを第一級の要件として残す。「Copy Link」や複数選択のプレーンURLコピーは、ペースト展開によるタブ転送ワークフローの入力でありbyte-exactであることに意味があるため、トラッカー除去はしない。クリーン化は「Copy Link Without Tracking」という明示的なメニュー項目でのみ行い、ユーザーが除去を選んだことが分かる形にする。markdown行は共有用コピー(他者に読ませるためのテキスト)なのでクリーン済みURLを使うが、exactは常に同じメニュー内に残る。
+**melonとの意図的な差異**: melonはペーストボードへのコピー全域(単一・複数・markdown)を無条件でクリーン化する。MyBroはexactコピーを第一級の要件として残す。「Copy Link」や複数選択のプレーンURLコピーは、ペースト展開によるタブ転送ワークフローの入力でありbyte-exactであることに意味があるため、トラッカー除去はしない。クリーン化は「Copy Link Without Tracking」という明示的なメニュー項目でのみ行い、ユーザーが除去を選んだことが分かる形にする。markdown行は共有用コピー(他者に読ませるためのテキスト)なのでクリーン済みURLを使うが、exactは常に同じメニュー内に残る。
 
 実装上のmelonとの差: グローバル名は完全にcase-insensitive(melonの`trkCampaign`扱いの上位集合)、クエリはテキスト再構築で残すパラメータのエンコーディングをbyte-exactに保存、非web URLやno-op入力はそのまま返す全関数で例外を投げない。
 
 ## 2026-12-19: camera/mic capture中のtabはauto-sleepしない(melon発想・独自実装)
 
-melon発想のB1を、kumikoでは公開WebKit APIだけで実装した。`WKWebView.cameraCaptureState`/`microphoneCaptureState`はpinned `objc2-web-kit 0.3.2`でもKVO-compliantと明記されているため、既存old-style KVO observerへ2 keyを追加する。unknown key登録はObjective-C例外になり得るのでkeyごとに`respondsToSelector:`で availability を確認し、無い環境ではsilent/inertにする。`None`=0だけを非使用とし、`Active`/`Muted`/未知の非零は使用扱いで、nativeは結合済み`mediaCapture { camera, microphone }`だけをdedupeしてemitする。TypeScript側はboolean 2項目を防御的に検査し、session-onlyのper-tab capture setへ反映する。close/sleep/window teardownでは`clearTabMedia`で除去し、loadStart/navigationでは勝手に消さない(KVO streamを権威にする)。auto-sleepにはこのsetだけを追加し、UI indicatorや権限UIの変更は行わない。
+melon発想のB1を、MyBroでは公開WebKit APIだけで実装した。`WKWebView.cameraCaptureState`/`microphoneCaptureState`はpinned `objc2-web-kit 0.3.2`でもKVO-compliantと明記されているため、既存old-style KVO observerへ2 keyを追加する。unknown key登録はObjective-C例外になり得るのでkeyごとに`respondsToSelector:`で availability を確認し、無い環境ではsilent/inertにする。`None`=0だけを非使用とし、`Active`/`Muted`/未知の非零は使用扱いで、nativeは結合済み`mediaCapture { camera, microphone }`だけをdedupeしてemitする。TypeScript側はboolean 2項目を防御的に検査し、session-onlyのper-tab capture setへ反映する。close/sleep/window teardownでは`clearTabMedia`で除去し、loadStart/navigationでは勝手に消さない(KVO streamを権威にする)。auto-sleepにはこのsetだけを追加し、UI indicatorや権限UIの変更は行わない。
 
-**証拠境界**: Rust/headless testsはconversion・dedupe・payload検証・cleanup・auto-sleep選択を確認したが、実機`getUserMedia`とhardware captureのKVO遷移は未観測である。調査ではNSH macOS dev hostにcamera/microphone usage descriptionが埋め込まれていることを確認した一方、同hostはad-hoc/linker-signedでdesignated requirementがcdhashだった。Apple TN3127もmicrophone authorizationがDRに対して検査され、ad-hoc署名のDRはそのcode versionに紐付くと明記する。さらにnsh 0.10.1のreal test hostはplain child processとしてspawnされ、TCC responsibilityをdisclaimしないため、承認対象はbuild-hashのhost自身か起動側terminal/agentかのどちらでも安定しない。今回のDevin配下のcontextにはusage stringsとdevice entitlementsがあったが、非interactiveな`AVCaptureDevice.authorizationStatus` preflightはvideo/audioとも0(`NotDetermined`)だった。site permissionの事前登録はkumiko自身のsheetを bypass するだけでsystem TCCは bypass できず、ここで`getUserMedia`を強行すればinteractive approvalが必要になる。conditional preflightはskipするだけで実証を生まないため、real capture probeは追加・実行しなかった。
+**証拠境界**: Rust/headless testsはconversion・dedupe・payload検証・cleanup・auto-sleep選択を確認したが、実機`getUserMedia`とhardware captureのKVO遷移は未観測である。調査ではNSH macOS dev hostにcamera/microphone usage descriptionが埋め込まれていることを確認した一方、同hostはad-hoc/linker-signedでdesignated requirementがcdhashだった。Apple TN3127もmicrophone authorizationがDRに対して検査され、ad-hoc署名のDRはそのcode versionに紐付くと明記する。さらにnsh 0.10.1のreal test hostはplain child processとしてspawnされ、TCC responsibilityをdisclaimしないため、承認対象はbuild-hashのhost自身か起動側terminal/agentかのどちらでも安定しない。今回のDevin配下のcontextにはusage stringsとdevice entitlementsがあったが、非interactiveな`AVCaptureDevice.authorizationStatus` preflightはvideo/audioとも0(`NotDetermined`)だった。site permissionの事前登録はMyBro自身のsheetを bypass するだけでsystem TCCは bypass できず、ここで`getUserMedia`を強行すればinteractive approvalが必要になる。conditional preflightはskipするだけで実証を生まないため、real capture probeは追加・実行しなかった。
 
 ## 2026-12-19: sleepスナップショットサムネイル(C2)
 
@@ -225,7 +225,7 @@ SPECのsleep仕様が当初から謳う「スナップショットサムネイ�
 - **incognito二重防御**: TypeScript側はentity privacy bitでcapture要求自体を出さず、native command layerもincognito componentのcaptureThumbnailを拒否する。incognitoのthumbnailは一切captureもpersistもしない。
 - **wake overlayはsession-only**: sleeping→awakeのexact transitionでのみmarkerが立ち、remountされたwebviewのfirst load completionまたはload errorで退場。z-indexではなく通常のsibling paint order(webviewの後に描画)、pointer-events完全無効、inset-0 cover+top。遅延resolveしたreadがoverlayを復活させないようgeneration counter + unmount flagで race guard。
 - **startup orphan sweep**: 起動時にliveでないtab idのfileとinterrupted temp fileを削除(foreign file/directory/symlinkは触らない)。
-- `.fallowrc.jsonc`に`ignoreDependencies: ["kumiko-native"]`: native crateはnsh.jsonのpath dependencyとしてhost binaryにリンクされる runtime-provided packageであり、package.jsonに宣言できない。新規importerごとに同じ構造的false positiveがfatal errorとして再発するため、fallowのdocumentedなignoreDependenciesの使用例そのものとして設定した(code中のsuppression markerではない)。
+- `.fallowrc.jsonc`に`ignoreDependencies: ["mybro-native"]`: native crateはnsh.jsonのpath dependencyとしてhost binaryにリンクされる runtime-provided packageであり、package.jsonに宣言できない。新規importerごとに同じ構造的false positiveがfatal errorとして再発するため、fallowのdocumentedなignoreDependenciesの使用例そのものとして設定した(code中のsuppression markerではない)。
 
 **証拠境界(2026-12-19、macOS 27.2.1 Build 26B131 arm64 Liquid Retina backing scale 2の単一実機)**:
 
@@ -236,7 +236,7 @@ SPECのsleep仕様が当初から謳う「スナップショットサムネイ�
 
 ## 2026-12-19: private tabがあるときのquit警告(C7・melon発想だが意図的に別物)
 
-melonの`QuitConfirm.swift`はChrome式の「Hold ⌘Q to Quit」HUDで、保護対象は**誤打鍵**(⌘W/⌘Tabとの打ち間違い)であり、menu/Dockからのquitやlogoutは素通りし、opt-out設定も持つ。kumikoのC7はこれとは発想レベルで別のものとして設計した: 保護対象は誤打鍵ではなく**回復不能なprivate state**である。session persistenceはincognito tabをあらゆる表現(entity map/owner map/dock panels/arrangement)からscrubするため、liveなincognito tab entityはquitした瞬間に一切の復元手段なく消える。だから警告はkeyboard/menu/Dockを問わず**すべてのintercepted quit request**に適用し、このsliceではopt-outを持たない。ただし対象はNSHが`quitRequest`にrouteするrequest(Quit item/platform shortcut/Dockのquit)に限られ、system logout/restart/shutdownはkumikoが`Application.setQuitRequestOptions({ system: true })`をopt-inしていないためintercept自体されず警告は発動しない — このsliceでは意図的にそのoptionを有効化しない。実装の翻訳・コピーは一切行っていない(melonはinspirationのみ)ため、新たな帰属は不要。
+melonの`QuitConfirm.swift`はChrome式の「Hold ⌘Q to Quit」HUDで、保護対象は**誤打鍵**(⌘W/⌘Tabとの打ち間違い)であり、menu/Dockからのquitやlogoutは素通りし、opt-out設定も持つ。MyBroのC7はこれとは発想レベルで別のものとして設計した: 保護対象は誤打鍵ではなく**回復不能なprivate state**である。session persistenceはincognito tabをあらゆる表現(entity map/owner map/dock panels/arrangement)からscrubするため、liveなincognito tab entityはquitした瞬間に一切の復元手段なく消える。だから警告はkeyboard/menu/Dockを問わず**すべてのintercepted quit request**に適用し、このsliceではopt-outを持たない。ただし対象はNSHが`quitRequest`にrouteするrequest(Quit item/platform shortcut/Dockのquit)に限られ、system logout/restart/shutdownはMyBroが`Application.setQuitRequestOptions({ system: true })`をopt-inしていないためintercept自体されず警告は発動しない — このsliceでは意図的にそのoptionを有効化しない。実装の翻訳・コピーは一切行っていない(melonはinspirationのみ)ため、新たな帰属は不要。
 
 **採用設計**:
 
@@ -250,7 +250,7 @@ melonの`QuitConfirm.swift`はChrome式の「Hold ⌘Q to Quit」HUDで、保護
 
 ## 2026-12-19: バックグラウンドロード白紙化(melon-9e0cdc6類)は測定先行 — ワークアラウンド不採用(A2)
 
-melonのbug class「hidden/zero-frameのままloadが完了したwebviewが、foreground復帰後もrelayoutまで白紙に見える」について、kumikoで予防的ワークアラウンド(foreground時の強制reloadやlayout perturbation)を入れるかは**実測で決める**方針を取った。症状ベースの類似だけで対症療法を移植すると、不要なreloadは状態喪失リスクと電力コストを伴う。
+melonのbug class「hidden/zero-frameのままloadが完了したwebviewが、foreground復帰後もrelayoutまで白紙に見える」について、MyBroで予防的ワークアラウンド(foreground時の強制reloadやlayout perturbation)を入れるかは**実測で決める**方針を取った。症状ベースの類似だけで対症療法を移植すると、不要なreloadは状態喪失リスクと電力コストを伴う。
 
 **測定**: 実機webview harnessにcompositor-truthプローブを追加した。productionと同一の機構(NSH DockArea `panel_slot`の`.hidden()` = `taffy::Display::None`と同じtailwind `hidden` class)でwebviewを隠し、dribbleする緑fixtureを(1)ナビゲーション前からhidden、(2)load途中でhidden(報告形状そのもの)、の各形状でロード完了させ、window server compositeスクリーンショット(takeSnapshotではない)で再表示後の描画を計測した。hidden中のページ内状態は報告の前提条件を正確に再現していた(visibilityState hidden、innerWidth/Heightとも0、rAF停止、それでもloadは完了)。結果: 全サイクルで再表示後にfixtureの緑が全面にcompositeされた — **白紙化は再現しなかった**(3回の独立した計測runで同一のblank-probe結果 — うち2回はfull green lane、初回のlaneは修正済みanalyzer色分類false alarmというインフラ起因でのみ赤かったがスクリーンショットは有効で修正済み分類器で再解析済み、macOS 27.2.1単一マシン)。正確な主張は「show後の最初のrelayoutで描画が正しく回復し、持続的なblank compositor状態は存在しなかった」であり、bug classの不在の証明ではない。範囲と caveatは`docs/agent/nsh-webkit-platform.md`のA2セクションが正典。
 
@@ -260,22 +260,22 @@ melonのbug class「hidden/zero-frameのままloadが完了したwebviewが、fo
 
 melon調査で挙がったうち、採用しなかったが否定もしない候補群の記録。いずれも現時点のorchestration判断であり、ユーザーレビューに委ねる。
 
-- **C4 MRUスイッチャー(延期・実機プローブが前提)**: melonはCtrl+TabのフローティングMRUパネル(サムネイル付き、hold-step/release-commit、cross-space挙動)を持つ。kumikoはclose-focus用のMRUデータを既に持ち、C2サムネイルで視覚版の魅力は上がったが、現行Ctrl+Tabはパネル順を巡回するだけ。実装は延期する: 前提として「WKWebViewがfocusを持つとき、rawなControl keyup/holdイベントがbrowser chromeに届くか」の実機プローブが必要。親偵察ではNSH v0.10.1が公開`onKeyDown`/`onKeyUp`・modifier遷移・keymap `repeat`をdocument/implementしていると分かっているが、それはkumikoでの製品証拠ではない。keyupが不可靠ならtimeout-commit fallbackを評価する — hold/releaseが存在するかのようなUIを作らない。再検討トリガ: 当該実機プローブの結果。
-- **C3 memory-pressure sleep(測定先行)**: melonはmemory pressureでhiddenページをunloadする。kumikoは時間ベースのauto-sleepのみ。WKWebViewのprocess pool共有で効果が不確かなので、実装に入る前に「kumikoのsleepが実際にメモリを解放するか」の計測をゲートとする。再検討トリガ: その計測で有意な解放が示された場合。
+- **C4 MRUスイッチャー(延期・実機プローブが前提)**: melonはCtrl+TabのフローティングMRUパネル(サムネイル付き、hold-step/release-commit、cross-space挙動)を持つ。MyBroはclose-focus用のMRUデータを既に持ち、C2サムネイルで視覚版の魅力は上がったが、現行Ctrl+Tabはパネル順を巡回するだけ。実装は延期する: 前提として「WKWebViewがfocusを持つとき、rawなControl keyup/holdイベントがbrowser chromeに届くか」の実機プローブが必要。親偵察ではNSH v0.10.1が公開`onKeyDown`/`onKeyUp`・modifier遷移・keymap `repeat`をdocument/implementしていると分かっているが、それはMyBroでの製品証拠ではない。keyupが不可靠ならtimeout-commit fallbackを評価する — hold/releaseが存在するかのようなUIを作らない。再検討トリガ: 当該実機プローブの結果。
+- **C3 memory-pressure sleep(測定先行)**: melonはmemory pressureでhiddenページをunloadする。MyBroは時間ベースのauto-sleepのみ。WKWebViewのprocess pool共有で効果が不確かなので、実装に入る前に「MyBroのsleepが実際にメモリを解放するか」の計測をゲートとする。再検討トリガ: その計測で有意な解放が示された場合。
 - **C5 悪性ホストナビゲーションブロッキング(最大作業量・延期)**: license gateは明示のままとする。親調査の事実記録(法的結論ではない): urlhaus-filter READMEはproject/filter側をCC0+MIT、URLhaus自体をCC0と宣言; phishing-filterはsourceをCC0+MITとする一方generated filtersはCC BY-SA 4.0で、upstreamはOpenPhish free-of-charge、IPThreat CC BY-SA 4.0、PhishTank free-of-charge。採用には意図的なlicense/termsレビューと帰属・share-alike評価が必要であり、ここでは法的結論を述べない。melonのprivacy shapeも記録: ホストリストはローカルにダウンロードしURL毎のクエリは決してしない、NEVER_BLOCKの共有プラットフォームでプラットフォーム全体の誤検知を避ける。再検討トリガ: 当該ライセンスレビューの実施とユーザー判断。
-- **C6 DevTools(優先度低・限定)**: 公開`WKWebView.isInspectable`(macOS 13.3+)は外部Web Inspectorからinspect可能にするだけで、in-app inspectorをプログラム的に開くものではない。melonの`developerExtrasEnabled`はprivate keyでありコピーしない。将来のkumiko sliceはせいぜい外部Inspector attach/enablementの限定判断であり、Chrome的なDevToolsではない。
+- **C6 DevTools(優先度低・限定)**: 公開`WKWebView.isInspectable`(macOS 13.3+)は外部Web Inspectorからinspect可能にするだけで、in-app inspectorをプログラム的に開くものではない。melonの`developerExtrasEnabled`はprivate keyでありコピーしない。将来のMyBro sliceはせいぜい外部Inspector attach/enablementの限定判断であり、Chrome的なDevToolsではない。
 - **C8 media-session表示**: 任意の磨きとして残るのみ。
 - **A4 melonのsecurity-review/capability文書**: 将来のv0.2 plugin/capability設計の参考資料。参照のみで現行の実装はしない。
 - **A5 generic screenshot-evidence hooks**: 将来の検証基盤アイデアとして残るが低優先・ユーザー判断案件。A2で導入したのは狭いcompositor-truthスクリーンショットプローブ1本であり、generic hook frameworkと見なしてはいけない。
-- **A3 閉じたタブの再開でback/forward履歴を復元できない**: WKWebViewに公開APIが存在しないためで、これはkumikoの実装省略ではなく**プラットフォーム制約**として記録する(`docs/agent/nsh-webkit-platform.md`にも正典として記載)。SPEC.mdは既にsleepで履歴を失うと述べており、重複させるためだけのSPEC編集はしない。再検討トリガ: WebKitに公開APIが追加された場合のみ。
+- **A3 閉じたタブの再開でback/forward履歴を復元できない**: WKWebViewに公開APIが存在しないためで、これはMyBroの実装省略ではなく**プラットフォーム制約**として記録する(`docs/agent/nsh-webkit-platform.md`にも正典として記載)。SPEC.mdは既にsleepで履歴を失うと述べており、重複させるためだけのSPEC編集はしない。再検討トリガ: WebKitに公開APIが追加された場合のみ。
 
 ## 2026-12-19: melon由来の明示的不採用・見送り群
 
 以下は検討した上で現時点のorchestration判断として不採用/見送りとするもの。ユーザーの承認済みとは扱わず、ユーザーレビューに委ねる。
 
-- **patient/Close-Anyway型beforeunloadは模倣しない**: melonのような待機型モデルは、kumikoの合成probeでは待っても得られる情報が増えない。現行のfail-open構造は意図的なままとする。再検討トリガ: 待機が情報を増やすようなprobe機構の変化。
+- **patient/Close-Anyway型beforeunloadは模倣しない**: melonのような待機型モデルは、MyBroの合成probeでは待っても得られる情報が増えない。現行のfail-open構造は意図的なままとする。再検討トリガ: 待機が情報を増やすようなprobe機構の変化。
 - **Web Store/CRX/ネットワーク経由の拡張インストール経路は作らない**。
-- **Chromium式のpassword autofill-on-load・passive suggestions・自動saveバナーは入れない**: kumikoのexact-origin・user-invoked・owner-authenticatedなvault設計と衝突する。
+- **Chromium式のpassword autofill-on-load・passive suggestions・自動saveバナーは入れない**: MyBroのexact-origin・user-invoked・owner-authenticatedなvault設計と衝突する。
 - **自動タブアーカイブは入れない**。
 - **見送り/範囲外**: Little Arc型peekウィンドウ、タブフォルダ、OpenSearch自動発見、ユーザー編集可能/web優先のショートカット体系、SSHリモートspace、クラウドsync、iOS — スコープ外または哲学的不整合。
-- **melonのagent adaptersは直接採用しない**: kumikoはACP-first。
+- **melonのagent adaptersは直接採用しない**: MyBroはACP-first。

@@ -21,9 +21,9 @@ import { loadSiteSettings } from "./sitesettings";
 import { activateCachedContentBlockingRules } from "./contentblocking-update";
 import { cleanupOrphanThumbnails } from "./thumbnails";
 
-const SAVE_KEY_V4 = "kumiko-state-v4";
-export const SAVE_KEY_V5 = "kumiko-state-v5";
-const CLOSED_KEY = "kumiko-closed-v1";
+const SAVE_KEY_V4 = "mybro-state-v4";
+export const SAVE_KEY_V5 = "mybro-state-v5";
+const CLOSED_KEY = "mybro-closed-v1";
 const CLOSED_CAP = 25;
 
 export interface PersistedV4Space {

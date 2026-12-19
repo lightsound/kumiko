@@ -19,10 +19,10 @@ function installNotification(existing?: any, secure = true) {
 
 test("notification script embeds the self-contained installer", () => {
   expect(typeof NOTIFICATION_SCRIPT).toBe("string");
-  expect(NOTIFICATION_SCRIPT.includes("__kumikoNotifDispatch")).toBe(true);
-  expect(NOTIFICATION_SCRIPT.includes("kumiko:notification:permission")).toBe(true);
-  expect(NOTIFICATION_SCRIPT.includes("kumiko:notification:show")).toBe(true);
-  expect(NOTIFICATION_SCRIPT.includes("kumiko:notification:close")).toBe(true);
+  expect(NOTIFICATION_SCRIPT.includes("__mybroNotifDispatch")).toBe(true);
+  expect(NOTIFICATION_SCRIPT.includes("mybro:notification:permission")).toBe(true);
+  expect(NOTIFICATION_SCRIPT.includes("mybro:notification:show")).toBe(true);
+  expect(NOTIFICATION_SCRIPT.includes("mybro:notification:close")).toBe(true);
 });
 
 test("notification shim replaces WebKit's nonfunctional native object", () => {
@@ -32,7 +32,7 @@ test("notification shim replaces WebKit's nonfunctional native object", () => {
   expect(win.Notification).not.toBe(NativeNotification);
   expect(win.Notification.permission).toBe("default");
   expect(typeof win.Notification.requestPermission).toBe("function");
-  expect(typeof win.__kumikoNotifDispatch).toBe("function");
+  expect(typeof win.__mybroNotifDispatch).toBe("function");
 });
 
 test("insecure contexts start denied without posting a permission request", async () => {
@@ -48,8 +48,8 @@ test("requestPermission posts once and resolves callback and promise", async () 
   const { win, posted } = installNotification();
   const callbacks: string[] = [];
   const promise = win.Notification.requestPermission((value: string) => callbacks.push(value));
-  expect(posted).toEqual([{ type: "kumiko:notification:permission", id: 1 }]);
-  win.__kumikoNotifDispatch(1, { kind: "permission", permission: "granted" });
+  expect(posted).toEqual([{ type: "mybro:notification:permission", id: 1 }]);
+  win.__mybroNotifDispatch(1, { kind: "permission", permission: "granted" });
   expect(await promise).toBe("granted");
   expect(callbacks).toEqual(["granted"]);
   expect(win.Notification.permission).toBe("granted");
@@ -59,8 +59,8 @@ test("permission responses with malformed payloads leave the request pending", (
   const { win } = installNotification();
   let settled = false;
   void win.Notification.requestPermission().then(() => { settled = true; });
-  win.__kumikoNotifDispatch(1, { kind: "permission", permission: "sometimes" });
-  win.__kumikoNotifDispatch("1", { kind: "permission", permission: "granted" });
+  win.__mybroNotifDispatch(1, { kind: "permission", permission: "sometimes" });
+  win.__mybroNotifDispatch("1", { kind: "permission", permission: "granted" });
   expect(settled).toBe(false);
   expect(win.Notification.permission).toBe("default");
 });
@@ -80,7 +80,7 @@ test("a constructor before permission is granted is inert and posts nothing", ()
 function grantedWindow() {
   const installed = installNotification();
   const promise = installed.win.Notification.requestPermission();
-  installed.win.__kumikoNotifDispatch(1, { kind: "permission", permission: "granted" });
+  installed.win.__mybroNotifDispatch(1, { kind: "permission", permission: "granted" });
   return { ...installed, ready: promise };
 }
 
@@ -95,7 +95,7 @@ test("granted notifications post spec-shaped fields without the ignored icon", a
   });
   expect(notification.icon).toBe("https://example.com/icon.png");
   expect(posted[1]).toEqual({
-    type: "kumiko:notification:show",
+    type: "mybro:notification:show",
     id: 2,
     title: "title",
     body: "body",
@@ -112,7 +112,7 @@ test("show events reach listeners before the property handler", async () => {
   const first = new win.Notification("first");
   first.onshow = () => events.push("show-property");
   first.addEventListener("show", () => events.push("show-listener"));
-  win.__kumikoNotifDispatch(2, { kind: "show" });
+  win.__mybroNotifDispatch(2, { kind: "show" });
   expect(events).toEqual(["show-listener", "show-property"]);
 
 });
@@ -126,9 +126,9 @@ test("close dispatch fires close once and later dispatches are inert", async () 
   notification.addEventListener("close", () => events.push("close-listener"));
   notification.close();
   notification.close();
-  expect(posted.filter((m) => m.type === "kumiko:notification:close")).toEqual([{ type: "kumiko:notification:close", id: 2 }]);
-  win.__kumikoNotifDispatch(2, { kind: "close" });
-  win.__kumikoNotifDispatch(2, { kind: "close" });
+  expect(posted.filter((m) => m.type === "mybro:notification:close")).toEqual([{ type: "mybro:notification:close", id: 2 }]);
+  win.__mybroNotifDispatch(2, { kind: "close" });
+  win.__mybroNotifDispatch(2, { kind: "close" });
   expect(events).toEqual(["close-listener", "close-property"]);
 });
 
@@ -142,8 +142,8 @@ test("host failure dispatches error and closes instance state", async () => {
     events.push("error");
     errors.push(event.message);
   };
-  win.__kumikoNotifDispatch(2, { kind: "error", message: "host unavailable" });
-  win.__kumikoNotifDispatch(2, { kind: "show" });
+  win.__mybroNotifDispatch(2, { kind: "error", message: "host unavailable" });
+  win.__mybroNotifDispatch(2, { kind: "show" });
   expect(events).toEqual(["error"]);
   expect(errors).toEqual(["host unavailable"]);
 });

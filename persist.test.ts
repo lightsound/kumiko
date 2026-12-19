@@ -4,7 +4,7 @@ import {
   type PersistedV4, type PersistedV5,
 } from "./src/persist";
 
-const SAVE_KEY_V4 = "kumiko-state-v4";
+const SAVE_KEY_V4 = "mybro-state-v4";
 
 const ent = (id: string, extra: Record<string, unknown> = {}): any => ({
   id, url: `https://${id}.example`, title: id.toUpperCase(), kind: "normal", spaceId: "s1", sleeping: false,

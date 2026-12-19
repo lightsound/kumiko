@@ -1,6 +1,6 @@
 // window.Notification for WKWebView pages: a document-start replacement whose
 // requests cross the same window.nsh.postMessage bridge as the other shims.
-// The native component answers through window.__kumikoNotifDispatch. WebKit's
+// The native component answers through window.__mybroNotifDispatch. WebKit's
 // own Notification object is replaced rather than wrapped: on this runtime it
 // constructs objects that immediately fire error and requestPermission always
 // resolves denied because WKWebView has no notification permission delegate.
@@ -9,8 +9,8 @@
 import { serializedInstallerSource } from "./injectedscript";
 
 export function installNotificationBridge(win: any): void {
-  if (win.__kumikoNotif) return;
-  win.__kumikoNotif = true;
+  if (win.__mybroNotif) return;
+  win.__mybroNotif = true;
   var install = function() {
     var permission = win.isSecureContext === false ? "denied" : "default";
     var permissionRequests: any = Object.create(null);
@@ -39,28 +39,28 @@ export function installNotificationBridge(win: any): void {
       try {
         Object.defineProperty(object, name, {
           value: value,
-          writable: name !== "__kumikoNotifDispatch",
+          writable: name !== "__mybroNotifDispatch",
           enumerable: enumerable,
-          configurable: name !== "__kumikoNotifDispatch",
+          configurable: name !== "__mybroNotifDispatch",
         });
       } catch (e) {
         object[name] = value;
       }
     };
     var listenersOf = function(instance: any) {
-      if (!instance.__kumikoNotifListeners) {
+      if (!instance.__mybroNotifListeners) {
         try {
-          Object.defineProperty(instance, "__kumikoNotifListeners", {
+          Object.defineProperty(instance, "__mybroNotifListeners", {
             value: Object.create(null),
             writable: false,
             enumerable: false,
             configurable: false,
           });
         } catch (e) {
-          instance.__kumikoNotifListeners = Object.create(null);
+          instance.__mybroNotifListeners = Object.create(null);
         }
       }
-      return instance.__kumikoNotifListeners;
+      return instance.__mybroNotifListeners;
     };
     var newEvent = function(type: string) {
       try { return new win.Event(type); } catch (e) { return null; }
@@ -164,14 +164,14 @@ export function installNotificationBridge(win: any): void {
     };
     var defineInstanceId = function(instance: any, id: number) {
       try {
-        Object.defineProperty(instance, "__kumikoNotifId", {
+        Object.defineProperty(instance, "__mybroNotifId", {
           value: id,
           writable: false,
           enumerable: false,
           configurable: false,
         });
       } catch (e) {
-        instance.__kumikoNotifId = id;
+        instance.__mybroNotifId = id;
       }
     };
     var writeInstanceFields = function(instance: any, title: any, options: any, id: number) {
@@ -191,7 +191,7 @@ export function installNotificationBridge(win: any): void {
       // v1 deliberately drops icon: the host notification API has no image
       // field here, and fetching page-selected images would be a separate trust decision.
       post({
-        type: "kumiko:notification:show",
+        type: "mybro:notification:show",
         id: id,
         title: instance.title,
         body: instance.body,
@@ -200,10 +200,10 @@ export function installNotificationBridge(win: any): void {
       });
     };
     var assertConstruction: any = function(instance: any, argc: number) {
-      if (!(instance instanceof KumikoNotification)) throw new TypeError("Notification constructor requires new");
+      if (!(instance instanceof MyBroNotification)) throw new TypeError("Notification constructor requires new");
       if (argc < 1) throw new TypeError("Notification requires a title");
     };
-    var KumikoNotification: any = function(this: any, title: any, options?: any) {
+    var MyBroNotification: any = function(this: any, title: any, options?: any) {
       assertConstruction(this, arguments.length);
       var id = nextId++;
       writeInstanceFields(this, title, options, id);
@@ -219,7 +219,7 @@ export function installNotificationBridge(win: any): void {
       if (!listeners[type]) listeners[type] = [];
       return listeners[type];
     };
-    KumikoNotification.prototype.addEventListener = function(type: any, listener: any) {
+    MyBroNotification.prototype.addEventListener = function(type: any, listener: any) {
       if (!validListenerInput(type, listener)) return;
       var list = listenerList(this, type);
       if (list.indexOf(listener) < 0) list.push(listener);
@@ -229,36 +229,36 @@ export function installNotificationBridge(win: any): void {
       if (!list) return -1;
       return list.indexOf(listener);
     };
-    KumikoNotification.prototype.removeEventListener = function(type: any, listener: any) {
+    MyBroNotification.prototype.removeEventListener = function(type: any, listener: any) {
       if (typeof type !== "string") return;
       var index = listenerIndex(this, type, listener);
       if (index >= 0) listenersOf(this)[type].splice(index, 1);
     };
-    KumikoNotification.prototype.dispatchEvent = function(event: any) {
+    MyBroNotification.prototype.dispatchEvent = function(event: any) {
       if (!event || typeof event.type !== "string") return false;
       notify(this, event.type);
       return true;
     };
     var closeStateFor = function(instance: any) {
-      var state = stateFor(instance.__kumikoNotifId);
+      var state = stateFor(instance.__mybroNotifId);
       if (!state) return null;
       if (state.closed) return null;
       return state;
     };
-    KumikoNotification.prototype.close = function() {
+    MyBroNotification.prototype.close = function() {
       var state = closeStateFor(this);
       if (!state) return;
       state.closed = true;
-      if (state.active) post({ type: "kumiko:notification:close", id: state.id });
+      if (state.active) post({ type: "mybro:notification:close", id: state.id });
     };
     try {
-      Object.defineProperty(KumikoNotification, "permission", {
+      Object.defineProperty(MyBroNotification, "permission", {
         get: function() { return permission; },
         enumerable: true,
         configurable: false,
       });
     } catch (e) {
-      KumikoNotification.permission = permission;
+      MyBroNotification.permission = permission;
     }
     var validCallback = function(callback: any) {
       if (callback === undefined) return true;
@@ -274,16 +274,16 @@ export function installNotificationBridge(win: any): void {
       var resolvePromise: any = null;
       var promise = new Promise(function(resolve: any) { resolvePromise = resolve; });
       permissionRequests[id] = { callback: callback, resolve: resolvePromise };
-      post({ type: "kumiko:notification:permission", id: id });
+      post({ type: "mybro:notification:permission", id: id });
       return promise;
     };
-    KumikoNotification.requestPermission = function(callback?: any) {
+    MyBroNotification.requestPermission = function(callback?: any) {
       if (!validCallback(callback)) throw new TypeError("callback must be a function");
       if (permission !== "default") return immediatePermission(callback);
       return pendingPermission(callback);
     };
-    defineValue(win, "__kumikoNotifDispatch", dispatch, false);
-    defineValue(win, "Notification", KumikoNotification, false);
+    defineValue(win, "__mybroNotifDispatch", dispatch, false);
+    defineValue(win, "Notification", MyBroNotification, false);
   };
   var tries = 0;
   var bridgeReady = function() {

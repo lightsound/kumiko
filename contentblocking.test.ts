@@ -1,9 +1,9 @@
 import { test, open, expect } from "nsh/test";
-import rulesUrl from "./ext/kumiko-native/content-blocking-rules.json?url";
+import rulesUrl from "./ext/mybro-native/content-blocking-rules.json?url";
 import { contentBlockingEnabledFrom } from "./src/contentblocking";
 import { v5StorageOf } from "./test-persistence-seed";
 
-const SAVE_KEY = "kumiko-state-v5";
+const SAVE_KEY = "mybro-state-v5";
 
 test("content-blocking setting sanitizes to protection-on except explicit false", () => {
   expect(contentBlockingEnabledFrom(null)).toBe(true);

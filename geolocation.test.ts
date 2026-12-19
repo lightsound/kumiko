@@ -18,21 +18,21 @@ function installGeo(existing?: any) {
 
 test("geolocation script embeds the self-contained installer", () => {
   expect(typeof GEOLOCATION_SCRIPT).toBe("string");
-  expect(GEOLOCATION_SCRIPT.includes("__kumikoGeoDispatch")).toBe(true);
-  expect(GEOLOCATION_SCRIPT.includes("kumiko:geolocation:get")).toBe(true);
-  expect(GEOLOCATION_SCRIPT.includes("kumiko:geolocation:watch")).toBe(true);
-  expect(GEOLOCATION_SCRIPT.includes("kumiko:geolocation:clear")).toBe(true);
+  expect(GEOLOCATION_SCRIPT.includes("__mybroGeoDispatch")).toBe(true);
+  expect(GEOLOCATION_SCRIPT.includes("mybro:geolocation:get")).toBe(true);
+  expect(GEOLOCATION_SCRIPT.includes("mybro:geolocation:watch")).toBe(true);
+  expect(GEOLOCATION_SCRIPT.includes("mybro:geolocation:clear")).toBe(true);
 });
 
 test("geolocation shim installs only when the platform API is absent", () => {
   const clean = installGeo();
   expect(typeof clean.win.navigator.geolocation?.getCurrentPosition).toBe("function");
-  expect(typeof clean.win.__kumikoGeoDispatch).toBe("function");
+  expect(typeof clean.win.__mybroGeoDispatch).toBe("function");
 
   const native = { getCurrentPosition() {}, watchPosition() {}, clearWatch() {} };
   const deferred = installGeo(native);
   expect(deferred.win.navigator.geolocation).toBe(native);
-  expect(typeof deferred.win.__kumikoGeoDispatch).toBe("undefined");
+  expect(typeof deferred.win.__mybroGeoDispatch).toBe("undefined");
 });
 
 test("getCurrentPosition posts sanitized options and dispatch answers once", () => {
@@ -46,7 +46,7 @@ test("getCurrentPosition posts sanitized options and dispatch answers once", () 
     { enableHighAccuracy: 1, timeout: 1500.5, maximumAge: Infinity, ignored: "x" },
   );
   expect(posted).toEqual([{
-    type: "kumiko:geolocation:get",
+    type: "mybro:geolocation:get",
     id: 1,
     options: { enableHighAccuracy: true, timeout: 1500.5, maximumAge: 3600000 },
   }]);
@@ -63,8 +63,8 @@ test("getCurrentPosition posts sanitized options and dispatch answers once", () 
     },
     timestamp: 1730000000000,
   };
-  win.__kumikoGeoDispatch(1, { position });
-  win.__kumikoGeoDispatch(1, { position });
+  win.__mybroGeoDispatch(1, { position });
+  win.__mybroGeoDispatch(1, { position });
   expect(successes).toEqual([position]);
   expect(errors).toEqual([]);
 });
@@ -74,7 +74,7 @@ test("geolocation dispatch errors keep the specified error-code shape", () => {
   const geo = win.navigator.geolocation;
   const errors: any[] = [];
   geo.getCurrentPosition(() => {}, (error: any) => errors.push(error));
-  win.__kumikoGeoDispatch(1, { error: { code: 1, message: "denied" }, fatal: true });
+  win.__mybroGeoDispatch(1, { error: { code: 1, message: "denied" }, fatal: true });
   expect(errors).toEqual([{ code: 1, message: "denied" }]);
 });
 
@@ -83,7 +83,7 @@ test("malformed dispatch payloads become POSITION_UNAVAILABLE errors", () => {
   const geo = win.navigator.geolocation;
   const errors: any[] = [];
   geo.getCurrentPosition(() => {}, (error: any) => errors.push(error));
-  win.__kumikoGeoDispatch(1, { position: { coords: { latitude: "bad" }, timestamp: 1 } });
+  win.__mybroGeoDispatch(1, { position: { coords: { latitude: "bad" }, timestamp: 1 } });
   expect(errors.length).toBe(1);
   expect(errors[0].code).toBe(2);
   expect(typeof errors[0].message).toBe("string");
@@ -95,18 +95,18 @@ test("watchPosition posts, receives repeated positions, and clearWatch cancels i
   const successes: any[] = [];
   const id = geo.watchPosition((position: any) => successes.push(position), () => {}, { maximumAge: 250 });
   expect(id).toBe(1);
-  expect(posted).toEqual([{ type: "kumiko:geolocation:watch", id: 1, options: { maximumAge: 250 } }]);
+  expect(posted).toEqual([{ type: "mybro:geolocation:watch", id: 1, options: { maximumAge: 250 } }]);
   const position = {
     coords: { latitude: 1, longitude: 2, accuracy: 3, altitude: 4, altitudeAccuracy: 5, heading: 6, speed: 7 },
     timestamp: 8,
   };
-  win.__kumikoGeoDispatch(id, { position });
-  win.__kumikoGeoDispatch(id, { position });
+  win.__mybroGeoDispatch(id, { position });
+  win.__mybroGeoDispatch(id, { position });
   expect(successes.length).toBe(2);
 
   geo.clearWatch(id);
-  expect(posted[1]).toEqual({ type: "kumiko:geolocation:clear", id });
-  win.__kumikoGeoDispatch(id, { position });
+  expect(posted[1]).toEqual({ type: "mybro:geolocation:clear", id });
+  win.__mybroGeoDispatch(id, { position });
   expect(successes.length).toBe(2);
 });
 
@@ -116,7 +116,7 @@ test("clearWatch does not cancel a getCurrentPosition request id", () => {
   geo.getCurrentPosition(() => {}, () => {});
   geo.clearWatch(1);
   expect(posted.length).toBe(1);
-  expect(posted[0].type).toBe("kumiko:geolocation:get");
+  expect(posted[0].type).toBe("mybro:geolocation:get");
 });
 
 test("nonfatal watch errors do not remove the watch", () => {
@@ -125,12 +125,12 @@ test("nonfatal watch errors do not remove the watch", () => {
   const errors: any[] = [];
   const successes: any[] = [];
   const id = geo.watchPosition((position: any) => successes.push(position), (error: any) => errors.push(error));
-  win.__kumikoGeoDispatch(id, { error: { code: 2, message: "unavailable" }, fatal: false });
+  win.__mybroGeoDispatch(id, { error: { code: 2, message: "unavailable" }, fatal: false });
   const position = {
     coords: { latitude: 1, longitude: 2, accuracy: 3, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
     timestamp: 8,
   };
-  win.__kumikoGeoDispatch(id, { position });
+  win.__mybroGeoDispatch(id, { position });
   expect(errors).toEqual([{ code: 2, message: "unavailable" }]);
   expect(successes).toEqual([position]);
 });

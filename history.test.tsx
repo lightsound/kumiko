@@ -175,9 +175,9 @@ test("openHistoryEntryById prefers an awake tab already on the entry's URL", () 
 
 // ---------- persistence + palette integration ----------
 
-const SAVE_KEY = "kumiko-state-v5";
-const CLOSED_KEY = "kumiko-closed-v1";
-const HISTORY_KEY = "kumiko-history-v1";
+const SAVE_KEY = "mybro-state-v5";
+const CLOSED_KEY = "mybro-closed-v1";
+const HISTORY_KEY = "mybro-history-v1";
 
 const ent = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
   id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
@@ -332,7 +332,7 @@ test("legacy layouts open the history panel; rows open, copy, delete and clear b
 }, 30000);
 
 test("legacy layouts open the downloads panel; terminal rows copy, remove and clear behind confirmation", async () => {
-  const DOWNLOADS_KEY = "kumiko-downloads-v1";
+  const DOWNLOADS_KEY = "mybro-downloads-v1";
   const rows = [
     { id: "d1", kind: "download", url: "https://example.com/file-one.txt", filename: "file-one.txt", path: "/tmp/file-one.txt", state: "finished", bytes: 2048, startedAt: 100, finishedAt: 200, tabId: "", incognito: false },
     { id: "d2", kind: "download", url: "https://example.com/file-two.zip", filename: "file-two.zip", path: "/tmp/file-two.zip", state: "failed", message: "network", startedAt: 50, finishedAt: 100, tabId: "", incognito: false },

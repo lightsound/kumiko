@@ -1,10 +1,10 @@
 // headless native-component introspection regression coverage for the custom
-// webview wiring: the props the viewport passes into `kumiko/webview` feed the
+// webview wiring: the props the viewport passes into `mybro/webview` feed the
 // extension browser-tab model (browserActive/browserOrder) and the privacy
 // surface (incognito/contentBlocking), so wrong wiring is not cosmetic.
 // headless NSH never gives the custom WKWebView a real page load; the native
 // events here are synthetic ones driven through nsh/test's nativeEvent, and
-// every assertion is on a real kumiko state effect, not on the test api itself.
+// every assertion is on a real mybro state effect, not on the test api itself.
 import { test, open, expect, type App, type AccessibilityNode, type LayoutTreeNode } from "nsh/test";
 import { v5StorageOf } from "./test-persistence-seed";
 
@@ -109,7 +109,7 @@ test("an active normal tab's native webview props carry the browser-shell wiring
   await app.wait(1200);
 
   const { name, props } = nativeWebview(app, "webview-t1");
-  expect(name).toBe("kumiko/webview");
+  expect(name).toBe("mybro/webview");
   // the seeded page the webview is pointed at
   expect(props.src).toBe("https://a.example");
   // privacy surface: a birth-normal tab is never incognito, and protection
@@ -311,6 +311,6 @@ test("a private tab created through the command palette mounts an incognito nati
   // carries the browser-active marker
   await app.waitUntil(() => browserActiveOf(app, discovered[0]) === true);
   const { name, props } = nativeWebview(app, discovered[0]);
-  expect(name).toBe("kumiko/webview");
+  expect(name).toBe("mybro/webview");
   expect(props.incognito).toBe(true);
 }, 30000);

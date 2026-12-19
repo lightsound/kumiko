@@ -22,7 +22,7 @@ import { tabs, closeTab, tabIdOf } from "./store";
 import { incognitoQuitCount, privateQuitCopy } from "./privatequit";
 import { webRefs } from "./webrefs";
 import { browserPanelKeysInLayout, tabOwners, windowModels, type WindowId } from "./windows";
-import type { KumikoWebViewRef } from "./panels/kumiko-webview";
+import type { MyBroWebViewRef } from "./panels/mybro-webview";
 
 export type CloseSource =
   | "keyboard"
@@ -34,7 +34,7 @@ export type CloseSource =
   | "quit";
 
 // the fixed tiny shape of the native closeProbe event is defined with the
-// component in panels/kumiko-webview.tsx; events arrive here as unknown and
+// component in panels/mybro-webview.tsx; events arrive here as unknown and
 // are strictly validated before use. counts are diagnostic only; no
 // page-controlled string or object ever crosses the boundary.
 const PROBE_TIMEOUT_MS = 500;
@@ -43,7 +43,7 @@ type PendingEntry = {
   tabId: string;
   batchId: number;
   token: number;
-  ref: KumikoWebViewRef;
+  ref: MyBroWebViewRef;
   timer: ReturnType<typeof setTimeout> | null;
   guardEnded: boolean;
 };
@@ -276,7 +276,7 @@ function settleProtected(entry: PendingEntry) {
   checkBatchDone(batch);
 }
 
-function startProbe(tabId: string, ref: KumikoWebViewRef, batch: Batch) {
+function startProbe(tabId: string, ref: MyBroWebViewRef, batch: Batch) {
   const token = nextToken++;
   const entry: PendingEntry = {
     tabId,

@@ -188,7 +188,7 @@ function expectFileActionRejections(rows: Record<string, unknown>[], action: "op
 }
 
 test("desktop file actions reject relative and out-of-grant paths", async () => {
-  const outsidePath = "/definitely/outside/kumiko-downloads-capability/file.txt";
+  const outsidePath = "/definitely/outside/mybro-downloads-capability/file.txt";
   const app = await open("./downloads-file-actions.harness.tsx", { platform: "macos" });
   await app.waitUntil(() => app.texts().join("\n").split("\n").filter(Boolean).length === 5);
   const rows = app.texts().join("\n").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);

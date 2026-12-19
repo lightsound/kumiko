@@ -2,12 +2,12 @@ import { test, open, expect } from "nsh/test";
 import { nextSearchEngine, normalizeUrl, searchEngineIdFrom, searchUrlFor } from "./src/searchengine";
 import { v5StorageOf } from "./test-persistence-seed";
 
-const SAVE_KEY = "kumiko-state-v5";
+const SAVE_KEY = "mybro-state-v5";
 
 test("search engine templates encode queries for every preset", () => {
   expect(searchUrlFor("google", "hello world")).toBe("https://www.google.com/search?q=hello%20world");
   expect(searchUrlFor("duckduckgo", "a+b&c")).toBe("https://duckduckgo.com/?q=a%2Bb%26c");
-  expect(searchUrlFor("bing", "kumiko browser")).toBe("https://www.bing.com/search?q=kumiko%20browser");
+  expect(searchUrlFor("bing", "mybro browser")).toBe("https://www.bing.com/search?q=mybro%20browser");
 });
 
 test("address input classification keeps scheme and domain behavior unchanged", () => {

@@ -1,11 +1,11 @@
 // Headless probe entry for the platform file actions used by the Downloads
 // panel. It invokes only paths that must fail before any platform file-manager
 // request: relative paths fail validation, and the absolute probe path is
-// outside kumiko's filesystem capability grant.
+// outside mybro's filesystem capability grant.
 import { mount, signal, Text } from "nsh";
 import { openPath, revealPath } from "nsh/desktop";
 
-const outsidePath = "/definitely/outside/kumiko-downloads-capability/file.txt";
+const outsidePath = "/definitely/outside/mybro-downloads-capability/file.txt";
 const lines = signal<string[]>([]);
 
 type FileAction = (path: string) => Promise<void>;

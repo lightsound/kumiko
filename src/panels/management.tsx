@@ -1,4 +1,4 @@
-// Shared structure for kumiko's small management lists: search chrome, empty
+// Shared structure for mybro's small management lists: search chrome, empty
 // states, and destructive confirmation. Domain rows and actions stay in the
 // individual panels.
 import { View, Text } from "nsh";

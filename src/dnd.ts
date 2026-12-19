@@ -666,7 +666,7 @@ const dragClaimed = (g: ResponderGestureState) => Math.abs(g.dx) > DRAG_ACTIVATI
 
 // browser viewport handle (the toolbar strip). these props are stateless, so
 // the toolbar can recreate them when it re-renders without carrying responder
-// object state across renders; the strip feeds kumiko's tab drag engine
+// object state across renders; the strip feeds mybro's tab drag engine
 // instead of the hidden DockArea tab's native drag
 export function viewportHandleDragHandlers(windowId: WindowId, tabId: string, selection?: DragSelection): TouchProps {
   return {

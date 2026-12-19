@@ -73,7 +73,7 @@ function openApp(seeded: any[], mem: ReturnType<typeof memoryThumbnails>) {
     clock: {},
     modules: {
       process: { dataDir: "/probe-data" },
-      "kumiko-native": mem.functions,
+      "mybro-native": mem.functions,
     },
   });
 }
@@ -162,7 +162,7 @@ test("a read resolving after the wake reload finished never resurrects the overl
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf(seed([tab("a1", "https://a.example"), tab("s1", "https://s.example", { sleeping: true, order: 2 })])),
     clock: {},
-    modules: { process: { dataDir: "/probe-data" }, "kumiko-native": functions },
+    modules: { process: { dataDir: "/probe-data" }, "mybro-native": functions },
   });
   const realSleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   await app.waitFor("id:win:main:tab-row:s1");
