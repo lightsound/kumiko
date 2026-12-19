@@ -171,6 +171,25 @@ test("copy as markdown covers a multi-selection", async () => {
   expect(app.clipboard()).toBe("- [Alpha](https://a.example)\n- [Beta](https://b.example)");
 }, 25000);
 
+test("copy as markdown strips tracking parameters while copy url stays exact", async () => {
+  const tracked = "https://a.example/page?id=42&utm_source=newsletter&fbclid=abc";
+  const app = await openSeeded([
+    tab("t1", tracked, "Alpha"),
+    tab("t2", "https://b.example", "Beta"),
+  ]);
+  await app.wait(1200);
+  await app.rightClick("Alpha");
+  await app.chooseMenuItem("Copy as Markdown");
+  await app.wait(300);
+  expect(app.clipboard()).toBe("- [Alpha](https://a.example/page?id=42)");
+  // the plain url copy feeds the paste-expansion transfer workflow, so it
+  // carries the exact url with every tracking parameter intact
+  await app.rightClick("Alpha");
+  await app.chooseMenuItem("Copy URL");
+  await app.wait(300);
+  expect(app.clipboard()).toBe(tracked);
+}, 25000);
+
 test("mod+digit activates a tab and mod+w closes it", async () => {
   const app = await openSeeded([
     tab("t1", "https://a.example", "Alpha"),

@@ -1,0 +1,18 @@
+kumiko
+Copyright (c) 2026 しまぶー (lightsound). All rights reserved — see LICENSE.
+
+This repository incorporates material licensed under the Apache License,
+Version 2.0 (the license text is in licenses/Apache-2.0.txt):
+
+Melon
+Copyright 2026 The Melon Authors
+
+  src/linkclean.ts adapts the tracking-parameter lists and the host-scoped
+  matching design of melon's macos/Sources/Melon/Browser/LinkCleaner.swift
+  (https://github.com/ybouane/melon). kumiko's implementation of the cleaner
+  is original TypeScript, not a translation of the Swift code.
+
+Only the attribution above pertains to the material used here; the remainder
+of melon's own NOTICE file covers components of melon that kumiko does not
+use. "Melon" is a trademark of The Melon Authors and is used here only to
+identify the source project.

@@ -8,6 +8,7 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
 import { openUrlInNewTab, tabs } from "./store";
 import { serializedInstallerSource } from "./injectedscript";
+import { cleanLinkUrl } from "./linkclean";
 
 // runs before the page's own scripts on every document. the guard keeps a
 // second run in the same window (a document the engine revisits) from
@@ -335,10 +336,18 @@ export type WebMenuActions = {
   back?: () => void;
   forward?: () => void;
   reload?: () => void;
+  // test seam observing what the copy rows write; production leaves it unset
+  // so the rows write to the real clipboard
+  copyText?: (text: string) => void;
 };
+
+function copyWriter(actions: WebMenuActions): (text: string) => void {
+  return actions.copyText ?? ((text) => { void Clipboard.writeText(text); });
+}
 
 function linkMenuItems(sourceTabId: string, url: string, text: string, actions: WebMenuActions): MenuItem[] {
   const external = classifyNavUrl(url) === "external";
+  const copy = copyWriter(actions);
   const items: MenuItem[] = [
     external
       ? { label: "Open Link", onSelect: () => { requestExternalOpen(url, externalSourceForTab(sourceTabId)); } }
@@ -349,20 +358,25 @@ function linkMenuItems(sourceTabId: string, url: string, text: string, actions: 
     const download = actions.downloadFile;
     if (download) items.push({ label: "Download Linked File", onSelect: () => download(url) });
   }
-  items.push(
-    { label: "Copy Link", onSelect: () => { void Clipboard.writeText(url); } },
-    { label: "Copy Link as Markdown", onSelect: () => { void Clipboard.writeText(markdownLink(text, url)); } },
-  );
+  items.push({ label: "Copy Link", onSelect: () => copy(url) });
+  if (!external) {
+    items.push({ label: "Copy Link Without Tracking", onSelect: () => copy(cleanLinkUrl(url)) });
+  }
+  // markdown rows are sharing copy, written for other people, so they carry
+  // the cleaned url; the exact url stays available as Copy Link. cleaning is
+  // a no-op pass-through for external schemes
+  items.push({ label: "Copy Link as Markdown", onSelect: () => copy(markdownLink(text, cleanLinkUrl(url))) });
   return items;
 }
 
 function imageMenuItems(sourceTabId: string, image: string, actions: WebMenuActions): MenuItem[] {
+  const copy = copyWriter(actions);
   const items: MenuItem[] = [
     { label: "Open Image in New Tab", onSelect: () => { openUrlInNewTab(image, sourceTabId); } },
   ];
   const download = actions.downloadFile;
   if (download) items.push({ label: "Save Image", onSelect: () => download(image) });
-  items.push({ label: "Copy Image URL", onSelect: () => { void Clipboard.writeText(image); } });
+  items.push({ label: "Copy Image URL", onSelect: () => copy(image) });
   return items;
 }
 

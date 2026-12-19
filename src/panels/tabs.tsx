@@ -16,6 +16,7 @@ import {
 } from "../dnd";
 import { selectRangeTo, tabRowOwnershipState } from "../uistate";
 import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
+import { cleanLinkUrl } from "../linkclean";
 import { webRefs } from "./viewport";
 import type { BrowserWindowModel } from "../windows";
 
@@ -72,13 +73,15 @@ function PhantomRow(props: { sourceId?: string; window: BrowserWindowModel }) {
   );
 }
 
-// the context menu's clipboard rows: plain urls or markdown link lines
+// the context menu's clipboard rows: plain urls copy exact because they feed
+// the paste-expansion transfer workflow, while markdown rows are sharing copy
+// and carry the cleaned url (a no-op pass-through for non-web tabs)
 async function copyTabs(ids: string[], markdown: boolean) {
   const text = ids
     .map((id) => {
       const t = tabs()[id];
       if (!t?.url) return "";
-      return markdown ? `- [${t.title || t.url}](${t.url})` : t.url;
+      return markdown ? `- [${t.title || t.url}](${cleanLinkUrl(t.url)})` : t.url;
     })
     .filter(Boolean)
     .join("\n");

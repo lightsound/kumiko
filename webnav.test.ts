@@ -260,6 +260,7 @@ test("webMenuItems builds link and image sections", () => {
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
+    "Copy Link Without Tracking",
     "Copy Link as Markdown",
     "separator",
     "Open Image in New Tab",
@@ -270,8 +271,11 @@ test("webMenuItems builds link and image sections", () => {
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
+    "Copy Link Without Tracking",
     "Copy Link as Markdown",
   ]);
+  // external schemes have no tracker hygiene to apply, so the exact copy is
+  // the only copy the menu offers
   const external = webMenuItems("s1", "mailto:a@b.c", "", null);
   expect(external.map((i: any) => i.label ?? "separator")).toEqual([
     "Open Link",
@@ -290,6 +294,7 @@ test("webMenuItems adds download actions only for web file URLs", () => {
     "Open Link in Background Tab",
     "Download Linked File",
     "Copy Link",
+    "Copy Link Without Tracking",
     "Copy Link as Markdown",
     "separator",
     "Open Image in New Tab",
@@ -330,6 +335,7 @@ test("webMenuItems orders page navigation before Save Page as PDF", () => {
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
+    "Copy Link Without Tracking",
     "Copy Link as Markdown",
     "separator",
     "Back",
@@ -353,12 +359,52 @@ test("webMenuItems puts Save Page as PDF in the general section", () => {
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
+    "Copy Link Without Tracking",
     "Copy Link as Markdown",
     "separator",
     "Save Page as PDF",
   ]);
   (link.find((i: any) => i.label === "Save Page as PDF") as any).onSelect();
   expect(saves).toBe(2);
+});
+
+test("copy rows write the exact, cleaned and markdown urls through the copy seam", () => {
+  const url = "https://a.example/x?id=42&utm_source=newsletter&fbclid=abc";
+  const written: string[] = [];
+  const items = webMenuItems("s1", url, "Example", null, { copyText: (text) => written.push(text) });
+  const write = (label: string) => {
+    written.length = 0;
+    (items.find((i: any) => i.label === label) as any).onSelect();
+    return written;
+  };
+  // Copy Link is the exact copy: every tracking parameter survives in it
+  expect(write("Copy Link")).toEqual([url]);
+  expect(write("Copy Link Without Tracking")).toEqual(["https://a.example/x?id=42"]);
+  // markdown is sharing copy, so it carries the cleaned url
+  expect(write("Copy Link as Markdown")).toEqual(["- [Example](https://a.example/x?id=42)"]);
+});
+
+test("copy rows leave already-clean and external urls byte-exact", () => {
+  const written: string[] = [];
+  const actions = { copyText: (text: string) => written.push(text) };
+  const clean = webMenuItems("s1", "https://a.example/x?id=42", "", null, actions);
+  (clean.find((i: any) => i.label === "Copy Link Without Tracking") as any).onSelect();
+  (clean.find((i: any) => i.label === "Copy Link as Markdown") as any).onSelect();
+  const external = webMenuItems("s1", "mailto:a@b.c?utm_source=x", "", null, actions);
+  expect(external.map((i: any) => i.label)).not.toContain("Copy Link Without Tracking");
+  (external.find((i: any) => i.label === "Copy Link as Markdown") as any).onSelect();
+  expect(written).toEqual([
+    "https://a.example/x?id=42",
+    "- [https://a.example/x?id=42](https://a.example/x?id=42)",
+    "- [mailto:a@b.c?utm_source=x](mailto:a@b.c?utm_source=x)",
+  ]);
+});
+
+test("copy image url writes through the same copy seam", () => {
+  const written: string[] = [];
+  const items = webMenuItems("s1", null, "", "https://img.example/i.png", { copyText: (text) => written.push(text) });
+  (items.find((i: any) => i.label === "Copy Image URL") as any).onSelect();
+  expect(written).toEqual(["https://img.example/i.png"]);
 });
 
 // the bridge against a stubbed window: listeners are captured, postMessage
