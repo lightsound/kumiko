@@ -2,7 +2,8 @@ import { test, expect } from "nsh/test";
 import { clampPageZoom, nextPageZoom, pageZoomOf } from "./src/zoom";
 import {
   aggregateMediaPlaying, sanitizeMediaStates, handleMediaMessage, mediaPlayingTabs,
-  mutedTabs, toggleTabMuted, clearTabMedia, MEDIA_WATCHER_SCRIPT,
+  sanitizeMediaCapture, handleMediaCaptureEvent, mediaCaptureTabs,
+  mutedTabs, toggleTabMuted, clearTabMedia, clearTabMediaCapture, MEDIA_WATCHER_SCRIPT,
 } from "./src/media";
 import { autoSleepDueIds, autoSleepExempt } from "./src/autosleep";
 
@@ -43,6 +44,43 @@ test("media snapshots aggregate into the tab's runtime playing state", () => {
   clearTabMedia("zm-media");
 });
 
+test("capture events require exact boolean device bits and preserve the last good state", () => {
+  clearTabMedia("zm-capture");
+  expect(sanitizeMediaCapture({ camera: true, microphone: false })).toEqual({ camera: true, microphone: false });
+  for (const invalid of [
+    null,
+    [],
+    {},
+    { camera: 1, microphone: false },
+    { camera: true, microphone: "yes" },
+    { camera: true },
+  ]) {
+    expect(sanitizeMediaCapture(invalid)).toBe(null);
+    expect(handleMediaCaptureEvent("zm-capture", invalid)).toBe(false);
+  }
+
+  expect(handleMediaCaptureEvent("zm-capture", { camera: true, microphone: false })).toBe(true);
+  expect(mediaCaptureTabs().has("zm-capture")).toBe(true);
+  expect(handleMediaCaptureEvent("zm-capture", { camera: 1, microphone: false })).toBe(false);
+  expect(mediaCaptureTabs().has("zm-capture")).toBe(true);
+  expect(handleMediaCaptureEvent("zm-capture", { camera: false, microphone: false })).toBe(true);
+  expect(mediaCaptureTabs().has("zm-capture")).toBe(false);
+  clearTabMedia("zm-capture");
+});
+
+test("capture runtime state clears through capture-only and full tab media teardown", () => {
+  clearTabMedia("zm-capture-cleanup");
+  expect(handleMediaCaptureEvent("zm-capture-cleanup", { camera: true, microphone: true })).toBe(true);
+  expect(mediaCaptureTabs().has("zm-capture-cleanup")).toBe(true);
+  clearTabMediaCapture("zm-capture-cleanup");
+  expect(mediaCaptureTabs().has("zm-capture-cleanup")).toBe(false);
+
+  expect(handleMediaCaptureEvent("zm-capture-cleanup", { camera: false, microphone: true })).toBe(true);
+  expect(mediaCaptureTabs().has("zm-capture-cleanup")).toBe(true);
+  clearTabMedia("zm-capture-cleanup");
+  expect(mediaCaptureTabs().has("zm-capture-cleanup")).toBe(false);
+});
+
 test("tab mute toggles runtime state and injects the page media mute script", () => {
   mutedTabs.set(new Set());
   const scripts: string[] = [];
@@ -56,20 +94,22 @@ test("tab mute toggles runtime state and injects the page media mute script", ()
   clearTabMedia("zm-mute");
 });
 
-test("auto sleep pure logic exempts active, downloading and media-playing tabs", () => {
+test("auto sleep pure logic exempts active, downloading, media-playing and capture tabs", () => {
   const row = (id: string) => ({ id, kind: "normal", sleeping: false, lastActiveAt: 1 });
-  const rows = [row("idle"), row("active"), row("download"), row("media")];
+  const rows = [row("idle"), row("active"), row("download"), row("media"), row("capture")];
   const due = autoSleepDueIds(
     rows,
     new Set(["active"]),
     new Set(["download"]),
     new Set(["media"]),
+    new Set(["capture"]),
     31 * 60 * 1000,
     30 * 60 * 1000,
   );
   expect(due).toEqual(["idle"]);
-  expect(autoSleepExempt("media", new Set(), new Set(), new Set(["media"]))).toBe(true);
-  expect(autoSleepExempt("idle", new Set(), new Set(), new Set())).toBe(false);
+  expect(autoSleepExempt("media", new Set(), new Set(), new Set(["media"]), new Set())).toBe(true);
+  expect(autoSleepExempt("capture", new Set(), new Set(), new Set(), new Set(["capture"]))).toBe(true);
+  expect(autoSleepExempt("idle", new Set(), new Set(), new Set(), new Set())).toBe(false);
 });
 
 test("media watcher script installs event, observer and periodic detection", () => {

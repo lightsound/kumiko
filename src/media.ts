@@ -1,11 +1,19 @@
-// runtime media bookkeeping: which tabs report playing audio/video elements
-// and which the user muted. never persisted — a restart starts empty and each
-// live webview reports its own page again.
+// runtime media bookkeeping: which tabs report playing audio/video elements,
+// which own camera/microphone capture, and which the user muted. never
+// persisted — a restart starts empty and each live webview reports its own
+// page again.
 import { signal } from "nsh";
 
 const statesByTab = new Map<string, Record<string, boolean>>();
+const captureByTab = new Map<string, MediaCaptureState>();
 export const mediaPlayingTabs = signal<ReadonlySet<string>>(new Set());
+export const mediaCaptureTabs = signal<ReadonlySet<string>>(new Set());
 export const mutedTabs = signal<ReadonlySet<string>>(new Set());
+
+export interface MediaCaptureState {
+  camera: boolean;
+  microphone: boolean;
+}
 
 export function aggregateMediaPlaying(states: Record<string, boolean>): boolean {
   for (const playing of Object.values(states)) if (playing) return true;
@@ -21,12 +29,55 @@ export function sanitizeMediaStates(value: unknown): Record<string, boolean> {
   return out;
 }
 
-function syncMediaPlaying() {
-  const s = new Set<string>();
-  for (const [tabId, states] of statesByTab) {
-    if (aggregateMediaPlaying(states)) s.add(tabId);
+function objectValue(value: unknown): object | null {
+  if (!value) return null;
+  if (typeof value !== "object") return null;
+  return value;
+}
+
+function recordObject(value: unknown): Record<string, unknown> | null {
+  const object = objectValue(value);
+  if (!object) return null;
+  if (Array.isArray(object)) return null;
+  return object as Record<string, unknown>;
+}
+
+function booleanField(record: Record<string, unknown>, key: string): boolean | null {
+  const value = record[key];
+  return typeof value === "boolean" ? value : null;
+}
+
+function captureOrNull(camera: boolean | null, microphone: boolean | null): MediaCaptureState | null {
+  if (camera === null || microphone === null) return null;
+  return { camera, microphone };
+}
+
+// Native capture events cross a JSON boundary even though they are host-made:
+// both device bits must be genuine booleans before they may replace state.
+export function sanitizeMediaCapture(value: unknown): MediaCaptureState | null {
+  const capture = recordObject(value);
+  if (!capture) return null;
+  return captureOrNull(booleanField(capture, "camera"), booleanField(capture, "microphone"));
+}
+
+function captureInUse(capture: MediaCaptureState): boolean {
+  return capture.camera || capture.microphone;
+}
+
+function activeTabs<T>(states: Map<string, T>, active: (state: T) => boolean): Set<string> {
+  const ids = new Set<string>();
+  for (const [tabId, state] of states) {
+    if (active(state)) ids.add(tabId);
   }
-  mediaPlayingTabs.set(s);
+  return ids;
+}
+
+function syncMediaPlaying() {
+  mediaPlayingTabs.set(activeTabs(statesByTab, aggregateMediaPlaying));
+}
+
+function syncMediaCapture() {
+  mediaCaptureTabs.set(activeTabs(captureByTab, captureInUse));
 }
 
 // one media snapshot from a tab's page. unknown payloads are ignored without
@@ -41,9 +92,39 @@ export function handleMediaMessage(tabId: string, m: any): boolean {
   return true;
 }
 
+function sameCapture(previous: MediaCaptureState | undefined, next: MediaCaptureState): boolean {
+  if (!previous) return false;
+  return previous.camera === next.camera && previous.microphone === next.microphone;
+}
+
+function updateCaptureState(tabId: string, capture: MediaCaptureState): boolean {
+  if (!captureInUse(capture)) return captureByTab.delete(tabId);
+  if (sameCapture(captureByTab.get(tabId), capture)) return false;
+  captureByTab.set(tabId, capture);
+  return true;
+}
+
+// one native capture-state event for a tab's live webview. invalid payloads
+// are noise and never drop the last good state; an explicit false/false
+// payload is the stream's authoritative end-of-capture report.
+export function handleMediaCaptureEvent(tabId: string, value: unknown): boolean {
+  const capture = sanitizeMediaCapture(value);
+  if (!capture) return false;
+  if (updateCaptureState(tabId, capture)) syncMediaCapture();
+  return true;
+}
+
+function clearMappedTab<T>(states: Map<string, T>, tabId: string, sync: () => void) {
+  if (!states.delete(tabId)) return;
+  sync();
+}
+
 export function clearTabMediaPlayback(tabId: string) {
-  if (!statesByTab.delete(tabId)) return;
-  syncMediaPlaying();
+  clearMappedTab(statesByTab, tabId, syncMediaPlaying);
+}
+
+export function clearTabMediaCapture(tabId: string) {
+  clearMappedTab(captureByTab, tabId, syncMediaCapture);
 }
 
 function setTabMuted(tabId: string, muted: boolean) {
@@ -55,6 +136,7 @@ function setTabMuted(tabId: string, muted: boolean) {
 
 export function clearTabMedia(tabId: string) {
   clearTabMediaPlayback(tabId);
+  clearTabMediaCapture(tabId);
   setTabMuted(tabId, false);
 }
 

@@ -80,6 +80,9 @@ export type KumikoWebViewPdfSaveFailed = {
   message: string;
 };
 export type KumikoWebViewProgress = { progress: number };
+// WebKit capture-state ownership of the live page: true means camera or
+// microphone capture is in use (active or muted), never merely permitted.
+export type KumikoWebViewMediaCapture = { camera: boolean; microphone: boolean };
 // The fixed-shape answer of a client-world close probe. Counts are browser
 // diagnostics only; no page-controlled string or object ever crosses here.
 export type KumikoWebViewCloseProbe = {
@@ -210,6 +213,7 @@ type KumikoWebViewNativeEvents = {
   message: { data: string };
   navigationStateChange: KumikoWebViewNavigation;
   progress: KumikoWebViewProgress;
+  mediaCapture: KumikoWebViewMediaCapture;
   evaluate: { id: number; data: string };
   download: KumikoWebViewDownload;
   pdfSaved: KumikoWebViewPdfSaved;
@@ -254,6 +258,7 @@ const KumikoWebViewNative = nativeComponent<KumikoWebViewNativeProps, KumikoWebV
       "message",
       "navigationStateChange",
       "progress",
+      "mediaCapture",
       "evaluate",
       "download",
       "pdfSaved",
@@ -306,6 +311,7 @@ export type KumikoWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" 
     onPopupWindow?: (e: KumikoWebViewPopupWindow) => void;
     onExternalNavigation?: (e: KumikoWebViewExternalNavigation) => void;
     onProgress?: (e: KumikoWebViewProgress) => void;
+    onMediaCapture?: (e: KumikoWebViewMediaCapture) => void;
     onPdfSaved?: (e: KumikoWebViewPdfSaved) => void;
     onPdfSaveFailed?: (e: KumikoWebViewPdfSaveFailed) => void;
     onWebNotification?: (e: KumikoWebViewNotification) => void;

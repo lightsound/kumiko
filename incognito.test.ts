@@ -131,5 +131,5 @@ test("auto sleep exempts private tabs because their state cannot be recovered", 
     { id: "normal", kind: "normal", sleeping: false, lastActiveAt: 1 },
     { id: "private", kind: "normal", sleeping: false, lastActiveAt: 1, incognito: true },
   ];
-  expect(autoSleepDueIds(rows, new Set(), new Set(), new Set(), now, 30 * 60 * 1000)).toEqual(["normal"]);
+  expect(autoSleepDueIds(rows, new Set(), new Set(), new Set(), new Set(), now, 30 * 60 * 1000)).toEqual(["normal"]);
 });

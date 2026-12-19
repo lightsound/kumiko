@@ -13,8 +13,9 @@ export function autoSleepExempt(
   activeIds: ReadonlySet<string>,
   downloadingIds: ReadonlySet<string>,
   mediaPlayingIds: ReadonlySet<string>,
+  mediaCaptureIds: ReadonlySet<string>,
 ): boolean {
-  return activeIds.has(id) || downloadingIds.has(id) || mediaPlayingIds.has(id);
+  return [activeIds, downloadingIds, mediaPlayingIds, mediaCaptureIds].some((ids) => ids.has(id));
 }
 
 function sleepableRow(t: AutoSleepRow): boolean {
@@ -26,6 +27,7 @@ export function autoSleepDueIds(
   activeIds: ReadonlySet<string>,
   downloadingIds: ReadonlySet<string>,
   mediaPlayingIds: ReadonlySet<string>,
+  mediaCaptureIds: ReadonlySet<string>,
   now: number,
   thresholdMs: number,
 ): string[] {
@@ -33,7 +35,7 @@ export function autoSleepDueIds(
   for (const t of rows) {
     if (!sleepableRow(t)) continue;
     if (!t.lastActiveAt) continue;
-    if (autoSleepExempt(t.id, activeIds, downloadingIds, mediaPlayingIds)) continue;
+    if (autoSleepExempt(t.id, activeIds, downloadingIds, mediaPlayingIds, mediaCaptureIds)) continue;
     if (now - t.lastActiveAt > thresholdMs) due.push(t.id);
   }
   return due;

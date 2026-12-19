@@ -19,9 +19,9 @@ import { VAULT_CAPTURE_SCRIPT } from "../vaultcapture";
 import { handleWebNotification } from "../webnotifications";
 import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
-import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewRef, type KumikoWebViewVaultState } from "./kumiko-webview";
+import { KumikoWebView, type KumikoWebViewError, type KumikoWebViewMediaCapture, type KumikoWebViewRef, type KumikoWebViewVaultState } from "./kumiko-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
-import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaPlayback, handleMediaMessage, mutedTabs } from "../media";
+import { MEDIA_WATCHER_SCRIPT, applyTabMute, clearTabMediaCapture, clearTabMediaPlayback, handleMediaCaptureEvent, handleMediaMessage, mutedTabs } from "../media";
 import { normalizeUrl } from "../searchengine";
 import { contentBlockingEnabled } from "../contentblocking";
 import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettings";
@@ -572,6 +572,23 @@ function VaultFillStatusRegion(props: { tabId: string; notice: () => string | nu
   );
 }
 
+// Runtime state of one native viewport ends with that viewport. Capture
+// cannot transfer to a replacement webview; because native events can be
+// queued behind synchronous close/sleep cleanup, the live flag also stops a
+// late event from recreating the just-cleared exemption.
+function clearViewportRuntimeState(tabId: string, vaultNoticeTimer: any) {
+  if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
+  clearTabDownloads(tabId);
+  clearTabMediaPlayback(tabId);
+  clearTabMediaCapture(tabId);
+  resetRecovery(tabId);
+}
+
+function handleLiveMediaCapture(tabId: string, event: KumikoWebViewMediaCapture, live: boolean) {
+  if (!live) return;
+  handleMediaCaptureEvent(tabId, event);
+}
+
 export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel }) {
   const tabId = props.tabId;
   const win = props.window;
@@ -727,11 +744,10 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
 
   // in-flight downloads, playback state and crash-recovery attempts are runtime
   // state of this panel: they end with it
+  let captureEventsLive = true;
   effect(() => () => {
-    if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
-    clearTabDownloads(tabId);
-    clearTabMediaPlayback(tabId);
-    resetRecovery(tabId);
+    captureEventsLive = false;
+    clearViewportRuntimeState(tabId, vaultNoticeTimer);
   });
 
   const t0 = tab();
@@ -922,6 +938,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           onPdfSaved={(e) => handlePdfSaved(e, tabId)}
           onPdfSaveFailed={(e) => handlePdfSaveFailed(e, tabId)}
           onProgress={(e) => loadProgress.set(e.progress)}
+          onMediaCapture={(event) => handleLiveMediaCapture(tabId, event, captureEventsLive)}
           onOpenInNewTab={nativeOpenInNewTab(tabId)}
           onPopup={nativePopup(tabId)}
           onPopupWindow={(event) => reportPopupWindowDiagnostic(tabId, event)}

@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 use super::authentication::AuthenticationChallenge;
 use super::downloads::Downloads;
 use super::geolocation::{self, Geolocation};
+use super::media_capture::{MediaCaptureDeduper, capture_states};
 use super::navigation_policy::{
     admit_window_creation, blocks_top_level_scheme, bridge_message_opens_tab, file_credit_key,
     insecure_exception_key, main_frame_response_target,
@@ -90,6 +91,9 @@ pub(super) struct KumikoWebIvars {
     last_navigation_state: RefCell<Option<JsonValue>>,
     /// The last estimated-progress value this webview emitted.
     last_progress: Cell<Option<f64>>,
+    /// Combined camera/microphone capture snapshots already emitted. The two
+    /// KVO keys transition independently but the component event is combined.
+    media_capture: RefCell<MediaCaptureDeduper>,
     /// Session-only TLS exceptions of this one component instance, keyed as
     /// `host` for the default HTTPS port and `host:port` otherwise.
     insecure_exceptions: RefCell<HashSet<String>>,
@@ -742,6 +746,7 @@ impl KumikoWebHandler {
             downloading: RefCell::new(HashSet::new()),
             last_navigation_state: RefCell::new(None),
             last_progress: Cell::new(None),
+            media_capture: RefCell::new(MediaCaptureDeduper::default()),
             insecure_exceptions: RefCell::new(HashSet::new()),
             geolocation: Geolocation::new(site_permissions.clone(), cx.clone()),
             notifications: WebNotifications::new(site_permissions.clone()),
@@ -790,6 +795,21 @@ impl KumikoWebHandler {
         self.ivars()
             .cx
             .emit("progress", json!({ "progress": progress }));
+    }
+
+    /// Emits the combined camera/microphone capture snapshot for one observed
+    /// property transition. The event is deliberately combined because sleep
+    /// exclusion cares about capture ownership, not which of the two KVO keys
+    /// happened to report first; unchanged combined snapshots are noise.
+    pub(super) fn emit_media_capture(&self, web: &AnyObject) {
+        let (camera, microphone) = capture_states(web);
+        let payload = {
+            let mut deduper = self.ivars().media_capture.borrow_mut();
+            deduper.payload(camera, microphone)
+        };
+        if let Some(payload) = payload {
+            self.ivars().cx.emit("mediaCapture", payload);
+        }
     }
 
     /// Arms the tokened close guard. A newer token supersedes an older one;

@@ -18,6 +18,7 @@ mod handler;
 mod input;
 mod lifecycle;
 mod loading;
+mod media_capture;
 mod navigation_policy;
 mod navigation_state;
 mod notification;

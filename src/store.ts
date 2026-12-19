@@ -15,7 +15,7 @@ import {
 } from "./windows";
 import { scheduleSave, bootstrap } from "./persist";
 import { downloadingTabs } from "./downloads";
-import { clearTabMedia, mediaPlayingTabs } from "./media";
+import { clearTabMedia, mediaCaptureTabs, mediaPlayingTabs } from "./media";
 import { autoSleepDueIds } from "./autosleep";
 import { history, recordVisit, updateVisitTitle } from "./history";
 import { nextSearchEngine, searchEngine, type SearchEngineId } from "./searchengine";
@@ -1241,9 +1241,10 @@ export function removeFavorite(id: string) {
 const AUTO_SLEEP_MS = 30 * 60 * 1000;
 
 // the normal tabs a sleep pass would take right now: awake, idle past the
-// threshold, no download in flight, no playing media, and not the panel
-// actually on screen in any window — a group's active panel counts only while
-// it is visible in that window's active space (a parked group's index panel is not showing)
+// threshold, no download in flight, no playing media, no camera/microphone
+// capture, and not the panel actually on screen in any window — a group's
+// active panel counts only while it is visible in that window's active space
+// (a parked group's index panel is not showing)
 type ActivePanelScan = {
   activeIds: Set<string>;
   sawLayout: boolean;
@@ -1292,7 +1293,7 @@ function scanVisibleActivePanels(): ActivePanelScan {
 export function autoSleepDue(now: number = Date.now()): string[] {
   const scan = scanVisibleActivePanels();
   if (!scan.sawLayout) return [];
-  return autoSleepDueIds(Object.values(tabs()), scan.activeIds, downloadingTabs(), mediaPlayingTabs(), now, AUTO_SLEEP_MS);
+  return autoSleepDueIds(Object.values(tabs()), scan.activeIds, downloadingTabs(), mediaPlayingTabs(), mediaCaptureTabs(), now, AUTO_SLEEP_MS);
 }
 
 export function startAutoSleep() {

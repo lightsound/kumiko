@@ -1,8 +1,8 @@
 import { test, expect } from "nsh/test";
 import { tabs } from "./src/state";
-import { autoSleepDue } from "./src/store";
+import { autoSleepDue, closeTab, sleepTab } from "./src/store";
 import { downloadingTabs } from "./src/downloads";
-import { mediaPlayingTabs } from "./src/media";
+import { handleMediaCaptureEvent, mediaCaptureTabs, mediaPlayingTabs } from "./src/media";
 import { ensureMainBrowserWindow } from "./src/windows";
 
 const NOW = 10_000_000_000;
@@ -67,6 +67,36 @@ test("autoSleepDue spares a tab with playing media", () => {
   mediaPlayingTabs.set(new Set(["media"]));
   expect(autoSleepDue(NOW)).toEqual(["parkedBg"]);
   mediaPlayingTabs.set(new Set());
+});
+
+test("autoSleepDue spares a tab using camera or microphone capture", () => {
+  tabs.set({
+    capture: tab("capture", "s2"),
+    parkedBg: tab("parkedBg", "s2"),
+  } as any);
+  installMainLayout(layoutWith([group(2, [], 0), group(3, ["tab:capture", "tab:parkedBg"], 0)]) as any);
+  downloadingTabs.set(new Set());
+  mediaCaptureTabs.set(new Set(["capture"]));
+  expect(autoSleepDue(NOW)).toEqual(["parkedBg"]);
+  mediaCaptureTabs.set(new Set());
+});
+
+test("sleepTab clears the tab's runtime capture exemption", () => {
+  tabs.set({ capture: tab("capture", "s2") } as any);
+  installMainLayout(layoutWith([group(2, [], 0), group(3, ["tab:capture"], 0)]) as any);
+  expect(handleMediaCaptureEvent("capture", { camera: true, microphone: false })).toBe(true);
+  expect(mediaCaptureTabs().has("capture")).toBe(true);
+  sleepTab("capture");
+  expect(mediaCaptureTabs().has("capture")).toBe(false);
+});
+
+test("closeTab clears the tab's runtime capture exemption", () => {
+  tabs.set({ closeCapture: tab("closeCapture", "s2") } as any);
+  installMainLayout(layoutWith([group(2, [], 0), group(3, ["tab:closeCapture"], 0)]) as any);
+  expect(handleMediaCaptureEvent("closeCapture", { camera: false, microphone: true })).toBe(true);
+  expect(mediaCaptureTabs().has("closeCapture")).toBe(true);
+  closeTab("closeCapture");
+  expect(mediaCaptureTabs().has("closeCapture")).toBe(false);
 });
 
 test("autoSleepDue is empty without a layout", () => {
