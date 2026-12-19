@@ -196,3 +196,86 @@ Throwaway real-macOS probe (`pan-probe.tsx` / `pan-probe.test.tsx`, removed afte
 **browser panel側はtoolbar中央に同じpillを出す。**browser tabは引き続き幅0のspacerだけにしてhorizontal tab UIを出さず、full-widthの`renderToolbar`をbrowser handleにする設計は変えない。toolbarはscroll strip内のtabと違ってDockArea layout上の残り幅へ実際に伸びるため、ここではmeasurementなしでpillを水平中央に置ける。drag engineやdrop規則は従来通り`viewportHandleDragHandlers`に任せ、gripはvisual affordanceとtest hookだけを追加する。
 
 **regression test**: `dock-grips.test.tsx`が、tool strip/gripの寸法と色、bottom dockの複数strip共存、downloads stripのnative dragによるcenter移動、browser gripの水平中央配置、split後の2個表示、grip自体からのviewport dragを確認する。実機macOS screenshotでも表示を確認した。
+
+## 2026-12-19: リンクコピーのトラッカー除去は明示メニュー方式(melon適応・帰属あり)
+
+melon(Apache-2.0)の`LinkCleaner.swift`に触発されたクリーンリンクコピーを採用した。トラッカーパラメータのリストとホストスコープ照合の設計を`src/linkclean.ts`に適応し、帰属は`NOTICE`+`licenses/Apache-2.0.txt`で行う(実装はSwiftの翻訳ではなく独自TypeScript)。
+
+**melonとの意図的な差異**: melonはペーストボードへのコピー全域(単一・複数・markdown)を無条件でクリーン化する。kumikoはexactコピーを第一級の要件として残す。「Copy Link」や複数選択のプレーンURLコピーは、ペースト展開によるタブ転送ワークフローの入力でありbyte-exactであることに意味があるため、トラッカー除去はしない。クリーン化は「Copy Link Without Tracking」という明示的なメニュー項目でのみ行い、ユーザーが除去を選んだことが分かる形にする。markdown行は共有用コピー(他者に読ませるためのテキスト)なのでクリーン済みURLを使うが、exactは常に同じメニュー内に残る。
+
+実装上のmelonとの差: グローバル名は完全にcase-insensitive(melonの`trkCampaign`扱いの上位集合)、クエリはテキスト再構築で残すパラメータのエンコーディングをbyte-exactに保存、非web URLやno-op入力はそのまま返す全関数で例外を投げない。
+
+## 2026-12-19: camera/mic capture中のtabはauto-sleepしない(melon発想・独自実装)
+
+melon発想のB1を、kumikoでは公開WebKit APIだけで実装した。`WKWebView.cameraCaptureState`/`microphoneCaptureState`はpinned `objc2-web-kit 0.3.2`でもKVO-compliantと明記されているため、既存old-style KVO observerへ2 keyを追加する。unknown key登録はObjective-C例外になり得るのでkeyごとに`respondsToSelector:`で availability を確認し、無い環境ではsilent/inertにする。`None`=0だけを非使用とし、`Active`/`Muted`/未知の非零は使用扱いで、nativeは結合済み`mediaCapture { camera, microphone }`だけをdedupeしてemitする。TypeScript側はboolean 2項目を防御的に検査し、session-onlyのper-tab capture setへ反映する。close/sleep/window teardownでは`clearTabMedia`で除去し、loadStart/navigationでは勝手に消さない(KVO streamを権威にする)。auto-sleepにはこのsetだけを追加し、UI indicatorや権限UIの変更は行わない。
+
+**証拠境界**: Rust/headless testsはconversion・dedupe・payload検証・cleanup・auto-sleep選択を確認したが、実機`getUserMedia`とhardware captureのKVO遷移は未観測である。調査ではNSH macOS dev hostにcamera/microphone usage descriptionが埋め込まれていることを確認した一方、同hostはad-hoc/linker-signedでdesignated requirementがcdhashだった。Apple TN3127もmicrophone authorizationがDRに対して検査され、ad-hoc署名のDRはそのcode versionに紐付くと明記する。さらにnsh 0.10.1のreal test hostはplain child processとしてspawnされ、TCC responsibilityをdisclaimしないため、承認対象はbuild-hashのhost自身か起動側terminal/agentかのどちらでも安定しない。今回のDevin配下のcontextにはusage stringsとdevice entitlementsがあったが、非interactiveな`AVCaptureDevice.authorizationStatus` preflightはvideo/audioとも0(`NotDetermined`)だった。site permissionの事前登録はkumiko自身のsheetを bypass するだけでsystem TCCは bypass できず、ここで`getUserMedia`を強行すればinteractive approvalが必要になる。conditional preflightはskipするだけで実証を生まないため、real capture probeは追加・実行しなかった。
+
+## 2026-12-19: sleepスナップショットサムネイル(C2)
+
+SPECのsleep仕様が当初から謳う「スナップショットサムネイル(WKWebView snapshot APIで撮影、リロード中のプレースホルダに使用 — Edgeにすらない機能)」を実装した。D9で「native crate着手時に実装」と延期されていた項目の完成。
+
+**採用設計**:
+
+- captureはdocumented `takeSnapshotWithConfiguration:completionHandler:` (macOS 10.15+)のみ。rectはdocumented default(view bounds)のまま、`snapshotWidth`だけをview幅(上限480pt)に設定する。private API不使用。
+- **fire-and-forget原則**: sleep/favorite変換/closeはasync snapshotを一切待たない。captureはload完了後(650ms debounce)とactivation edgeにスケジュールし、**fire時点のnav stateがsettled real page(loading中でもabout:でもない)のときだけ実行する** — debounce window内にnavigationが再開した場合やabout: pageのfinishでは、transitional/blank内容で最後のgenuine captureを上書きしない。抑制はcaptureを失わない: interrupting navigationのfinishが改めてscheduleする。sleep/favorite変換では直前refreshを試みるだけ。immediate wakeでは1つ前のcaptureが見えることがある — teardownをblockしないことの明記されたトレードオフ。
+- **error pageはcaptureしない**: 生成error pageはbrowser UIであってpage contentではなく、最後の genuine captureを上書きしてはいけない。
+- **generation registry**: per-tab単調generationをnative process内で管理し、stale completion(newer capture開始後またはremove後に到着したもの)はwriteしない。closeのremoveはinvalidationを兼ねる。
+- **file APIはnative moduleに限定**(read/remove/cleanupのみ、writeメソッドは意図的に存在しない): rendererはfilesystem grantを一切必要としない。tab idはASCII alphanumeric+dash(64字以内)のみに検証されtraversal/separatorは入れない。writeはunique temp file + renameのatomic pair、readはJPEG magic + 256KB上限を検証したものだけをdata URLで返し、corrupt/oversized/absentはすべてnull(=「placeholderなし」の製品意味)。
+- **incognito二重防御**: TypeScript側はentity privacy bitでcapture要求自体を出さず、native command layerもincognito componentのcaptureThumbnailを拒否する。incognitoのthumbnailは一切captureもpersistもしない。
+- **wake overlayはsession-only**: sleeping→awakeのexact transitionでのみmarkerが立ち、remountされたwebviewのfirst load completionまたはload errorで退場。z-indexではなく通常のsibling paint order(webviewの後に描画)、pointer-events完全無効、inset-0 cover+top。遅延resolveしたreadがoverlayを復活させないようgeneration counter + unmount flagで race guard。
+- **startup orphan sweep**: 起動時にliveでないtab idのfileとinterrupted temp fileを削除(foreign file/directory/symlinkは触らない)。
+- `.fallowrc.jsonc`に`ignoreDependencies: ["kumiko-native"]`: native crateはnsh.jsonのpath dependencyとしてhost binaryにリンクされる runtime-provided packageであり、package.jsonに宣言できない。新規importerごとに同じ構造的false positiveがfatal errorとして再発するため、fallowのdocumentedなignoreDependenciesの使用例そのものとして設定した(code中のsuppression markerではない)。
+
+**証拠境界(2026-12-19、macOS 27.2.1 Build 26B131 arm64 Liquid Retina backing scale 2の単一実機)**:
+
+- 実機harness(PHASE2 PASS)が証明したもの: 実loopback pageのcaptureが`960x638px`のvalid JPEG(上限480pt×backing scale 2.0 = pixel幅960 — `snapshotWidth`がpointsでsnapshotがbacking scaleでrasterizeされることの実測)として書き出されること、fixtureの平坦色fixtureで11607 bytes(256KB上限を大きく下回る)、magic/byte bound/構造parse一致、page自身のdecoder(canvas)でtop rgb(224,49,48)/bottom rgb(33,64,216) — fixture色#e03030/#2040d8とほぼ一致(JPEG quality 0.6の平坦色はほぼ無損失)、**NSHの`Image`がdata:image/jpeg;base64 URLをdecodeしonLoadのpixel sizeがJPEG構造parseと一致する**(overlayの中核的実現可能性)、incognito componentのcaptureがnative refusalでfileを生まない(logにも`ignored captureThumbnail of an incognito webview`)、degenerate幅(1x1)がfileを生まない、path-like idがread/removeでreject、absentがnull、remove後readがnull、close順序のraceでfileが残らない、cleanupがorphanを sweep しkeepを残しempty keepで全削除すること。
+- Rust unit testが証明するもの: generation invalidation logic、tab id/data dir validation、cleanupのforeign/symlink保護、corrupt/oversized fileがabsent扱い、atomic writeのround trip。
+- headless test(28件)が証明するもの: wake markerがsleeping→awakeのexact transitionに限ること、incognito不mark、capture gating、debounce coalescing、debounce window内でnavigationが再開した場合のstale capture抑制とinterrupting navigation finishによる再schedule、about: page finishの不capture、activation edge、error page skip、overlayの表示/退場/遅延read race、entity deathでのfile削除、orphan sweepのkeep set。
+- **証明されていないもの/残る境界**: (1) captureの完了とcloseのremoveが同一JS turn内で2つのnative channelを逆順で横断する病理的interleavingでは、writeがremoveより後に着いてorphan fileが1つ残りうる — 実際のclose経路(captureは常にcloseよりreal timeで先行する)では起こらず、残っても起動時のorphan sweepが回収する。generation機構は「capture開始がinvalidationに先行する」通常raceのみを防ぐのであって、channel inversionを防ぐものではない。(2) completionのthreadingは未測定 — main/non-mainどちらでも正しい実装だが、どちらで来たかは観測していない。(3) hidden/occludedだがliveなwebviewのsnapshot内容、4K外部display等 backing scale 2以外での挙動は未測定。(4) wake overlayの実際のvisual表示(実ブラウザapp内でのsleep→wake)は実機目視していない — overlayのrender logicとdata URL decodeは証明したが、production browser windowでのend-to-endのvisual確認は残る。(5) 大きなpage(写真の多いpage等)のcapture byte size分布は未測定 — 平坦色fixtureの11607Bは下限に近い値。
+
+## 2026-12-19: private tabがあるときのquit警告(C7・melon発想だが意図的に別物)
+
+melonの`QuitConfirm.swift`はChrome式の「Hold ⌘Q to Quit」HUDで、保護対象は**誤打鍵**(⌘W/⌘Tabとの打ち間違い)であり、menu/Dockからのquitやlogoutは素通りし、opt-out設定も持つ。kumikoのC7はこれとは発想レベルで別のものとして設計した: 保護対象は誤打鍵ではなく**回復不能なprivate state**である。session persistenceはincognito tabをあらゆる表現(entity map/owner map/dock panels/arrangement)からscrubするため、liveなincognito tab entityはquitした瞬間に一切の復元手段なく消える。だから警告はkeyboard/menu/Dockを問わず**すべてのintercepted quit request**に適用し、このsliceではopt-outを持たない。ただし対象はNSHが`quitRequest`にrouteするrequest(Quit item/platform shortcut/Dockのquit)に限られ、system logout/restart/shutdownはkumikoが`Application.setQuitRequestOptions({ system: true })`をopt-inしていないためintercept自体されず警告は発動しない — このsliceでは意図的にそのoptionを有効化しない。実装の翻訳・コピーは一切行っていない(melonはinspirationのみ)ため、新たな帰属は不要。
+
+**採用設計**:
+
+- closeflowのquit state machineに統合し、App.tsx側のwrapperにはしない。quit試行は「private警告 → 既存のbeforeunload batch probe」の2段構成になり、警告は**probeより先**に来る。cancelならprobeは一度も走らず、quit requestはちょうど1回だけcancelされる。approveなら既存batchが不変のまま進み、protected pageがあればgeneric Stay/Leaveが続く — この複合ケースで2つのpromptが連続するのは意図的。
+- count/copyのtruthは純粋helper `src/privatequit.ts` に隔離: 入力は`tabs()`だけ、copyへの補間はcountのみ。title・url・host・favicon等のpage dataは絶対にdialogに入れない。数える対象はincognito bitを持つ全live tab entityで、sleeping/unmountedも含む(app生存中はrestorableだがquitで全滅するため)。closed tabは数えない(incognito closeはclosed stackに入らない設計)。popup windowはtab entityではなくcount外。
+- **fail closed**: dialog error/rejection/approvalなしのcloseはすべてquit cancel扱い(escapeだけを有効なdismissalとし、backdrop dismissalは有効化していない)。beforeunload probeのfail-openとは意図的に逆で、失うものが回復不能なprivate stateだからである。
+- 繰り返しのquit requestは警告表示中はcoalesce(platformは1つのpending confirmationを共有し、生き残ったrequestが1回だけ応答する)。window close active中のquitは従来通りdeferされ、警告はdeferred quitが実際に始まる時に出る。警告表示中にwindow closeがactiveになった場合、approvalは状態を再検査してdeferする — requestを失わず、window closeをbypassもしない。defer解消時はfresh attemptとしてcountを再導出し、private tabが残っていれば警告を再表示する(window closeがresident incognitoを破壊するため集合は変わりうる)。test resetにはgeneration counterでstale resolutionを退役させる。
+- 非主張: countはquit attempt開始時点のpoint-in-time truthであり、dialog/probe未解決の間に新規作成されたincognito tabはそのattemptの警告対象外。永続化もpage到達surfaceもなし。quit時のprivate tab teardownは従来通りunmount-basedでreal unload pipelineはない。
+
+**証拠**: closeflow unit test 13件追加(no-incognito不変/cancelでprobe不実行・cancel恰好1回/approve後にprobe・quit/approve後のbeforeunload保護と2連promptの順序/繰り返しcoalesce/window close deferral両方向とcount再導出/dialog error・rejectionでfail closed/sleeping・unmountedもcount/resetでstale退役/copy truth)、window-lifecycle opened-app test 2件(real App quitRequest経路+real AlertDialog wiringでcancel後app生存・2回目も再警告、approveで実際にquitしsessionにincognito traceなし — copyのexact match assertionがno-page-data証明を兼ねる)。実機harnessはnative非変更のpure shell sliceのため未実施。
+
+## 2026-12-19: バックグラウンドロード白紙化(melon-9e0cdc6類)は測定先行 — ワークアラウンド不採用(A2)
+
+melonのbug class「hidden/zero-frameのままloadが完了したwebviewが、foreground復帰後もrelayoutまで白紙に見える」について、kumikoで予防的ワークアラウンド(foreground時の強制reloadやlayout perturbation)を入れるかは**実測で決める**方針を取った。症状ベースの類似だけで対症療法を移植すると、不要なreloadは状態喪失リスクと電力コストを伴う。
+
+**測定**: 実機webview harnessにcompositor-truthプローブを追加した。productionと同一の機構(NSH DockArea `panel_slot`の`.hidden()` = `taffy::Display::None`と同じtailwind `hidden` class)でwebviewを隠し、dribbleする緑fixtureを(1)ナビゲーション前からhidden、(2)load途中でhidden(報告形状そのもの)、の各形状でロード完了させ、window server compositeスクリーンショット(takeSnapshotではない)で再表示後の描画を計測した。hidden中のページ内状態は報告の前提条件を正確に再現していた(visibilityState hidden、innerWidth/Heightとも0、rAF停止、それでもloadは完了)。結果: 全サイクルで再表示後にfixtureの緑が全面にcompositeされた — **白紙化は再現しなかった**(3回の独立した計測runで同一のblank-probe結果 — うち2回はfull green lane、初回のlaneは修正済みanalyzer色分類false alarmというインフラ起因でのみ赤かったがスクリーンショットは有効で修正済み分類器で再解析済み、macOS 27.2.1単一マシン)。正確な主張は「show後の最初のrelayoutで描画が正しく回復し、持続的なblank compositor状態は存在しなかった」であり、bug classの不在の証明ではない。範囲と caveatは`docs/agent/nsh-webkit-platform.md`のA2セクションが正典。
+
+**採用**: ワークアラウンドは入れない。プローブはreal-webview laneの常設計測として残し、再現が検出されても laneは赤くしない(測定証拠として出力される) — ただしプローブ自身の破損(screenshot欠損・marker不在・hidden中の不可視性が証明できない等)はinfrastructure failureとしてlaneを赤くする。将来WebKit更新やsleeping tab経路で症状が出た場合は、このプローブの証拠を起点に再検討する。
+
+## 2026-12-19: melon候補群の延期・測定先行判断とA3プラットフォーム制約(C4/C3/C5/C6/C8/A4/A5/A3)
+
+melon調査で挙がったうち、採用しなかったが否定もしない候補群の記録。いずれも現時点のorchestration判断であり、ユーザーレビューに委ねる。
+
+- **C4 MRUスイッチャー(延期・実機プローブが前提)**: melonはCtrl+TabのフローティングMRUパネル(サムネイル付き、hold-step/release-commit、cross-space挙動)を持つ。kumikoはclose-focus用のMRUデータを既に持ち、C2サムネイルで視覚版の魅力は上がったが、現行Ctrl+Tabはパネル順を巡回するだけ。実装は延期する: 前提として「WKWebViewがfocusを持つとき、rawなControl keyup/holdイベントがbrowser chromeに届くか」の実機プローブが必要。親偵察ではNSH v0.10.1が公開`onKeyDown`/`onKeyUp`・modifier遷移・keymap `repeat`をdocument/implementしていると分かっているが、それはkumikoでの製品証拠ではない。keyupが不可靠ならtimeout-commit fallbackを評価する — hold/releaseが存在するかのようなUIを作らない。再検討トリガ: 当該実機プローブの結果。
+- **C3 memory-pressure sleep(測定先行)**: melonはmemory pressureでhiddenページをunloadする。kumikoは時間ベースのauto-sleepのみ。WKWebViewのprocess pool共有で効果が不確かなので、実装に入る前に「kumikoのsleepが実際にメモリを解放するか」の計測をゲートとする。再検討トリガ: その計測で有意な解放が示された場合。
+- **C5 悪性ホストナビゲーションブロッキング(最大作業量・延期)**: license gateは明示のままとする。親調査の事実記録(法的結論ではない): urlhaus-filter READMEはproject/filter側をCC0+MIT、URLhaus自体をCC0と宣言; phishing-filterはsourceをCC0+MITとする一方generated filtersはCC BY-SA 4.0で、upstreamはOpenPhish free-of-charge、IPThreat CC BY-SA 4.0、PhishTank free-of-charge。採用には意図的なlicense/termsレビューと帰属・share-alike評価が必要であり、ここでは法的結論を述べない。melonのprivacy shapeも記録: ホストリストはローカルにダウンロードしURL毎のクエリは決してしない、NEVER_BLOCKの共有プラットフォームでプラットフォーム全体の誤検知を避ける。再検討トリガ: 当該ライセンスレビューの実施とユーザー判断。
+- **C6 DevTools(優先度低・限定)**: 公開`WKWebView.isInspectable`(macOS 13.3+)は外部Web Inspectorからinspect可能にするだけで、in-app inspectorをプログラム的に開くものではない。melonの`developerExtrasEnabled`はprivate keyでありコピーしない。将来のkumiko sliceはせいぜい外部Inspector attach/enablementの限定判断であり、Chrome的なDevToolsではない。
+- **C8 media-session表示**: 任意の磨きとして残るのみ。
+- **A4 melonのsecurity-review/capability文書**: 将来のv0.2 plugin/capability設計の参考資料。参照のみで現行の実装はしない。
+- **A5 generic screenshot-evidence hooks**: 将来の検証基盤アイデアとして残るが低優先・ユーザー判断案件。A2で導入したのは狭いcompositor-truthスクリーンショットプローブ1本であり、generic hook frameworkと見なしてはいけない。
+- **A3 閉じたタブの再開でback/forward履歴を復元できない**: WKWebViewに公開APIが存在しないためで、これはkumikoの実装省略ではなく**プラットフォーム制約**として記録する(`docs/agent/nsh-webkit-platform.md`にも正典として記載)。SPEC.mdは既にsleepで履歴を失うと述べており、重複させるためだけのSPEC編集はしない。再検討トリガ: WebKitに公開APIが追加された場合のみ。
+
+## 2026-12-19: melon由来の明示的不採用・見送り群
+
+以下は検討した上で現時点のorchestration判断として不採用/見送りとするもの。ユーザーの承認済みとは扱わず、ユーザーレビューに委ねる。
+
+- **patient/Close-Anyway型beforeunloadは模倣しない**: melonのような待機型モデルは、kumikoの合成probeでは待っても得られる情報が増えない。現行のfail-open構造は意図的なままとする。再検討トリガ: 待機が情報を増やすようなprobe機構の変化。
+- **Web Store/CRX/ネットワーク経由の拡張インストール経路は作らない**。
+- **Chromium式のpassword autofill-on-load・passive suggestions・自動saveバナーは入れない**: kumikoのexact-origin・user-invoked・owner-authenticatedなvault設計と衝突する。
+- **自動タブアーカイブは入れない**。
+- **見送り/範囲外**: Little Arc型peekウィンドウ、タブフォルダ、OpenSearch自動発見、ユーザー編集可能/web優先のショートカット体系、SSHリモートspace、クラウドsync、iOS — スコープ外または哲学的不整合。
+- **melonのagent adaptersは直接採用しない**: kumikoはACP-first。
