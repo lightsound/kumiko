@@ -101,6 +101,17 @@ probe_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko 
 
 notification_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko notification probe</title></head><body>notification probe</body></html>"""
 
+# The thumbnail probe fixture: a solid warm top half over a solid cool bottom
+# half. Flat color compresses to a few kilobytes of JPEG, so the captured
+# data URL is small enough to hand back into the page for a canvas pixel
+# decode, and the two distant hues give dominant-channel assertions that
+# compression artifacts cannot flip.
+thumb_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>kumiko thumbnail probe fixture</title><style>
+html,body{margin:0;padding:0;width:100%;height:100%}
+#thumb-top{height:50%;background:#e03030}
+#thumb-bottom{height:50%;background:#2040d8}
+</style></head><body><div id="thumb-top"></div><div id="thumb-bottom"></div></body></html>"""
+
 # The downloadable-rules fixture. The canary rule exercises the converter's
 # domain-anchor, port, path, separator, image-type and third-party handling
 # end to end; the cosmetic and important lines exist so the conversion has a
@@ -196,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, probe_html, "text/html; charset=utf-8")
         elif path == "/notification":
             self.send_bytes(200, notification_html, "text/html; charset=utf-8")
+        elif path == "/thumb":
+            self.send_bytes(200, thumb_html, "text/html; charset=utf-8")
         elif path == "/vault-login":
             self.send_bytes(200, vault_login_html, "text/html; charset=utf-8")
         elif path == "/vault-heuristic":

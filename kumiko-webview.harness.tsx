@@ -1,10 +1,12 @@
 // Real-macOS harness for the custom KumikoWebView component. The
 // app drives itself through the component API and renders one machine-readable
 // result line for the test runner.
-import { mount, signal, Text, View, Storage, type WebViewNavigation } from "nsh";
+import { mount, signal, Text, View, Image, Storage, type WebViewNavigation } from "nsh";
 import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
 import fs from "fs/promises";
+import process from "process";
+import { Thumbnails } from "kumiko-native";
 import { KumikoWebView, type KumikoWebViewDownload, type KumikoWebViewError, type KumikoWebViewExternalNavigation, type KumikoWebViewNavigation, type KumikoWebViewOpenInNewTab, type KumikoWebViewPdfSaved, type KumikoWebViewPdfSaveFailed, type KumikoWebViewPopup, type KumikoWebViewPopupWindow, type KumikoWebViewProgress, type KumikoWebViewRef, type KumikoWebViewSitePermission } from "./src/panels/kumiko-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
@@ -40,6 +42,7 @@ const zoomProbeUrl = (mode: string) => `${ZOOM_ORIGIN}/probe?mode=${mode}`;
 const SPA_URL = `${BASE}spa?x=1#frag`;
 const SOURCE_TAB_ID = "integration-source";
 const contentProbeUrl = (mode: string, host = "127.0.0.1") => `http://${host}:18080/probe?mode=${mode}`;
+const THUMB_URL = "http://127.0.0.1:18080/thumb";
 const VAULT_TLS_ORIGIN = "https://127.0.0.1:18443";
 const VAULT_TLS_URL = `${VAULT_TLS_ORIGIN}/vault-login`;
 const VAULT_TLS_HANGING_URL = `${VAULT_TLS_ORIGIN}/vault-hanging`;
@@ -2023,6 +2026,292 @@ async function closeFlowIntegrationProbes() {
   note("closeflow integration probes complete");
 }
 
+// ---- sleep-wake thumbnail real-capture probes ----
+//
+// The store-level gating and the wake overlay are covered headlessly; what
+// only a real machine can prove is the capture pipeline itself: a live
+// WebKit snapshot becoming a bounded valid JPEG on disk, decoding as image
+// data both in the page and through NSH's own Image, the native refusals,
+// and the file lifecycle. Every probe tab id is distinct so the per-tab
+// generation registry never invalidates one probe through another.
+
+const thumbImageSrc = signal("");
+// object-held so property reads after the await keep their declared type
+const thumbImageResult: { pixels: { width: number; height: number } | null; error: string | null } = { pixels: null, error: null };
+
+// Hand-rolled base64 decode: the probe needs the JPEG bytes themselves for
+// the magic, byte-bound and marker-walk evidence, and no documented runtime
+// decoder surface exists to lean on.
+function base64Bytes(text: string): number[] {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const ch of text) {
+    if (ch === "=") break;
+    const value = alphabet.indexOf(ch);
+    if (value < 0) continue;
+    acc = ((acc << 6) | value) & 0x1fff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((acc >> bits) & 0xff);
+    }
+  }
+  return bytes;
+}
+
+// Start-of-frame markers carry the frame dimensions: the C0-CF range minus
+// C4 (DHT), C8 (JPG extension) and CC (DAC).
+const JPEG_SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+
+// TEM, the restart markers and the delimiters are the markers without a
+// length field; everything else carries one.
+function jpegMarkerHasNoLength(marker: number): boolean {
+  return marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9);
+}
+
+// The byte length of the marker segment starting at `at`, or -1 when its
+// length field is malformed (valid segment lengths include their own two
+// bytes, so anything below 2 cannot be a real segment).
+function jpegSegmentStep(bytes: number[], at: number, marker: number): number {
+  if (jpegMarkerHasNoLength(marker)) return 2;
+  const len = (bytes[at + 2] << 8) | bytes[at + 3];
+  return len < 2 ? -1 : 2 + len;
+}
+
+// Scans marker segments for the first start-of-frame offset, or null when
+// the stream structure ends first. The probe only ever parses the capture
+// pipeline's own output, so a non-marker byte ends the scan as malformed
+// rather than being skipped. Structure parsing only — no entropy decoding —
+// which is all the evidence of a well-formed capture needs.
+function jpegSofOffset(bytes: number[]): number | null {
+  let i = 2;
+  while (i + 9 < bytes.length && bytes[i] === 0xff) {
+    if (JPEG_SOF_MARKERS.has(bytes[i + 1])) return i;
+    const step = jpegSegmentStep(bytes, i, bytes[i + 1]);
+    if (step < 0) return null;
+    i += step;
+  }
+  return null;
+}
+
+// The pixel dimensions of a JPEG whose magic the caller has already checked.
+function jpegPixelSize(bytes: number[]): { width: number; height: number } | null {
+  const sof = jpegSofOffset(bytes);
+  if (sof === null) return null;
+  return {
+    height: (bytes[sof + 5] << 8) | bytes[sof + 6],
+    width: (bytes[sof + 7] << 8) | bytes[sof + 8],
+  };
+}
+
+function thumbDataDir(): string {
+  const dataDir = process.dataDir;
+  assert(dataDir, "process.dataDir missing in the real harness app");
+  return dataDir;
+}
+
+async function readThumbFile(tabId: string): Promise<string | null> {
+  return Thumbnails.read(thumbDataDir(), tabId);
+}
+
+async function readThumbUntil(tabId: string, label: string, timeout = 5000): Promise<string> {
+  const start = Date.now();
+  for (;;) {
+    const url = await readThumbFile(tabId);
+    if (url) return url;
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${label}`);
+    await sleep(80);
+  }
+}
+
+async function expectThumbRejects(tabId: string, op: "read" | "remove"): Promise<void> {
+  let rejected = false;
+  try {
+    if (op === "read") await Thumbnails.read(thumbDataDir(), tabId);
+    else await Thumbnails.remove(thumbDataDir(), tabId);
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, `${op} of path-like tab id ${JSON.stringify(tabId)} did not reject`);
+}
+
+async function thumbnailValidationProbes() {
+  await expectThumbRejects("../evil", "read");
+  await expectThumbRejects("a/b", "remove");
+  assert((await readThumbFile("thumbprobe-never-written")) === null, "an absent thumbnail did not read as null");
+  note("thumbnail validation rejects path-like ids; absent reads null");
+}
+
+interface ThumbEvidence {
+  dataUrl: string;
+  byteCount: number;
+  width: number;
+  height: number;
+}
+
+function parseThumbEvidence(dataUrl: string): ThumbEvidence {
+  const prefix = "data:image/jpeg;base64,";
+  assert(dataUrl.startsWith(prefix), `thumbnail data url prefix ${dataUrl.slice(0, 48)}`);
+  const bytes = base64Bytes(dataUrl.slice(prefix.length));
+  assert(bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff, "captured bytes lack JPEG magic");
+  assert(bytes.length <= 256 * 1024, `capture exceeds the byte bound: ${bytes.length}`);
+  const size = jpegPixelSize(bytes);
+  assert(size, `no start-of-frame marker in the ${bytes.length} captured bytes`);
+  return { dataUrl, byteCount: bytes.length, width: size.width, height: size.height };
+}
+
+async function thumbnailCaptureProbe(): Promise<ThumbEvidence> {
+  assert(web, "web view ref missing");
+  const before = loads;
+  web.load({ src: THUMB_URL });
+  await until(() => loads > before, "thumbnail fixture load");
+  await sleep(400); // let the flat fixture actually paint before snapshotting
+  web.captureThumbnail("thumbprobe-a");
+  const dataUrl = await readThumbUntil("thumbprobe-a", "live capture file");
+  const evidence = parseThumbEvidence(dataUrl);
+  assert(evidence.height < evidence.width, `capture aspect ${evidence.width}x${evidence.height} of a landscape viewport`);
+  // snapshotWidth is documented in points: the harness viewport is much
+  // wider than the 480pt cap, so width-in-pixels over 480 measures the
+  // backing scale WebKit rasterizes snapshots at on this machine.
+  const scale = evidence.width / 480;
+  assert(scale >= 0.9 && scale <= 3.2, `implausible snapshot scale ${scale} (width ${evidence.width}px)`);
+  const innerWidth = await evaluate<number>("window.innerWidth");
+  note(`thumbnail capture ${evidence.width}x${evidence.height}px ${evidence.byteCount}B scale~${scale.toFixed(2)} innerWidth ${innerWidth}`);
+  return evidence;
+}
+
+// Decodes the exact captured bytes with the browser's own JPEG pipeline:
+// drawn into a canvas and sampled, the warm top half and cool bottom half
+// of the fixture must dominate their samples. This is the content evidence:
+// the capture is a real image of the real page, not a blank or placeholder.
+async function thumbnailPixelProbe(evidence: ThumbEvidence) {
+  const script = `window.thumbPixelResult = null; (function(){
+    var img = new Image();
+    img.onload = function(){
+      try {
+        var c = document.createElement('canvas');
+        c.width = img.naturalWidth; c.height = img.naturalHeight;
+        var ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        var t = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height * 0.25), 1, 1).data;
+        var b = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height * 0.75), 1, 1).data;
+        window.thumbPixelResult = { w: img.naturalWidth, h: img.naturalHeight, top: [t[0], t[1], t[2]], bottom: [b[0], b[1], b[2]] };
+      } catch (e) { window.thumbPixelResult = { error: String(e) }; }
+    };
+    img.onerror = function(){ window.thumbPixelResult = { error: 'image decode failed' }; };
+    img.src = ${JSON.stringify(evidence.dataUrl)};
+  })(); 'armed'`;
+  await evaluate<string>(script);
+  const text = await evaluateUntil<string>(
+    "JSON.stringify(window.thumbPixelResult || '')",
+    (value) => value.length > 4,
+    "in-page thumbnail pixel decode",
+  );
+  const result = JSON.parse(text);
+  assert(!result.error, `in-page thumbnail decode error: ${result.error}`);
+  assert(result.w === evidence.width && result.h === evidence.height, `in-page image size ${result.w}x${result.h} vs jpeg ${evidence.width}x${evidence.height}`);
+  const [tr, tg, tb] = result.top;
+  const [br, bg, bb] = result.bottom;
+  assert(tr > 150 && tg < 110 && tb < 110, `top sample not warm: ${JSON.stringify(result.top)}`);
+  assert(bb > 150 && br < 110 && bg < 130, `bottom sample not cool: ${JSON.stringify(result.bottom)}`);
+  note(`thumbnail pixels match the page: top rgb(${tr},${tg},${tb}) bottom rgb(${br},${bg},${bb})`);
+}
+
+// Reset lives in a helper so the probe's reads below keep the declared
+// types: a direct null assignment in the probe flow would narrow the later
+// property reads to never.
+function resetThumbImageResult() {
+  thumbImageResult.pixels = null;
+  thumbImageResult.error = null;
+}
+
+// The wake overlay renders the data URL through NSH's Image; this is the
+// decode evidence for exactly that path, pixel size cross-checked against
+// the JPEG structure parse.
+async function thumbnailImageProbe(evidence: ThumbEvidence) {
+  resetThumbImageResult();
+  thumbImageSrc.set(evidence.dataUrl);
+  await until(() => thumbImageResult.pixels !== null || thumbImageResult.error !== null, "nsh image data-url decode", 8000);
+  assert(thumbImageResult.error === null, `nsh image failed the thumbnail data url: ${thumbImageResult.error}`);
+  const pixels: { width: number; height: number } | null = thumbImageResult.pixels;
+  assert(
+    pixels !== null && pixels.width === evidence.width && pixels.height === evidence.height,
+    `nsh image pixels ${JSON.stringify(pixels)} vs jpeg ${evidence.width}x${evidence.height}`,
+  );
+  thumbImageSrc.set("");
+  note("nsh image decoded the capture data url");
+}
+
+async function thumbnailRemoveProbe() {
+  await Thumbnails.remove(thumbDataDir(), "thumbprobe-a");
+  assert((await readThumbFile("thumbprobe-a")) === null, "removed thumbnail still reads");
+  // removing what does not exist is a documented success, not an error
+  await Thumbnails.remove(thumbDataDir(), "thumbprobe-a");
+  note("remove deleted the file; absent remove is a success");
+}
+
+async function thumbnailRaceProbe() {
+  assert(web, "web view ref missing");
+  web.captureThumbnail("thumbprobe-race");
+  // Production ordering: a capture always starts in real time before the
+  // close that invalidates it, so the command executes natively first. The
+  // brief wait reproduces that ordering — issued in the same JS turn instead,
+  // the component command and the module call can cross the two native
+  // channels out of order, which no real close path can produce. Whether the
+  // completion then lands before the removal (remove deletes the file) or
+  // after it (the generation mismatch drops the write), the file must not
+  // survive.
+  await sleep(150);
+  await Thumbnails.remove(thumbDataDir(), "thumbprobe-race");
+  await sleep(1500);
+  assert((await readThumbFile("thumbprobe-race")) === null, "a capture completion recreated the file after remove");
+  note("capture racing close-order removal never leaves the file behind");
+}
+
+async function thumbnailCleanupProbe() {
+  assert(web, "web view ref missing");
+  web.captureThumbnail("thumbprobe-keep");
+  web.captureThumbnail("thumbprobe-orphan");
+  await readThumbUntil("thumbprobe-keep", "keep capture file");
+  await readThumbUntil("thumbprobe-orphan", "orphan capture file");
+  await Thumbnails.cleanup(thumbDataDir(), ["thumbprobe-keep"]);
+  assert((await readThumbFile("thumbprobe-orphan")) === null, "orphan survived the sweep");
+  assert((await readThumbFile("thumbprobe-keep")) !== null, "kept thumbnail lost in the sweep");
+  // the empty-keep evidence doubles as final hygiene: every probe file goes
+  await Thumbnails.cleanup(thumbDataDir(), []);
+  assert((await readThumbFile("thumbprobe-keep")) === null, "empty keep set kept a file");
+  note("cleanup swept orphans, kept live ids, empty keep swept all");
+}
+
+async function thumbnailProbes() {
+  await thumbnailValidationProbes();
+  const evidence = await thumbnailCaptureProbe();
+  await thumbnailPixelProbe(evidence);
+  await thumbnailImageProbe(evidence);
+  await thumbnailRemoveProbe();
+  await thumbnailRaceProbe();
+  await thumbnailCleanupProbe();
+}
+
+// Native-layer refusal evidence while the diagnostic webviews still exist:
+// the incognito component is sized well past the degenerate-width refusal so
+// only its privacy flag can explain the missing file, and the 1x1
+// non-incognito control shows degenerate widths capture nothing either. The
+// successful visible-viewport capture late in the run is the positive
+// control for both refusals.
+async function thumbnailRefusalProbes() {
+  assert(privateWeb, "private web view ref missing");
+  assert(firstBlockingWeb, "first blocking web view ref missing");
+  privateWeb.captureThumbnail("thumbprobe-inc");
+  firstBlockingWeb.captureThumbnail("thumbprobe-tiny");
+  await sleep(1500);
+  assert((await readThumbFile("thumbprobe-inc")) === null, "an incognito capture wrote a thumbnail file");
+  assert((await readThumbFile("thumbprobe-tiny")) === null, "a degenerate-width capture wrote a thumbnail file");
+  note("incognito and degenerate-width captures wrote nothing");
+}
+
 async function zoomPersistenceProbes() {
   zoomPersistenceVisible.set(true);
   await until(() => zoomFirstProbeLoads > 0 && zoomFirstWeb != null, "first zoom persistence webview load", 10000);
@@ -2174,6 +2463,9 @@ async function run() {
     assert(privateNavStates.every((state) => state.dataStorePersistent === false), `incognito data store diagnostics ${JSON.stringify(privateNavStates)}`);
     assert(navStates.some((state) => state.dataStorePersistent === true), `default data store diagnostics ${JSON.stringify(navStates)}`);
     note("incognito data store non-persistent");
+    // The thumbnail refusal probes need these diagnostic webviews still
+    // mounted; they run before the teardown below on purpose.
+    await thumbnailRefusalProbes();
     // The diagnostic is proven at birth; remove that second web view before the
     // rest of the harness so unrelated permission/process probes have only the
     // control component live.
@@ -2585,6 +2877,7 @@ async function run() {
     await zoomPersistenceProbes();
     await closeProtectionProbes();
     await closeFlowIntegrationProbes();
+    await thumbnailProbes();
     for (const origin of [ZOOM_ORIGIN, "http://127.0.0.1:18080", "http://deny.localhost:18080", PRIVATE_NOTIFICATION_ORIGIN]) {
       forgetSiteSettings(origin);
     }
@@ -2594,6 +2887,30 @@ async function run() {
   } catch (error) {
     fail(error);
   }
+}
+
+// The thumbnail decode probe element: mounted only while a probe run arms
+// it, so a stray decode of empty state can never produce a bogus result.
+// Structural switching goes through If — component-body branching does not
+// reevaluate in this runtime.
+function ThumbImageProbe() {
+  return (
+    <If when={thumbImageSrc() !== ""}>
+      {() => (
+        <Image
+          testID="thumb-image-probe"
+          src={thumbImageSrc()}
+          style={{ width: 8, height: 8 }}
+          onLoad={(event) => {
+            thumbImageResult.pixels = { width: event.size.width, height: event.size.height };
+          }}
+          onError={(event) => {
+            thumbImageResult.error = event.message;
+          }}
+        />
+      )}
+    </If>
+  );
 }
 
 function Harness() {
@@ -2614,6 +2931,7 @@ function Harness() {
           />
           <Text testID="pdf-stage" style={{ fontSize: 1 }}>{pdfStage() ? `PDFSTAGE ${pdfStage()}` : ""}</Text>
           <Text testID="pdf-path" style={{ fontSize: 1 }}>{pdfProbePath() ? `PDFPATH ${pdfProbePath()}` : ""}</Text>
+          <ThumbImageProbe />
         </View>
         <Text testID="status">{status()}</Text>
         <Text testID="details" style={{ fontSize: 10 }}>{details()}</Text>
@@ -2691,7 +3009,10 @@ function Harness() {
           testID="private-web"
           incognito
           src={contentProbeUrl("incognito")}
-          style={{ width: 1, height: 1 }}
+          // Sized past the degenerate-width capture refusal on purpose: the
+          // thumbnail probe's missing incognito file can then be attributed
+          // to the privacy gate alone. It unmounts seconds into the run.
+          style={{ width: 96, height: 64 }}
           ref={(node) => {
             privateWeb = node;
           }}

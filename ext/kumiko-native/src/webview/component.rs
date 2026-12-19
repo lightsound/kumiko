@@ -260,6 +260,14 @@ impl NativeComponent for KumikoWebView {
             state.close_browser_tab();
             return;
         }
+        if name == "captureThumbnail" && state.web.is_none() {
+            // A capture that cannot start on the already-live view has nothing
+            // meaningful to snapshot: queueing it behind initialization would
+            // capture the blank or not-yet-settled page over a good thumbnail,
+            // the opposite of what the placeholder needs. Dropping is the
+            // designed behavior, and the shell's debounced triggers reissue.
+            return;
+        }
         if state.web.is_none() && !state.unavailable {
             state.pending_commands.push((name.to_owned(), args.clone()));
             return;

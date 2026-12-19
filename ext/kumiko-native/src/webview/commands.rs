@@ -7,7 +7,7 @@ use super::{
     input,
     loading::{evaluate_javascript, load_with_headers, start_download},
     navigation_policy::js_string,
-    pdf, popup,
+    pdf, popup, snapshot,
 };
 
 impl WebState {
@@ -196,6 +196,23 @@ impl WebState {
             }
             "startDownload" => start_download(&web, &self.downloads, args),
             "savePdf" => pdf::save_pdf(&web, &self.cx, self.props.download_directory.as_deref()),
+            "captureThumbnail" => {
+                // Fire-and-forget snapshot of the live view. The incognito
+                // refusal is native defense in depth: the thumbnail store
+                // must never see a private tab no matter what the shell
+                // asked for, and the component knows its birth privacy.
+                if self.props.incognito {
+                    log::warn!("kumiko/webview: ignored captureThumbnail of an incognito webview");
+                } else if let Some(tab_id) = args.get("tabId").and_then(|id| id.as_str()) {
+                    snapshot::capture_thumbnail(
+                        &web,
+                        tab_id,
+                        self.props.download_directory.as_deref(),
+                    );
+                } else {
+                    log::warn!("kumiko/webview: ignored invalid captureThumbnail command");
+                }
+            }
             "injectJavaScript" => {
                 if let Some(script) = args.get("script").and_then(|script| script.as_str()) {
                     evaluate_javascript(&web, script);

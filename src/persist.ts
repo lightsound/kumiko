@@ -19,6 +19,7 @@ import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searche
 import { contentBlockingEnabled, contentBlockingEnabledFrom } from "./contentblocking";
 import { loadSiteSettings } from "./sitesettings";
 import { activateCachedContentBlockingRules } from "./contentblocking-update";
+import { cleanupOrphanThumbnails } from "./thumbnails";
 
 const SAVE_KEY_V4 = "kumiko-state-v4";
 export const SAVE_KEY_V5 = "kumiko-state-v5";
@@ -554,6 +555,10 @@ export async function bootstrap() {
     restoredWindows = [freshMain];
   }
   booted.set(true);
+  // The orphan sweep is fire-and-forget behind boot: restore has settled the
+  // live tab ids, and a slow or failing sweep must never delay the first
+  // window. Files of tabs that exist again survive; everything else goes.
+  cleanupOrphanThumbnails();
   console.log("bootstrap: booted");
   return restoredWindows;
 }

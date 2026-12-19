@@ -9,7 +9,7 @@ import {
   allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup,
   splitViewportWithNewTab, tabOnScreen, focusedActiveTabId,
 } from "../store";
-import { isIncognitoTab } from "../state";
+import { isIncognitoTab, type TabEntity } from "../state";
 import { dragRegistryForWindow } from "../dnd";
 import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
@@ -28,6 +28,9 @@ import { handleSitePermissionEvent, sitePermissionSnapshot } from "../sitesettin
 import { loadProgressPercent, loadProgressVisible } from "../loadprogress";
 import { handleCloseProbeResult, invalidateCloseProbe } from "../closeflow";
 import { reportPopupWindowDiagnostic, webRefs } from "../webrefs";
+import {
+  captureThumbnailNow, clearTabWoken, readThumbnailDataUrl, tabWokenPending, thumbnailCaptureAllowed,
+} from "../thumbnails";
 import type { BrowserWindowModel, WindowId } from "../windows";
 
 function permissionSnapshotForTab(incognito: boolean) {
@@ -483,6 +486,136 @@ function LoadProgressBar(props: { navigation: WebViewNavigation | null; progress
   );
 }
 
+// the sleep-wake placeholder: the tab's last capture above the reloading
+// webview, painted as a later sibling of it so paint order — never a z-index
+// — puts it on top. cover+top keeps the page's top edge where the reloading
+// document will paint its own, and nothing here is ever interactive.
+function WakeThumbnailOverlay(props: { tabId: string; dataUrl: string }) {
+  return (
+    <View
+      testID={`wake-thumb-${props.tabId}`}
+      class="absolute inset-0"
+      style={{ overflow: "hidden", pointerEvents: "none" }}
+    >
+      <Image
+        src={props.dataUrl}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          objectPosition: "top",
+          pointerEvents: "none",
+        }}
+      />
+    </View>
+  );
+}
+
+// the activation edge captures only a settled real page: the wake reload
+// itself is loading when its tab becomes current, and about: pages carry
+// nothing a sleeper would want back
+function settledPageNav(n: WebViewNavigation | null): boolean {
+  return !!n && !n.loading && !!n.url && !n.url.startsWith("about:");
+}
+
+// becoming browser-active captures only with a settled page already there;
+// the reload of a wake is loading then and skips, as specified
+function activationEdgeCaptures(n: WebViewNavigation | null, active: boolean, wasActive: boolean): boolean {
+  return active && !wasActive && settledPageNav(n);
+}
+
+// a read resolution counts only while the panel it was started for is alive,
+// its generation is still the current one — dismissal and unmount both
+// invalidate — and the store actually answered with an image
+function thumbnailReadAcceptable(isLive: boolean, gen: number, currentGen: number, url: string | null): boolean {
+  return isLive && gen === currentGen && !!url;
+}
+
+// one panel's sleep-wake thumbnail bookkeeping. the effects register on the
+// panel's reactive owner exactly as inline ones would: the activation-edge
+// watcher lives and dies with the panel, and the unmount cleanup cancels the
+// one debounce timer at most one pending capture ever occupies.
+function setupWakeThumbnails(args: {
+  tabId: string;
+  windowId: WindowId;
+  tab: () => TabEntity | undefined;
+  nav: () => WebViewNavigation | null;
+  isLive: () => boolean;
+}) {
+  const { tabId, windowId } = args;
+  // the data url of this wake's placeholder once read; null means no overlay
+  const wakeThumb = signal<string | null>(null);
+  // one debounce timer per panel: a retrigger reschedules rather than stacking
+  let thumbTimer: any = null;
+  // generation of the in-flight placeholder read; dismissal and unmount
+  // invalidate it so a late promise can never resurrect the overlay
+  let thumbReadGen = 0;
+
+  // capture of the settled page, debounced so load/activation bursts
+  // coalesce. the fire-time gates are the live panel, on-screen and
+  // settled-page checks of that moment: nothing is captured of a hidden,
+  // already-unmounted or reloading view — a navigation restarting inside the
+  // debounce window or an about: page finish must not overwrite the last
+  // genuine capture with transitional or blank content. suppression never
+  // loses the capture: the interrupting navigation's own finish re-arms one.
+  const scheduleCapture = () => {
+    if (!thumbnailCaptureAllowed(args.tab())) return;
+    if (thumbTimer) clearTimeout(thumbTimer);
+    thumbTimer = setTimeout(() => {
+      thumbTimer = null;
+      if (!args.isLive()) return;
+      if (!tabOnScreen(tabId, windowId)) return;
+      if (!settledPageNav(args.nav())) return;
+      captureThumbnailNow(tabId);
+    }, 650);
+  };
+
+  // the wake reload's end, whichever way it ends: first load completion or
+  // load error both retire the placeholder for this awakening for good
+  const dismissOverlay = () => {
+    thumbReadGen += 1;
+    clearTabWoken(tabId);
+    if (wakeThumb() !== null) wakeThumb.set(null);
+  };
+
+  // a finished load both ends the wake reload and earns the debounced
+  // capture when the tab is browser-active — unless what finished is the
+  // generated error page: browser UI, not page content, and it must not
+  // overwrite the last genuine capture.
+  const noteLoadFinished = (showingError: boolean) => {
+    dismissOverlay();
+    if (!showingError && focusedActiveTabId(windowId) === tabId) scheduleCapture();
+  };
+
+  // this mount is the wake remount only when the session-only marker the
+  // real wake paths set is still live. the read race-guards itself: a
+  // resolution after dismissal or unmount is dropped, a missing or corrupt
+  // file reads as null and simply never shows.
+  if (tabWokenPending(tabId)) {
+    const gen = ++thumbReadGen;
+    void readThumbnailDataUrl(tabId).then((url) => {
+      if (thumbnailReadAcceptable(args.isLive(), gen, thumbReadGen, url)) wakeThumb.set(url);
+    });
+  }
+
+  // activation edge capture: becoming the browser-active tab with an
+  // already-loaded page refreshes what sleep would show, without waiting for
+  // the next navigation. the wake reload itself is loading then and skips.
+  let wasBrowserActive = focusedActiveTabId(windowId) === tabId;
+  effect(() => {
+    const active = focusedActiveTabId(windowId) === tabId;
+    if (activationEdgeCaptures(args.nav(), active, wasBrowserActive)) scheduleCapture();
+    wasBrowserActive = active;
+  });
+
+  effect(() => () => {
+    if (thumbTimer) clearTimeout(thumbTimer);
+    thumbTimer = null;
+  });
+
+  return { overlayUrl: wakeThumb, dismissOverlay, noteLoadFinished };
+}
+
 // Error-page bridge messages are bearer-capability uses: exact-match the
 // live error state's unguessable nonce, consume it so replay is inert, and
 // only then command the owning webview. The proceed command additionally
@@ -650,6 +783,8 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
 
   const onWebError = (e: KumikoWebViewError) => {
     invalidateCloseProbe(tabId, "error");
+    // a load error ends the wake reload just as completion does
+    wakeThumbs.dismissOverlay();
     if (recoverTerminatedWebView(e, web, tabId, () => tab()?.url)) return;
     const error = navigationLoadError(e, tab()?.url);
     if (!error) return;
@@ -745,6 +880,9 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   // in-flight downloads, playback state and crash-recovery attempts are runtime
   // state of this panel: they end with it
   let captureEventsLive = true;
+
+  // capture scheduling and the wake placeholder of this panel
+  const wakeThumbs = setupWakeThumbnails({ tabId, windowId: win.id, tab, nav, isLive: () => captureEventsLive });
   effect(() => () => {
     captureEventsLive = false;
     clearViewportRuntimeState(tabId, vaultNoticeTimer);
@@ -931,6 +1069,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           onLoad={() => {
             resetRecovery(tabId);
             restoreScroll();
+            wakeThumbs.noteLoadFinished(!!loadError());
             if (mutedTabs().has(tabId)) applyTabMute(web, true);
           }}
           onError={onWebError}
@@ -949,6 +1088,9 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           onCloseProbe={(e) => handleCloseProbeResult(tabId, e)}
           onVaultState={onVaultState}
         />
+        <If when={wakeThumbs.overlayUrl()}>
+          {(dataUrl) => <WakeThumbnailOverlay tabId={tabId} dataUrl={dataUrl()} />}
+        </If>
         <LoadProgressBar navigation={nav()} progress={loadProgress()} />
         <LinkHoverOverlay tabId={tabId} url={hoverUrl} windowId={win.id} />
         <VaultFillStatusRegion tabId={tabId} notice={vaultNotice} />

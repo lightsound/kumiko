@@ -193,6 +193,11 @@ export type KumikoWebViewRef = WebViewRef & {
   // Clears the close guard when the token still matches. Fire-and-forget; a
   // dead native object clears its guard with its own teardown.
   endCloseProbe: (token: number) => void;
+  // Fire-and-forget snapshot of the live page into the thumbnail store under
+  // the data directory. Never queued behind initialization: a capture that
+  // cannot start now has nothing meaningful to record. Incognito components
+  // refuse natively, and callers gate on the entity privacy bit before this.
+  captureThumbnail: (tabId: string) => void;
 };
 
 // Navigation failures carry the NSError identity and failing URL. Component
@@ -405,6 +410,7 @@ export function KumikoWebView(props: KumikoWebViewProps) {
     vaultReset: (origin) => command("vaultReset", { origin }),
     beginCloseProbe: (token) => command("beginCloseProbe", { token }),
     endCloseProbe: (token) => command("endCloseProbe", { token }),
+    captureThumbnail: (tabId) => command("captureThumbnail", { tabId }),
     browserClose: () => command("browserClose"),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {

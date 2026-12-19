@@ -27,6 +27,7 @@ mod pdf;
 mod permissions;
 mod popup;
 mod prewarm;
+mod snapshot;
 mod vault;
 mod webkit_runtime;
 mod webkit_types;

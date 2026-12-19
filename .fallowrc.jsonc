@@ -13,6 +13,11 @@
     "**/multiwindow-test-fixtures.ts"
   ],
   "ignorePatterns": [".nsh/**", "ext/**"],
+  // kumiko-native is a runtime-provided package: the nsh host binary links it
+  // from nsh.json's path dependency, so no package.json can or should declare
+  // it. every new importer otherwise re-introduced the same structural false
+  // positive; this is fallow's documented ignoreDependencies case.
+  "ignoreDependencies": ["kumiko-native"],
   "includeEntryExports": true,
   "baselines": {
     "health": ".fallow-health-baseline.json",

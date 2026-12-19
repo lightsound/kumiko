@@ -11,6 +11,8 @@ mod extension_store;
 #[cfg(target_os = "macos")]
 mod extensions;
 #[cfg(target_os = "macos")]
+mod thumbnails;
+#[cfg(target_os = "macos")]
 mod vault;
 #[cfg(target_os = "macos")]
 mod webview;
@@ -33,5 +35,6 @@ fn native(registry: &mut Registry) {
     {
         registry.module::<webview::content_blocking::ContentBlocking>();
         registry.module::<extensions::Extensions>();
+        registry.module::<thumbnails::Thumbnails>();
     }
 }

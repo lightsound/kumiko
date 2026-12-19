@@ -23,6 +23,9 @@ import { contentBlockingEnabled } from "./contentblocking";
 import { canonicalSiteKey, siteZoomAtBirth, siteZoomForUrl, rememberSiteZoom } from "./sitesettings";
 import { nextPageZoom, pageZoomOf, type PageZoomCommand } from "./zoom";
 import { signalBrowserClose, webRefs } from "./webrefs";
+import {
+  captureThumbnailNow, clearTabWoken, noteTabPatchForWake, removeThumbnail,
+} from "./thumbnails";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -130,6 +133,9 @@ export function clearTabLoadError(id: string) {
 export function updateTab(id: string, patch: Partial<Omit<TabEntity, "id" | "incognito">>) {
   const t = tabs()[id];
   if (!t) return;
+  // the choke point of every wake path: a real sleeping→awake transition
+  // marks the wake session-only before the entity flips (see thumbnails.ts)
+  noteTabPatchForWake(t, patch.sleeping);
   const nextUrl = typeof patch.url === "string" ? patch.url : null;
   const urlChanged = nextUrl !== null && nextUrl !== t.url;
   const nextPatch = patchWithNavigationZoom(t, patch);
@@ -425,6 +431,12 @@ function deleteTabEntity(id: string) {
   delete m[id];
   tabs.set(m);
   forgetIncognitoWindowResidence(id);
+  // entity death is the single file-teardown choke point: close, favorite
+  // duplicate swallowing and favorite removal all end here. the native side
+  // additionally invalidates in-flight captures so a racing completion
+  // cannot recreate the file after this.
+  removeThumbnail(id);
+  clearTabWoken(id);
 }
 
 // entity teardown once a closing normal tab's panel is already out of the
@@ -501,9 +513,14 @@ export function togglePin(id: string) {
 export function sleepTab(id: string) {
   const t = tabs()[id];
   if (!t || t.sleeping) return;
+  // best-effort refresh capture while the webview is fully live, ahead of
+  // every teardown signal. sleep deliberately does not wait for the async
+  // snapshot: an immediate re-wake may show the previous debounced capture.
+  captureThumbnailNow(id);
   signalBrowserClose(id);
   batch(() => {
     detachTabFromWindows(id);
+    clearTabWoken(id);
     updateTab(id, { sleeping: true });
   });
 }
@@ -1196,10 +1213,19 @@ export function reorderSpaces(spaceId: string, insertIndex: number) {
 
 // turn a live tab into a favorite: it leaves its viewport and goes to sleep
 // in the favorites panel. a favorite of the same url already existing swallows it.
+// conversion removes the live webview exactly like sleep does, so a favorite
+// that survives conversion earns the same best-effort refresh capture first.
+// the duplicate path swallows the entity entirely instead, where a capture
+// could only race its own deletion.
+function captureBeforeFavoriteTeardown(dup: TabEntity | undefined, id: string) {
+  if (!dup) captureThumbnailNow(id);
+}
+
 export function convertToFavorite(id: string) {
   const t = tabs()[id];
   if (!t || t.kind !== "normal") return;
   const dup = Object.values(tabs()).find((x) => x.kind === "favorite" && x.url === t.url);
+  captureBeforeFavoriteTeardown(dup, id);
   batch(() => {
     detachTabFromWindows(id);
     if (dup) {
