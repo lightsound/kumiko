@@ -7,11 +7,19 @@
 // native results. the native webview owns only the tokened probe and guard;
 // everything here is browser-chrome state the page cannot reach.
 //
+// every quit attempt additionally passes the private-tab warning BEFORE any
+// beforeunload probe runs: live incognito tab entities are unrecoverable once
+// the app quits (session saves scrub them everywhere), so the browser-owned
+// count-only dialog asks first. unlike the probes, that warning fails CLOSED:
+// a dialog error, a rejection or any close without definite approval cancels
+// the quit rather than silently destroying private state.
+//
 // fidelity: this is NOT standards beforeunload. the synthetic event is
 // untrusted, pages can evade or abuse it, and final teardown still does not
 // deliver a real unload pipeline. see docs/agent/closeflow.md for the exact non-claims.
 import { AlertDialog } from "nsh/base";
 import { tabs, closeTab, tabIdOf } from "./store";
+import { incognitoQuitCount, privateQuitCopy } from "./privatequit";
 import { webRefs } from "./webrefs";
 import { browserPanelKeysInLayout, tabOwners, windowModels, type WindowId } from "./windows";
 import type { KumikoWebViewRef } from "./panels/kumiko-webview";
@@ -67,10 +75,26 @@ const activeWindowCloses = new Set<WindowId>();
 let quitCloseActive = false;
 let deferredQuitRequest: { quit: () => void; cancel: () => void } | null = null;
 
+// a quit request waiting on the private-tab warning. the generation integer
+// is the reset/supersede discipline: an async resolution that finds its
+// generation gone invokes nothing, so a test reset (or any future superseding
+// warning) can never resurrect stale quit/cancel callbacks. invariant: an
+// open warning and a deferred quit request never coexist — a deferral is
+// recorded only where no warning is open, and a warning begins only where no
+// deferral is pending.
+type PrivateQuitWarning = {
+  generation: number;
+  quit: () => void;
+  cancel: () => void;
+};
+let privateQuitWarning: PrivateQuitWarning | null = null;
+let privateQuitGeneration = 0;
+
 // test seam, mirroring webnav's deps injection: production uses the real
 // AlertDialog and the standard timeout; tests inject both.
 export type CloseFlowHooks = {
   confirm?: (protectedCount: number) => Promise<boolean>;
+  confirmPrivateQuit?: (privateCount: number) => Promise<boolean>;
   timeoutMs?: number;
 };
 let hooks: CloseFlowHooks = {};
@@ -88,6 +112,8 @@ export function resetCloseFlowStateForTests() {
   activeWindowCloses.clear();
   quitCloseActive = false;
   deferredQuitRequest = null;
+  privateQuitWarning = null;
+  privateQuitGeneration += 1;
   hooks = {};
 }
 
@@ -114,6 +140,25 @@ async function confirmCloseDefault(count: number): Promise<boolean> {
     closeOnEscape: true,
   });
   return result.action === "leave";
+}
+
+// browser-owned chrome whose only data is the count. no page-controlled
+// string, title, url, host or favicon ever crosses into this dialog; the copy
+// truth lives in privatequit.ts. escape is the one enabled dismissal; it and
+// any other close without a chosen action are not a definite approval and
+// therefore cancel the quit.
+async function confirmPrivateQuitDefault(count: number): Promise<boolean> {
+  const copy = privateQuitCopy(count);
+  const result = await AlertDialog.show({
+    title: copy.title,
+    description: copy.description,
+    actions: [
+      { label: copy.cancelLabel, id: "cancel", role: "cancel" },
+      { label: copy.quitLabel, id: "quit", role: "destructive" },
+    ],
+    closeOnEscape: true,
+  });
+  return result.action === "quit";
 }
 
 function endGuardOnce(entry: PendingEntry) {
@@ -344,11 +389,64 @@ function massCloseTargets(windowId?: WindowId): string[] {
     .map((t) => t.id);
 }
 
+// the private-tab warning is the FIRST stage of every quit attempt, ahead of
+// the beforeunload batch. canceling it means no probe ever runs and the quit
+// request is cancelled exactly once. unlike the probes' fail-open rule it
+// fails CLOSED: confirmSafely maps dialog errors and rejections to false, and
+// anything short of a definite approval cancels the quit, because the private
+// state at risk is unrecoverable.
+async function resolvePrivateQuitWarning(
+  confirm: (count: number) => Promise<boolean>,
+  count: number,
+  generation: number,
+) {
+  const approved = await confirmSafely(confirm, count);
+  const warning = privateQuitWarning;
+  if (!warning || warning.generation !== generation) return;
+  privateQuitWarning = null;
+  if (!approved) {
+    warning.cancel();
+    return;
+  }
+  // re-check the live state: while the dialog was open a window close may
+  // have become active (or, defensively, another quit batch may somehow be
+  // probing). the approved quit is deferred behind it exactly as a close that
+  // was active when the request arrived — never lost, never bypassing the
+  // window close. when the deferral resolves it is a fresh quit attempt: the
+  // incognito count is re-derived and the warning is shown again if private
+  // tabs still exist, because the set may have changed in the meantime.
+  if (quitCloseActive || activeWindowCloses.size) {
+    deferredQuitRequest = { quit: warning.quit, cancel: warning.cancel };
+    return;
+  }
+  requestMassClose("quit", warning.quit, warning.cancel);
+}
+
+function beginPrivateQuitWarning(count: number, quit: () => void, cancel: () => void) {
+  privateQuitGeneration += 1;
+  const generation = privateQuitGeneration;
+  privateQuitWarning = { generation, quit, cancel };
+  const confirm = hooks.confirmPrivateQuit ?? confirmPrivateQuitDefault;
+  void resolvePrivateQuitWarning(confirm, count, generation);
+}
+
+// one quit attempt: the private-tab warning first when any live incognito tab
+// entity exists, then the unchanged beforeunload batch. the count is a
+// point-in-time truth of the moment the attempt starts.
+function startQuitAttempt(quit: () => void, cancel: () => void) {
+  const count = incognitoQuitCount(tabs());
+  if (count > 0) {
+    beginPrivateQuitWarning(count, quit, cancel);
+    return;
+  }
+  requestMassClose("quit", quit, cancel);
+}
+
 function startDeferredQuitIfReady() {
   if (!deferredQuitRequest || quitCloseActive || activeWindowCloses.size) return;
   const request = deferredQuitRequest;
   deferredQuitRequest = null;
-  requestMassClose("quit", request.quit, request.cancel);
+  startQuitAttempt(request.quit, request.cancel);
 }
 
 function requestMassClose(kind: BatchKind, leave: () => void, stay?: () => void, windowId?: WindowId) {
@@ -374,16 +472,19 @@ export function requestWindowClose(windowId: WindowId, close: () => void) {
   requestMassClose("window", close, undefined, windowId);
 }
 
-// a quit request the app intercepted: probe everything awake, then either
-// really quit or cancel the request. both callbacks come from the Application
-// wiring in App.tsx so this module stays testable headless.
+// a quit request the app intercepted: warn about unrecoverable private tabs
+// if any exist, probe everything awake, then either really quit or cancel the
+// request. repeated requests while any stage of one quit is unresolved
+// coalesce onto it — the platform shares one pending quit confirmation, which
+// the surviving request's callbacks answer exactly once. both callbacks come
+// from the Application wiring in App.tsx so this module stays testable headless.
 export function handleQuitRequest(quit: () => void, cancel: () => void) {
-  if (quitCloseActive || deferredQuitRequest) return;
+  if (quitCloseActive || deferredQuitRequest || privateQuitWarning) return;
   if (activeWindowCloses.size) {
     deferredQuitRequest = { quit, cancel };
     return;
   }
-  requestMassClose("quit", quit, cancel);
+  startQuitAttempt(quit, cancel);
 }
 
 function countOf(result: unknown, key: string): number {

@@ -19,6 +19,7 @@ import {
   resetCloseFlowStateForTests,
   closeFlowPendingCount,
 } from "./src/closeflow";
+import { incognitoQuitCount, privateQuitCopy } from "./src/privatequit";
 
 const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) => ({
   id, url: "https://example.com/" + id, title: id, kind: "normal", spaceId,
@@ -622,5 +623,371 @@ test("pinned and favorite tabs are never closed by the single-close path", () =>
   expect(tabs()["pin"]).toBeTruthy();
   expect(tabs()["fav"]).toBeTruthy();
   expect(closeFlowPendingCount()).toBe(0);
+  teardown();
+});
+
+// — private-tab quit warning (C7) —
+//
+// every quit attempt passes the count-only private warning before any probe.
+// these tests drive the state machine through the confirmPrivateQuit hook
+// seam; the real AlertDialog wiring is covered by the opened-app tests in
+// window-lifecycle.test.ts.
+
+function makeIncognito(id: string) {
+  tabs.set({ ...tabs(), [id]: { ...(tabs()[id] as any), incognito: true } } as any);
+}
+
+function pendingPrivateConfirmations(store: ((value: boolean) => void)[], counts: number[]) {
+  return {
+    confirmPrivateQuit: (count: number) => new Promise<boolean>((resolve) => {
+      counts.push(count);
+      store.push(resolve);
+    }),
+  };
+}
+
+test("incognitoQuitCount counts every live incognito entity exactly once", () => {
+  expect(incognitoQuitCount({})).toBe(0);
+  expect(incognitoQuitCount({ a: { id: "a" }, b: { id: "b", incognito: false } } as any)).toBe(0);
+  // awake, sleeping and non-normal kinds all count alike: the function is
+  // state-independent because every live entity is equally unrecoverable
+  expect(incognitoQuitCount({
+    p: { id: "p", incognito: true },
+    q: { id: "q", incognito: true },
+    n: { id: "n" },
+  } as any)).toBe(2);
+  // a pathological double-keyed entity is one tab, not two
+  expect(incognitoQuitCount({
+    p: { id: "p", incognito: true },
+    alias: { id: "p", incognito: true },
+  } as any)).toBe(1);
+});
+
+test("privateQuitCopy interpolates the count and nothing else", () => {
+  const one = privateQuitCopy(1);
+  expect(one.title).toBe("Quit and close private tab?");
+  expect(one.description).toBe(
+    "1 private tab is not included in session restore. If you quit now, it will be closed and cannot be recovered.",
+  );
+  expect(one.cancelLabel).toBe("Cancel");
+  expect(one.quitLabel).toBe("Quit");
+  const two = privateQuitCopy(2);
+  expect(two.title).toBe("Quit and close private tabs?");
+  expect(two.description).toBe(
+    "2 private tabs are not included in session restore. If you quit now, they will be closed and cannot be recovered.",
+  );
+  // the exact-match assertions above are the no-page-data proof: the count
+  // is the only interpolation the copy truth performs
+});
+
+test("quit without incognito tabs never shows the private warning and probes at once", async () => {
+  teardown();
+  installTabs(["a"]);
+  const ref = fakeRef("a");
+  let quits = 0;
+  let privateConfirms = 0;
+  setCloseFlowHooksForTests({ confirmPrivateQuit: async () => { privateConfirms += 1; return false; } });
+  handleQuitRequest(() => { quits += 1; }, () => {});
+  expect(ref.began.length).toBe(1); // the probe batch starts synchronously, unchanged
+  answerProbe("a", ref, false);
+  await flush();
+  expect(privateConfirms).toBe(0);
+  expect(quits).toBe(1);
+  teardown();
+});
+
+test("incognito cancel runs no probes, cancels exactly once and unwedges", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  const counts: number[] = [];
+  setCloseFlowHooksForTests({
+    confirmPrivateQuit: async (count) => { counts.push(count); return false; },
+  });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  expect(ref.began.length).toBe(0); // the warning comes before any probe
+  await flush();
+  expect(counts).toEqual([1]);
+  expect(cancels).toBe(1);
+  expect(quits).toBe(0);
+  expect(ref.began.length).toBe(0); // probes never ran, not even late
+  expect(tabs()["a"]).toBeTruthy(); // nothing was torn down
+  // the machine is not wedged: a later quit request prompts again
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(counts).toEqual([1, 1]);
+  expect(cancels).toBe(2);
+  expect(quits).toBe(0);
+  teardown();
+});
+
+test("incognito approval probes only after the warning resolves, then quits", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  const counts: number[] = [];
+  setCloseFlowHooksForTests({
+    confirmPrivateQuit: async (count) => { counts.push(count); return true; },
+  });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  expect(ref.began.length).toBe(0); // nothing probes while the warning is open
+  await flush();
+  expect(counts).toEqual([1]);
+  expect(ref.began.length).toBe(1); // approval starts the unchanged probe batch
+  expect(quits).toBe(0);
+  answerProbe("a", ref, false);
+  await flush();
+  expect(quits).toBe(1);
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("an approved private warning still honors beforeunload protection afterwards", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  const events: string[] = [];
+  setCloseFlowHooksForTests({
+    confirmPrivateQuit: async () => { events.push("private-warning"); return true; },
+    confirm: async () => { events.push("beforeunload-confirm"); return false; },
+  });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  answerProbe("a", ref, true); // the page is protected
+  await flush();
+  // the two prompts are sequential and intentionally ordered: private first
+  expect(events).toEqual(["private-warning", "beforeunload-confirm"]);
+  expect(quits).toBe(0);
+  expect(cancels).toBe(1); // Stay cancels the quit exactly once
+  teardown();
+});
+
+test("repeated quit requests coalesce while the private warning is open", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  const resolves: ((value: boolean) => void)[] = [];
+  const counts: number[] = [];
+  setCloseFlowHooksForTests(pendingPrivateConfirmations(resolves, counts));
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(resolves.length).toBe(1); // exactly one dialog, never a stack
+  resolves[0](false);
+  await flush();
+  expect(cancels).toBe(1); // the shared pending request is answered exactly once
+  expect(quits).toBe(0);
+  expect(ref.began.length).toBe(0);
+  teardown();
+});
+
+test("quit requested during a window close warns only after that close settles", async () => {
+  teardown();
+  installTabs(["a"]);
+  tabs.set({ ...tabs(), p: tab("p", "s1", { incognito: true }) } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:p"], 0)]) as any);
+  tabOwners.set({ a: "main", p: "win2" });
+  const refA = fakeRef("a");
+  const refP = fakeRef("p");
+  let closes = 0;
+  let quits = 0;
+  let cancels = 0;
+  const resolves: ((value: boolean) => void)[] = [];
+  const counts: number[] = [];
+  setCloseFlowHooksForTests(pendingPrivateConfirmations(resolves, counts));
+  requestWindowClose("main", () => { closes += 1; });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  expect(resolves.length).toBe(0); // deferred behind the window close: no warning yet
+  expect(refP.began.length).toBe(0);
+  answerProbe("a", refA, false);
+  await flush();
+  expect(closes).toBe(1);
+  expect(resolves.length).toBe(1); // the deferred quit now starts with the warning
+  expect(refP.began.length).toBe(0); // still no probes ahead of it
+  resolves[0](true);
+  await flush();
+  expect(refA.began.length).toBe(2); // the quit batch re-probes the survivor of the close
+  expect(refP.began.length).toBe(1);
+  answerProbe("a", refA, false);
+  answerProbe("p", refP, false);
+  await flush();
+  expect(quits).toBe(1);
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("a window close starting while the private warning is open defers the approved quit", async () => {
+  teardown();
+  installTabs(["p"]);
+  makeIncognito("p");
+  const refP = fakeRef("p");
+  let closes = 0;
+  let quits = 0;
+  let cancels = 0;
+  const resolves: ((value: boolean) => void)[] = [];
+  const counts: number[] = [];
+  setCloseFlowHooksForTests(pendingPrivateConfirmations(resolves, counts));
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(resolves.length).toBe(1);
+  // a window close becomes active while the warning is unanswered
+  requestWindowClose("main", () => { closes += 1; });
+  expect(refP.began.length).toBe(1); // the window close's own probe
+  resolves[0](true);
+  await flush();
+  // approval must re-check: the quit neither runs nor probes nor is lost
+  expect(quits).toBe(0);
+  expect(cancels).toBe(0);
+  expect(refP.began.length).toBe(1);
+  // when the window close settles, the deferred quit is a fresh attempt: the
+  // incognito entity still exists, so the warning is shown again
+  answerProbe("p", refP, false);
+  await flush();
+  expect(closes).toBe(1);
+  expect(resolves.length).toBe(2);
+  expect(quits).toBe(0);
+  expect(refP.began.length).toBe(1);
+  resolves[1](true);
+  await flush();
+  expect(refP.began.length).toBe(2); // now the quit batch probes
+  answerProbe("p", refP, false);
+  await flush();
+  expect(quits).toBe(1);
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("a deferred quit whose private tabs disappeared skips the second warning", async () => {
+  teardown();
+  installTabs(["p"]);
+  makeIncognito("p");
+  tabs.set({ ...tabs(), n: tab("n", "s1") } as any);
+  const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
+  win2.layout.set(layoutWith([group(9, ["tab:n"], 0)]) as any);
+  tabOwners.set({ p: "main", n: "win2" });
+  const refP = fakeRef("p");
+  const refN = fakeRef("n");
+  let closes = 0;
+  let quits = 0;
+  let cancels = 0;
+  const resolves: ((value: boolean) => void)[] = [];
+  const counts: number[] = [];
+  setCloseFlowHooksForTests(pendingPrivateConfirmations(resolves, counts));
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(resolves.length).toBe(1);
+  requestWindowClose("main", () => { closes += 1; });
+  resolves[0](true);
+  await flush();
+  expect(quits).toBe(0); // deferred behind the window close
+  // the window close destroys the incognito entity, as releaseTabsOfWindow
+  // does in production: by the time the close settles nothing private remains
+  const entities = { ...tabs() } as any;
+  delete entities.p;
+  tabs.set(entities as any);
+  answerProbe("p", refP, false);
+  await flush();
+  expect(closes).toBe(1);
+  // the count is re-derived for the fresh attempt: zero now, so the quit
+  // proceeds straight to the probe batch without a second warning
+  expect(resolves.length).toBe(1);
+  expect(refN.began.length).toBe(1);
+  answerProbe("n", refN, false);
+  await flush();
+  expect(quits).toBe(1);
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("a private-warning dialog error or rejection fails closed toward cancel", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  setCloseFlowHooksForTests({
+    confirmPrivateQuit: async () => { throw new Error("dialog died"); },
+  });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(cancels).toBe(1);
+  expect(quits).toBe(0);
+  expect(ref.began.length).toBe(0); // no probes: the error never reaches the batch
+  expect(tabs()["a"]).toBeTruthy();
+  // a rejection rather than a throw fails closed identically
+  setCloseFlowHooksForTests({ confirmPrivateQuit: () => Promise.reject(new Error("nope")) });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(cancels).toBe(2);
+  expect(quits).toBe(0);
+  expect(ref.began.length).toBe(0);
+  teardown();
+});
+
+test("sleeping and unmounted incognito entities count toward the warning", async () => {
+  teardown();
+  installTabs([]);
+  tabs.set({
+    p: tab("p", "s1", { incognito: true, sleeping: true }),
+    q: tab("q", "s1", { incognito: true }), // awake but unmounted: no live ref either
+    n: tab("n", "s1"), // normal and ref-less: never counts
+  } as any);
+  let quits = 0;
+  let cancels = 0;
+  const counts: number[] = [];
+  setCloseFlowHooksForTests({
+    confirmPrivateQuit: async (count) => { counts.push(count); return true; },
+  });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(counts).toEqual([2]); // both incognito entities count despite no live refs
+  expect(quits).toBe(1); // nothing awake to probe: approval quits at once
+  expect(cancels).toBe(0);
+  teardown();
+});
+
+test("a test reset retires an unanswered private warning", async () => {
+  teardown();
+  installTabs(["a"]);
+  makeIncognito("a");
+  const ref = fakeRef("a");
+  let quits = 0;
+  let cancels = 0;
+  const resolves: ((value: boolean) => void)[] = [];
+  const counts: number[] = [];
+  setCloseFlowHooksForTests(pendingPrivateConfirmations(resolves, counts));
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(resolves.length).toBe(1);
+  resetCloseFlowStateForTests(); // the harness resets while the dialog is unanswered
+  resolves[0](true); // the stale approval arrives afterwards
+  await flush();
+  expect(quits).toBe(0); // it invokes nothing: no quit, no cancel, no probes
+  expect(cancels).toBe(0);
+  expect(ref.began.length).toBe(0);
+  expect(closeFlowPendingCount()).toBe(0);
+  // and a fresh quit request starts cleanly in the new generation
+  setCloseFlowHooksForTests({ confirmPrivateQuit: async () => true });
+  handleQuitRequest(() => { quits += 1; }, () => { cancels += 1; });
+  await flush();
+  expect(ref.began.length).toBe(1);
+  answerProbe("a", ref, false);
+  await flush();
+  expect(quits).toBe(1);
   teardown();
 });

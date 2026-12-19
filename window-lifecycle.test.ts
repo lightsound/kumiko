@@ -303,6 +303,72 @@ test("an approved quit preserves both open windows and their ownership for the n
   expect(saved.tabOwners).toEqual({ a: "main", b: "win2" });
 }, 30000);
 
+async function openPrivateTabThroughUi(app: any) {
+  await app.keyboard.press("mod+shift+n");
+  await app.waitFor("text:New Private Tab");
+  await app.press("New Private Tab");
+  await app.waitUntil(() => app.texts().some((text: string) => text.includes("🕵️")));
+}
+
+test("a quit with a live private tab warns with count-only copy and cancel keeps the app alive", async () => {
+  const app = await openApp();
+  await app.wait(1200);
+  await openPrivateTabThroughUi(app);
+  const seen: { title?: string | null; message?: string | null; buttons: string[] }[] = [];
+  app.onDialog((dialog) => {
+    seen.push({ title: dialog.title, message: dialog.message, buttons: [...dialog.buttons] });
+    return "Cancel";
+  });
+  await app.quitRequest();
+  await app.waitUntil(() => seen.length === 1);
+  await app.wait(500);
+  // cancel keeps the app fully alive: no quit, windows open, the private tab intact
+  expect(app.quit()).toBe(false);
+  expect(app.windowIds()).toEqual(["main"]);
+  expect(app.texts().some((text) => text.includes("🕵️"))).toBe(true);
+  // the warning is count-only browser chrome: exact copy with the count as the
+  // sole interpolation, and never a title, url, host or favicon of any page
+  expect(seen[0].title).toBe("Quit and close private tab?");
+  expect(seen[0].message).toBe(
+    "1 private tab is not included in session restore. If you quit now, it will be closed and cannot be recovered.",
+  );
+  expect(seen[0].buttons).toEqual(["Cancel", "Quit"]);
+  // the machine is not wedged: a second quit request warns again, and
+  // cancelling it still keeps the app alive
+  await app.quitRequest();
+  await app.waitUntil(() => seen.length === 2);
+  await app.wait(500);
+  expect(app.quit()).toBe(false);
+  expect(app.windowIds()).toEqual(["main"]);
+}, 30000);
+
+test("approving the private quit warning lets the app quit and nothing private persists", async () => {
+  const app = await openApp();
+  await app.wait(1200);
+  await openPrivateTabThroughUi(app);
+  const titles: string[] = [];
+  app.onDialog((dialog) => {
+    titles.push(dialog.title ?? "");
+    if ((dialog.title ?? "").startsWith("Quit and close private")) return "Quit";
+    // a fresh empty private tab has no beforeunload protection, so the generic
+    // Stay/Leave confirmation is not expected; answer it destructively anyway
+    // rather than faking its absence if one ever appears
+    return "Leave";
+  });
+  await app.quitRequest();
+  await app.waitUntil(() => titles.length >= 1);
+  await app.waitUntil(() => app.quit());
+  expect(app.quit()).toBe(true);
+  expect(titles[0]).toBe("Quit and close private tab?");
+  // the quit-time session save carries no private tab: every entity is
+  // non-private and no incognito-true marker survives anywhere. (normal
+  // entities carry an explicit `incognito: false` key, so the privacy
+  // invariant is about the value, never the key's presence)
+  const saved = savedSession(app);
+  expect(Object.values(saved.tabs).every((entity: any) => entity.incognito !== true)).toBe(true);
+  expect(JSON.stringify(saved).includes('"incognito":true')).toBe(false);
+}, 30000);
+
 test("closing the last window keeps the app alive and reopen creates a fresh main", async () => {
   const app = await openApp(storageOf(twoWindowEmptySeed()));
   await waitForWindowCount(app, 2);
